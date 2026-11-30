@@ -3,6 +3,15 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.11': {
+    title: 'v5.0.11',
+    date: '2026-11-30',
+    items: [
+      { type: 'feature', get text() { return tr('设备卡片新增 Wi-Fi 管理：查看附近网络和信号强度，USB ADB 支持开关、扫描和连接 Wi-Fi。'); } },
+      { type: 'feature', get text() { return tr('可复用设备上已保存的 Wi-Fi 配置，无需再次输入密码；无线 ADB 可查看 Wi-Fi 信息。'); } },
+      { type: 'feature', get text() { return tr('已连接的 Wi-Fi 可查看 IP、网关、DNS 和链路速率；IPv4 支持一键连接网络 ADB，并弹窗显示结果。'); } },
+    ],
+  },
   '5.0.10': {
     title: 'v5.0.10',
     date: '2026-11-30',

@@ -1,0 +1,235 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createDeviceWifiService } = require('../electron/lib/device-wifi-service.cjs');
+
+const ON = 'Wifi is enabled\r\nWifi scanning is only available when wifi is enabled\n';
+const OFF = 'Wifi is disabled\nWifi scanning is always available\n';
+const DISCONNECTED = ON + 'Wifi is not connected\n';
+const connected = ssid => ON + `==== Primary ClientModeManager instance ====\nWifi is connected to "${ssid}"\n` +
+  `WifiInfo: SSID: "${ssid}", BSSID: 04:12:34:56:78:90, Supplicant state: COMPLETED\n`;
+const scanHeader = 'BSSID Frequency RSSI Age(sec) SSID Flags\r\n';
+const savedHeader = 'Network Id SSID Security type\r\n';
+const profile = (id, ssid, type) => `${String(id).padEnd(12)} ${ssid.padEnd(32)} ${type.padEnd(4)}\r\n`;
+const row = (num, ssid, flags, { rssi = '-68', age = '0.021' } = {}) =>
+  `04:12:34:56:78:${String(num).padStart(2, '0')}  2437   ${rssi}(0: -58/1:-62)    ${age} ${ssid.padEnd(32)} ${flags}\r\n`;
+const ok = (stdout = '') => ({ ok: true, stdout });
+
+function fixture({ canWrite = true, outputs = {}, privateOutput = ok('Connection initiated'), savedOutput = ok(), settingsOutput = ok(), onSleep, target = { id: 'test', transportId: '71', canWrite } } = {}) {
+  const calls = [];
+  const service = createDeviceWifiService({
+    resolveTarget: async id => id === 'test' ? target : null,
+    runWifi: async (ref, args) => {
+      assert.equal(ref, target);
+      calls.push(args);
+      const queue = outputs[args[0]];
+      return queue?.length ? (queue.length > 1 ? queue.shift() : queue[0]) : ok(DISCONNECTED);
+    },
+    runPrivateWifi: async (ref, args) => {
+      assert.equal(ref, target);
+      calls.push(args);
+      if (privateOutput instanceof Error) throw privateOutput;
+      return privateOutput;
+    },
+    runSavedWifi: async (ref, id) => {
+      assert.equal(ref, target);
+      calls.push(['connect-saved', id]);
+      return savedOutput;
+    },
+    openWifiSettings: async ref => {
+      assert.equal(ref, target);
+      calls.push(['open-wifi-settings']);
+      return settingsOutput;
+    },
+    sleep: onSleep || (async () => {})
+  });
+  return { service, calls };
+}
+
+test('status handles disabled, connected, unknown/redacted and ambiguous link states', async () => {
+  const { service } = fixture({ outputs: { status: [ok(OFF), ok(connected(' 实验室 Wi-Fi ')), ok(ON + 'Wifi is connected to <unknown ssid>'),
+    ok(ON + '==== ClientModeManager instance: 1 ====\nWifi is connected to "One"\n==== ClientModeManager instance: 2 ====\nWifi is connected to "Two"\n'),
+    ok(ON + 'WifiInfo: SSID: "Not connected", Supplicant state: ASSOCIATING')] } });
+  const status = () => service.status({ deviceId: 'test' });
+  assert.deepEqual(await status(), { ok: true, canWrite: true, enabled: false, ssid: '', connectionKnown: true });
+  assert.equal((await status()).ssid, ' 实验室 Wi-Fi ');
+  for (let i = 0; i < 3; i++) {
+    const info = await status();
+    assert.equal(info.ssid, '');
+    assert.equal(info.connectionKnown, false);
+  }
+});
+
+test('cached read is available over wireless, but all mutations are rejected', async () => {
+  const { service, calls } = fixture({ canWrite: false, outputs: { 'list-scan-results': [ok(scanHeader + row(1, 'Nearby', '[ESS]'))] } });
+  const args = { deviceId: 'test' };
+  assert.equal((await service.status(args)).canWrite, false);
+  assert.equal((await service.scan({ ...args, refresh: false })).networks[0].ssid, 'Nearby');
+  for (const response of [await service.scan({ ...args, refresh: true }), await service.setEnabled({ ...args, enabled: false }), await service.connect({ ...args, ssid: 'Nearby', security: 'open' }),
+    await service.connect({ ...args, ssid: 'Nearby', security: 'wpa2', useSaved: true }), await service.openSettings(args)]) {
+    assert.deepEqual(response, { ok: false, code: 'READ_ONLY' });
+  }
+  assert.deepEqual(calls.map(([command]) => command), ['status', 'status', 'list-scan-results', 'list-networks']);
+});
+
+test('same SSID on an open network does not confirm the selected protected network', async () => {
+  const info = type => ok(connected('Office').trimEnd() + `, Security type: ${type}\n`);
+  const { service, calls } = fixture({ outputs: { status: [info(0)] } });
+  assert.equal((await service.status({ deviceId: 'test' })).currentSecurity, 'open');
+  const reply = await service.connect({ deviceId: 'test', ssid: 'Office', security: 'wpa2', password: 'test-1234' });
+  assert.deepEqual(reply, { ok: false, code: 'CONNECTION_UNCONFIRMED' });
+  assert.equal(calls.filter(([name]) => name === 'connect-network').length, 1);
+});
+
+test('explicit scan waits for fresh radio results, parses Android radio columns and deduplicates only matching security', async () => {
+  const stale = scanHeader + row(1, 'Old', '[ESS]', { age: '>1000.0' });
+  const fresh = scanHeader + row(2, ' Lab Wi-Fi', '[RSN-PSK-CCMP][ESS]') + row(3, ' Lab Wi-Fi', '[WPA2-PSK-CCMP][ESS]', { rssi: '-40' }) +
+    row(4, ' Lab Wi-Fi', '[ESS]', { rssi: '-55' }) + row(5, 'Enterprise [test]', '[RSN-EAP/SHA1-CCMP][ESS]') +
+    row(6, 'SAE', '[RSN-SAE-CCMP][ESS]') + row(7, 'Transition', '[WPA2-PSK-CCMP][RSN-PSK+SAE-CCMP][ESS]') + row(8, '', '[ESS]');
+  const { service, calls } = fixture({ outputs: { 'list-scan-results': [ok(stale), ok(fresh)] } });
+  const result = await service.scan({ deviceId: 'test', refresh: true });
+  assert.equal(result.scanFresh, true);
+  assert.deepEqual(result.networks, [
+    { ssid: ' Lab Wi-Fi', security: 'wpa2', rssi: -40 }, { ssid: ' Lab Wi-Fi', security: 'open', rssi: -55 },
+    { ssid: 'Enterprise [test]', security: 'unsupported', rssi: -68 }, { ssid: 'SAE', security: 'wpa3', rssi: -68 },
+    { ssid: 'Transition', security: 'wpa2', rssi: -68 }
+  ]);
+  assert.deepEqual(calls.map(([command]) => command), ['status', 'start-scan', 'list-scan-results', 'list-scan-results', 'list-networks']);
+});
+
+test('no new scan leaves cached data marked stale; Wi-Fi disabled scan does not toggle or scan', async () => {
+  const cached = fixture({ outputs: { 'list-scan-results': [ok(scanHeader + row(1, 'Old', '[ESS]', { age: '21.000' }))] } });
+  const result = await cached.service.scan({ deviceId: 'test', refresh: true });
+  assert.equal(result.scanFresh, false);
+  assert.equal(result.networks[0].ssid, 'Old');
+
+  const disabled = fixture({ outputs: { status: [ok(OFF)] } });
+  assert.equal((await disabled.service.scan({ deviceId: 'test', refresh: true })).code, 'WIFI_DISABLED');
+  assert.deepEqual(disabled.calls, [['status']]);
+});
+
+test('on/off returns the switch after readback, not after the shell accepts it', async () => {
+  const { service, calls } = fixture({ outputs: { status: [ok(OFF), ok(OFF), ok(DISCONNECTED)] } });
+  const result = await service.setEnabled({ deviceId: 'test', enabled: true });
+  assert.equal(result.enabled, true);
+  assert.deepEqual(calls, [['status'], ['set-wifi-enabled', 'enabled'], ['status'], ['status']]);
+
+  const blocked = fixture({ outputs: { status: [ok(OFF)] } });
+  assert.equal((await blocked.service.setEnabled({ deviceId: 'test', enabled: true })).code, 'SWITCH_FAILED');
+});
+
+test('secure join confirms the exact SSID twice, without an open connection using the same secret path', async () => {
+  const targetSSID = '办公网络 [东]';
+  const secret = "d'oll$\"ar123";
+  const { service, calls } = fixture({ outputs: { status: [ok(DISCONNECTED), ok(connected(targetSSID + '-5G')), ok(connected(targetSSID)), ok(DISCONNECTED), ok(connected(targetSSID)), ok(connected(targetSSID))] } });
+  const result = await service.connect({ deviceId: 'test', ssid: targetSSID, security: 'wpa2', password: secret });
+  assert.equal(result.ssid, targetSSID);
+  assert.equal(result.connectionKnown, true);
+  assert.deepEqual(calls[1], ['connect-network', targetSSID, 'wpa2', secret]);
+  assert.equal(calls.filter(([command]) => command === 'status').length, 6);
+  assert.doesNotMatch(JSON.stringify(result), /d'oll/);
+
+  const open = fixture({ outputs: { status: [ok(DISCONNECTED), ok(connected('Open')), ok(connected('Open'))] } });
+  assert.equal((await open.service.connect({ deviceId: 'test', ssid: 'Open', security: 'open', password: '' })).ok, true);
+  assert.deepEqual(open.calls[1], ['connect-network', 'Open', 'open']);
+});
+
+test('acceptance without target link is not success, and rejection/throw text cannot escape', async () => {
+  const args = { deviceId: 'test', ssid: 'Target', security: 'wpa3', password: 's3cret-thrown' };
+  const timedOut = fixture({ outputs: { status: [ok(connected('Another network'))] } });
+  assert.equal((await timedOut.service.connect(args)).code, 'CONNECTION_UNCONFIRMED');
+
+  const fail = fixture({ privateOutput: ok('Connection failed\nsecret: ' + args.password) });
+  assert.deepEqual(await fail.service.connect(args), { ok: false, code: 'CONNECT_FAILED' });
+  const thrown = fixture({ privateOutput: new Error(args.password) });
+  assert.deepEqual(await thrown.service.connect(args), { ok: false, code: 'CONNECT_FAILED' });
+});
+
+test('same current SSID is not reconfigured, and invalid requests never run credential command', async () => {
+  const { service, calls } = fixture({ outputs: { status: [ok(connected('Already'))] } });
+  const args = { deviceId: 'test', ssid: 'Already', security: 'wpa2', password: 'valid-passphrase' };
+  assert.equal((await service.connect(args)).alreadyConnected, true);
+  assert.equal((await service.connect({ ...args, ssid: 'x\r\nfoo' })).code, 'INVALID_NETWORK');
+  assert.equal((await service.connect({ ...args, security: 'unsupported' })).code, 'INVALID_NETWORK');
+  assert.equal((await service.connect({ ...args, password: 'short' })).code, 'INVALID_PASSWORD');
+  assert.equal((await service.connect({ ...args, password: 'a'.repeat(64) })).code, 'INVALID_PASSWORD');
+  assert.deepEqual(calls, [['status']]);
+});
+
+test('only one mutation can be in progress; an unplugged transport is not followed to a new device', async () => {
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  const { service, calls } = fixture({ onSleep: async () => { started(); await paused; }, outputs: { status: [ok(DISCONNECTED), { ok: false, code: 'DEVICE_UNAVAILABLE' }] } });
+  const args = { deviceId: 'test' };
+  const joining = service.connect({ ...args, ssid: 'Target', security: 'open' });
+  await waiting;
+  assert.deepEqual(await service.setEnabled({ ...args, enabled: false }), { ok: false, code: 'BUSY' });
+  release();
+  assert.equal((await joining).code, 'DEVICE_UNAVAILABLE');
+  assert.equal(calls.some(([command]) => command === 'set-wifi-enabled'), false);
+});
+
+test('unsupported ROM and unavailable targets get distinct stable errors', async () => {
+  const { service, calls } = fixture({ outputs: { status: [ok('Unknown command: status')] } });
+  assert.deepEqual(await service.status({ deviceId: 'test' }), { ok: false, code: 'UNSUPPORTED' });
+  assert.deepEqual(await service.status({ deviceId: 'unknown' }), { ok: false, code: 'DEVICE_UNAVAILABLE' });
+  assert.deepEqual(calls, [['status']]);
+});
+
+test('scan annotates only unambiguous saved profiles; device IDs and opaque output stay private', async () => {
+  const available = scanHeader + row(1, ' Office [East]', '[RSN-PSK-CCMP][ESS]') + row(2, ' Office [East]', '[ESS]') +
+    row(3, 'Ambiguous', '[RSN-PSK-CCMP][ESS]') + row(4, 'Separate', '[RSN-SAE-CCMP][ESS]') +
+    row(5, 'Wrong security', '[RSN-PSK-CCMP][ESS]');
+  const saved = savedHeader + profile(871, ' Office [East]', 'wpa2-psk') + profile(871, ' Office [East]', 'wpa3-sae^') + profile(872, 'Ambiguous', 'PSK/SAE^') +
+    profile(873, 'Ambiguous', 'wpa2-psk') + profile(874, 'Separate', 'wpa3-sae') + profile(875, 'Wrong security', 'open') +
+    profile(876, 'Not nearby', 'wpa3 enterprise 192-bit');
+  const { service, calls } = fixture({ outputs: { 'list-scan-results': [ok(available)], 'list-networks': [ok(saved)] } });
+  const reply = await service.scan({ deviceId: 'test', refresh: false });
+  assert.deepEqual(reply.networks.filter(network => network.saved).map(({ ssid, security }) => [ssid, security]), [
+    [' Office [East]', 'wpa2'], ['Separate', 'wpa3']
+  ]);
+  assert.doesNotMatch(JSON.stringify(reply), /871|874|Not nearby|networkId/);
+  assert.equal(calls.filter(([command]) => command === 'list-networks').length, 1);
+});
+
+test('saved connection re-reads the profile and calls only the saved-network adapter before confirmation', async () => {
+  const ssid = 'Saved Office';
+  const args = { deviceId: 'test', ssid, security: 'wpa2', useSaved: true };
+  const { service, calls } = fixture({ outputs: {
+    status: [ok(DISCONNECTED), ok(DISCONNECTED), ok(connected(ssid)), ok(connected(ssid))],
+    'list-scan-results': [ok(scanHeader + row(1, ssid, '[RSN-PSK-CCMP][ESS]'))],
+    'list-networks': [ok(savedHeader + profile(30, ssid, 'wpa2-psk')), ok(savedHeader + profile(43, ssid, 'wpa2-psk'))]
+  } });
+  assert.equal((await service.scan({ deviceId: 'test', refresh: false })).networks[0].saved, true);
+  assert.equal((await service.connect(args)).ssid, ssid);
+  assert.deepEqual(calls.filter(([name]) => /connect/.test(name)), [['connect-saved', '43']]);
+  assert.equal(calls.filter(([name]) => name === 'list-networks').length, 2);
+  assert.deepEqual(await service.connect({ ...args, password: 'not-a-saved-password' }), { ok: false, code: 'INVALID_PASSWORD' });
+});
+
+test('missing, unparseable or duplicate saved profiles fail closed without a password fallback', async () => {
+  const args = { deviceId: 'test', ssid: 'Office', security: 'wpa2', useSaved: true };
+  for (const stdout of ['No networks\n', 'OEM output with no known schema', savedHeader + profile(1, 'Office', 'open'),
+    savedHeader + profile(1, 'Office', 'PSK') + profile(2, 'Office', 'wpa2-psk'),
+    savedHeader + profile(1, 'Office', 'PSK') + profile(1, 'Other Office', 'PSK')]) {
+    const { service, calls } = fixture({ outputs: { 'list-networks': [ok(stdout)] } });
+    assert.deepEqual(await service.connect(args), { ok: false, code: 'SAVED_NETWORK_UNAVAILABLE' });
+    assert.deepEqual(calls, [['status'], ['list-networks']]);
+  }
+});
+
+test('saved adapter rejection and accepted-but-unconfirmed link stay distinct; Settings opens only through its action', async () => {
+  const args = { deviceId: 'test', ssid: 'Office', security: 'wpa3', useSaved: true };
+  const outputs = { 'list-networks': [ok(savedHeader + profile(15, 'Office', 'SAE'))] };
+  const denied = fixture({ outputs, savedOutput: { ok: false, stderr: 'Permission Denial: private details' } });
+  assert.deepEqual(await denied.service.connect(args), { ok: false, code: 'SAVED_CONNECT_UNAVAILABLE' });
+  assert.equal(denied.calls.some(([name]) => name === 'open-wifi-settings'), false);
+  assert.deepEqual(await denied.service.openSettings({ deviceId: 'test' }), { ok: true });
+  assert.deepEqual(denied.calls.at(-1), ['open-wifi-settings']);
+
+  const timeout = fixture({ outputs });
+  assert.equal((await timeout.service.connect(args)).code, 'CONNECTION_UNCONFIRMED');
+  const noSettings = fixture({ settingsOutput: { ok: false, error: 'sensitive output' } });
+  assert.deepEqual(await noSettings.service.openSettings({ deviceId: 'test' }), { ok: false, code: 'UNSUPPORTED' });
+});

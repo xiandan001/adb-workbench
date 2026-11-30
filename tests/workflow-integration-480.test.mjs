@@ -6,7 +6,7 @@ import { parse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8'), functions = new Map();
 traverseModule.default(parse(app, { sourceType: 'module', plugins: ['jsx'] }), { VariableDeclarator({ node }) {
-  if (['connectDevice', 'handleStartScrcpy', 'handleMirrorProfile'].includes(node.id.name)) functions.set(node.id.name, app.slice(node.init.start, node.init.end));
+  if (['connectDevice', 'connectFromWifiDetails', 'handleStartScrcpy', 'handleMirrorProfile'].includes(node.id.name)) functions.set(node.id.name, app.slice(node.init.start, node.init.end));
 } });
 const tr = (text, values = {}) => text.replace(/\{(\d+)\}/g, (token, key) => values[key] ?? token);
 
@@ -60,6 +60,41 @@ test('mirror retry uses its explicit device/options and profile actions send onl
   await start('A', { profileMode: 'global' }); await profile('A', 'remember'); await profile('A', 'forget'); await profile('B', 'remember');
   assert.equal(calls.length, 3); assert.equal(calls[0][1], 'A'); assert.equal(calls[0][3].profileMode, 'global');
   assert.equal(JSON.stringify(calls[1][1]), JSON.stringify({ deviceId: 'A', sessionId: 'session-A' })); assert.equal(Object.keys(calls[2][1]).length, 2);
+});
+
+test('IPv4 ADB opens one result dialog per completed attempt and restores the originating button on dismissal', async () => {
+  const address = '192.0.2.114:5555';
+  const dialogs = [];
+  const frames = [];
+  let started, settle, dismiss;
+  const opener = { isConnected: true, disabled: false, focus: options => frames.push(options.preventScroll) };
+  const connect = vm.runInNewContext('(' + functions.get('connectFromWifiDetails') + ')', {
+    tr, connectDevice: (target, history, { adbOnly }) => {
+      assert.equal(target, address);
+      assert.equal(history, undefined);
+      assert.equal(adbOnly, true);
+      return new Promise((resolve, reject) => { started = true; settle = { resolve, reject }; });
+    },
+    showAppMessage: options => { dialogs.push(options); return new Promise(resolve => { dismiss = resolve; }); },
+    requestAnimationFrame: callback => callback()
+  });
+  for (const [state, title, type] of [[true, '网络 ADB 连接成功', 'info'], [false, '网络 ADB 连接失败', 'error'], ['throw', '网络 ADB 连接失败', 'error']]) {
+    const previous = dialogs.length;
+    const work = connect(address, opener);
+    assert.equal(started, true);
+    assert.equal(dialogs.length, previous);
+    if (state === 'throw') settle.reject(new Error('fixture network error'));
+    else settle.resolve(state);
+    await work;
+    assert.equal(dialogs.length, previous + 1);
+    assert.equal(dialogs.at(-1).title, title);
+    assert.equal(dialogs.at(-1).type, type);
+    assert.equal(dialogs.at(-1).detail, `目标地址：${address}`);
+    assert.equal(frames.length, previous);
+    dismiss();
+    await Promise.resolve();
+    assert.equal(frames.at(-1), true);
+  }
 });
 
 test('main and preload integration keep state reads and budget subscriptions separate from execution', () => {

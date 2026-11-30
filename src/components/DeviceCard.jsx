@@ -1,7 +1,7 @@
 import { tr, useLocale } from '../shared/i18n';
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Camera, Video, ScrollText, Shield, Save, RotateCcw, Loader, Unlock, Package, Terminal, Download, Upload, FolderOpen, Folder, File, ChevronDown, ChevronRight, ArrowLeft, Copy, RefreshCw, Send, Loader2, Maximize2, Minimize2, X, ClipboardCheck } from 'lucide-react';
+import { Camera, Video, ScrollText, Shield, Save, RotateCcw, Loader, Unlock, Package, Terminal, Download, Upload, FolderOpen, Folder, File, ChevronDown, ChevronRight, ArrowLeft, Copy, RefreshCw, Send, Loader2, Maximize2, Minimize2, X, ClipboardCheck, Wifi } from 'lucide-react';
 import themes from '../data/themes';
 import DeviceCardHeader from './DeviceCardHeader';
 import ControlButton from './ControlButton';
@@ -14,6 +14,7 @@ import AiContextButton from './AiContextButton';
 import useDeviceRecording from './useDeviceRecording';
 import './DeviceCard.css';
 import DeviceMirrorStatus from './DeviceMirrorStatus.jsx';
+import DeviceWifiDialog from './DeviceWifiDialog';
 // 设备巡检面板：采集逻辑在主进程 inspection 模块中
 import InspectionPanel from './InspectionPanel';
 // App 包管理增强面板
@@ -33,7 +34,7 @@ function DeviceTerminalSurface({ fullscreen, children }) {
   return fullscreen && typeof document !== 'undefined' ? createPortal(children, document.body) : children;
 }
 
-function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, onScreenRecordStart, onScreenRecordStop, onReboot, onRebootLoader, onUnlock, onRoot, onRemount, onDisconnect, showApkManager, onApkManager, onSelectApkForInstall, recentApks, onSelectRecentApk, onSelectApkForPush, onInstallApk, onPushApk, onBrowsePath, onPullFile, onPushPathChange, showToast, apkInstallPath, apkPushPath, apkInstallResult, apkPushResult, apkPushRemotePath, pushRemotePathHistory, apkBrowserPath, apkBrowserItems, apkBrowserLoading, operationLoading, onExecuteCommand, theme, sharedCommandHistory, onSaveTerminalCommand, onClearTerminalHistory, vipStatus, inspectionPath, onInspectionPathChange, onOpenMemberCenter, isActive, onSelectDevice, onEnvironmentCheck, onInspectApplication, onViewApplicationLogs, onOpenReproduction, operationError, onDismissOperationError, isPinned, onTogglePin, deviceCardDensity = 'full', mirrorSession, onRetryMirror, onMirrorDiagnostics, onRememberMirror, onForgetMirror, onDismissMirrorStatus }) {
+function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onStart, onScreenshot, onScreenRecordStart, onScreenRecordStop, onReboot, onRebootLoader, onUnlock, onRoot, onRemount, onDisconnect, showApkManager, onApkManager, onSelectApkForInstall, recentApks, onSelectRecentApk, onSelectApkForPush, onInstallApk, onPushApk, onBrowsePath, onPullFile, onPushPathChange, showToast, apkInstallPath, apkPushPath, apkInstallResult, apkPushResult, apkPushRemotePath, pushRemotePathHistory, apkBrowserPath, apkBrowserItems, apkBrowserLoading, operationLoading, onExecuteCommand, theme, sharedCommandHistory, onSaveTerminalCommand, onClearTerminalHistory, vipStatus, inspectionPath, onInspectionPathChange, onOpenMemberCenter, isActive, onSelectDevice, onEnvironmentCheck, onInspectApplication, onViewApplicationLogs, onOpenReproduction, operationError, onDismissOperationError, isPinned, onTogglePin, deviceCardDensity = 'full', mirrorSession, onRetryMirror, onMirrorDiagnostics, onRememberMirror, onForgetMirror, onDismissMirrorStatus }) {
   useLocale();
   const isOnline = device.status === 'device';
   const harmony = isHarmonyDevice(device);
@@ -54,6 +55,7 @@ function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, o
   const visibleOutput = visibleDeviceTerminalOutput(terminalOutput);
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(deviceName || '');
+  const [wifiOpen, setWifiOpen] = useState(false);
   // 终端放大模式：脱离原位置，全屏覆盖
   const [terminalFullscreen, setTerminalFullscreen] = useState(false);
   // 终端字体大小（Ctrl+滚轮缩放，范围 10-28px）
@@ -344,6 +346,7 @@ function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, o
   const scrcpyLoading = isLoading(`scrcpy_${device.id}`);
 
   return (
+    <>
     <div data-accent={t.primary} data-dark={isDarkTheme(t)} data-density={deviceCardDensity} onClickCapture={event => {
       if (!event.target.closest('[data-device-pin]')) onSelectDevice?.();
     }} className={`device-card ${t.card} rounded-xl border shadow-sm overflow-hidden hover:shadow-md transition-shadow flex flex-col ${isActive ? 'ring-1 ring-emerald-500/50' : ''}`}>
@@ -375,10 +378,16 @@ function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, o
         <DeviceNavigationControls deviceId={device.id} isOnline={isOnline} showToast={showToast} theme={t} onOpenApps={onApkManager} />
         <section className="device-control-section" aria-label={tr("常用工具")}>
           <div className="device-control-toolbar"><h4 className={`device-control-heading ${t.textMuted}`}>{tr("常用工具")}</h4>
+            {!harmony && showSecondaryTools && <button type="button" disabled={!isOnline} onClick={() => onViewApplicationLogs({ deviceId: device.id })}
+              className={`device-log-shortcut ${t.textMuted}`}><ScrollText size={13} aria-hidden="true" />{tr('设备日志')}</button>}
             {compact && <button type="button" aria-expanded={moreToolsOpen} onClick={() => working.set('moreToolsOpen', !moreToolsOpen)}
               className={`device-more-tools rounded border px-2 py-1 text-xs ${t.button.secondary}`}>{moreToolsOpen ? tr('收起更多工具') : tr('更多工具')}<ChevronDown size={12} className={moreToolsOpen ? 'rotate-180' : ''} /></button>}
           </div>
-          <div className="device-tool-grid">
+          <div className="device-tool-grid" data-wifi-quick={!harmony && !showSecondaryTools ? '' : undefined}>
+            {!harmony && <button type="button" data-wifi-entry aria-haspopup="dialog" disabled={!isOnline}
+              className="device-control-button device-wifi-entry" onClick={() => setWifiOpen(true)}>
+              <span className="device-control-icon"><Wifi size={17} aria-hidden="true" /></span><span className="device-control-label">{tr('Wi-Fi 管理')}</span>
+            </button>}
             {showSecondaryTools && onOpenReproduction && <ControlButton icon={<ClipboardCheck size={16} />} label={tr('复现采证')} onClick={() => onOpenReproduction(device.id)} disabled={!isOnline} theme={t} isOnline={isOnline} />}
             <ControlButton
               icon={<Camera size={16} />}
@@ -400,7 +409,7 @@ function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, o
               isOnline={isOnline}
               isRecording={recordButton.recording}
             />
-            {showSecondaryTools && <ControlButton
+            {harmony && showSecondaryTools && <ControlButton
               icon={<ScrollText size={16} />}
               label={tr("设备日志")}
               onClick={() => onViewApplicationLogs({ deviceId: device.id })}
@@ -1031,6 +1040,9 @@ function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, o
         onConfirm={closeSuWarning}
       />
     </div>
+    {wifiOpen && !harmony && <DeviceWifiDialog key={device.id} deviceId={device.id} deviceName={deviceName || device.model || device.id}
+      online={isOnline} theme={t} onClose={() => setWifiOpen(false)} onConnectNetworkAdb={onConnectNetworkAdb} />}
+    </>
   );
 }
 

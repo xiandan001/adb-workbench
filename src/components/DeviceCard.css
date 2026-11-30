@@ -74,6 +74,8 @@
 .device-control-toolbar { display: flex; align-items: flex-start; gap: 8px; }
 .device-control-toolbar > .device-control-heading { flex: 1; min-width: 0; }
 .device-more-tools { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-bottom: 9px; }
+.device-log-shortcut { display: inline-flex; align-items: center; gap: 5px; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.device-log-shortcut > svg { flex-shrink: 0; }
 .device-control-heading {
   display: flex;
   align-items: center;
@@ -102,6 +104,22 @@
 .device-record-options-label { min-width: 0; }
 .device-record-options-note { min-width: 0; }
 .device-tool-grid > button:not(.bg-red-500) { background: var(--device-surface); }
+.device-tool-grid > button.device-wifi-entry {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: color-mix(in srgb, var(--device-accent) 76%, currentColor);
+  background: color-mix(in srgb, var(--device-accent) 12%, var(--device-surface));
+  border: 1px solid color-mix(in srgb, var(--device-accent) 55%, var(--device-divider));
+  font-size: 14px;
+  font-weight: 700;
+}
+.device-card[data-dark="true"] .device-wifi-entry { color: color-mix(in srgb, var(--device-accent) 63%, white); }
+.device-tool-grid > button.device-wifi-entry:enabled:hover {
+  border-color: var(--device-accent);
+  background: color-mix(in srgb, var(--device-accent) 23%, var(--device-surface));
+}
+.device-tool-grid[data-wifi-quick] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .device-maintenance-grid > button:not(.bg-red-500) { background: transparent; }
 .device-card-actions button:enabled:hover {
   border-color: var(--device-accent);
@@ -132,12 +150,18 @@
   .device-tool-grid:lang(en) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
+@container (max-width: 460px) {
+  .device-tool-grid[data-wifi-quick] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .device-tool-grid[data-wifi-quick] > .device-wifi-entry { grid-column: span 2; }
+}
+
 @container (max-width: 380px) {
   .device-card-actions { padding: 14px; }
   .device-navigation-grid { gap: 6px; }
   .device-navigation-button { font-size: 12px; }
   .device-tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .device-tool-grid:lang(en) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .device-tool-grid[data-wifi-quick] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .device-terminal-panel { min-width: 0; }

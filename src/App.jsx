@@ -34,6 +34,7 @@ import useWorkbenchUiWorkspace from './shared/useWorkbenchUiWorkspace';
 import { recentWirelessEntries } from './shared/workbenchUiState';
 import DangerConfirmModal from './components/DangerConfirmModal';
 import AppMessageDialogHost from './components/AppMessageDialogHost';
+import { showAppMessage } from './shared/appMessageDialog';
 import SelectMenu from './components/SelectMenu';
 import ScreenshotResult from './components/ScreenshotResult';
 import DataMigrationSettings from './components/DataMigrationSettings';
@@ -1531,22 +1532,36 @@ function App() {
     }
   };
 
-  const connectDevice = async (address, historyEntry) => {
+  const connectDevice = async (address, historyEntry, { adbOnly = false } = {}) => {
     const target = address.trim();
     const key = historyEntry?.deviceId || target;
     if (!target || connectingAddressesRef.current.has(key)) return false;
     connectingAddressesRef.current.add(key);
     setConnectionResults(prev => ({ ...prev, [key]: { status: 'loading', address: target, message: tr("正在连接…") } }));
     try {
-      const result = await connectWirelessDevice(target, { api: window.electronAPI, refreshDevices: fetchDevices, historyEntry });
+      const result = await connectWirelessDevice(target, { api: window.electronAPI, refreshDevices: fetchDevices, historyEntry, adbOnly });
       if (result.history) void refreshConnectionHistory();
       setConnectionResults(prev => ({ ...prev, [key]: { ...result, address: target, status: result.success ? 'success' : 'error' } }));
-      showToast(result.message);
+      if (!adbOnly) showToast(result.message);
       if (result.success) setDeviceQuery('');
       return result.success;
     } finally {
       connectingAddressesRef.current.delete(key);
     }
+  };
+
+  const connectFromWifiDetails = async (address, opener) => {
+    let connected = false;
+    try { connected = await connectDevice(address, undefined, { adbOnly: true }); }
+    catch { /* The result dialog also covers unexpected connection errors. */ }
+    void showAppMessage({
+      type: connected ? 'info' : 'error',
+      title: connected ? tr('网络 ADB 连接成功') : tr('网络 ADB 连接失败'),
+      message: connected ? tr('网络 ADB 已连接。') : tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。'),
+      detail: tr('目标地址：{0}', { 0: address })
+    }).then(() => requestAnimationFrame(() => {
+      if (opener?.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
+    }));
   };
 
   const handleWifiConnect = async (e) => {
@@ -2085,6 +2100,7 @@ function App() {
                       onDismissOperationError={() => setDeviceOperationErrors(previous => ({ ...previous, [device.id]: '' }))}
                       deviceName={deviceNames[device.id]}
                       onNameChange={handleDeviceNameChange}
+                      onConnectNetworkAdb={connectFromWifiDetails}
                       onStart={() => handleStartScrcpy(device.id)}
                       mirrorSession={dismissedMirrorSessions[device.id] === mirrorSessions[device.id]?.id ? null : mirrorSessions[device.id]}
                       onDismissMirrorStatus={id => setDismissedMirrorSessions(previous => ({ ...previous, [device.id]: id }))}

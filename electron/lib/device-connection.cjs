@@ -21,6 +21,18 @@ function connectionAddress(value) {
 async function connectDevice(value, options = {}) {
   const address = connectionAddress(value);
   const adb = options.runAdb || runAdb, hdc = options.runHdcHost || runHdcHost;
+  if (options.adbOnly === true) {
+    // A Wi-Fi details shortcut connects one explicit IPv4 endpoint. It does not
+    // reconfigure adbd or fall through to a different device protocol.
+    const rejected = { success: false, code: 'NETWORK_ADB_UNAVAILABLE',
+      error: tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。') };
+    if (isHarmonyDevice(value) || isIP(address.split(':')[0]) !== 4) return rejected;
+    const result = await adb(['connect', address], { queueGlobal: true, timeoutMs: 6000 });
+    if (!result.ok || !/^(?:already )?connected to /mi.test(result.stdout || '')) return rejected;
+    const state = await adb(['-s', address, 'get-state'], { timeoutMs: 2400 });
+    if (!state.ok || String(state.stdout || '').trim() !== 'device') return rejected;
+    return { success: true, deviceId: address, transport: 'adb' };
+  }
   if (!isHarmonyDevice(value)) {
     const result = await adb(['connect', address], { queueGlobal: true, timeoutMs: 6000 });
     if (result.ok && /(?:already )?connected to /i.test(result.stdout || '')) {

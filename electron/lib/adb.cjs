@@ -607,9 +607,9 @@ function register(ipcMain, mirrorWorkflow = null) {
   });
 
   // Wi-Fi Connection
-  ipcMain.handle('adb:connect', async (event, ipAddress) => {
+  ipcMain.handle('adb:connect', async (event, ipAddress, options) => {
     try {
-      return await require('./device-connection.cjs').connectDevice(ipAddress);
+      return await require('./device-connection.cjs').connectDevice(ipAddress, { adbOnly: options?.adbOnly === true });
     } catch (error) {
       return { success: false, error: error.message };
     }

@@ -30,7 +30,9 @@ test('message DTO rejects invalid bounds and host uses modal focus, cancellation
   const host = fs.readFileSync(new URL('../src/components/AppMessageDialogHost.jsx', import.meta.url), 'utf8');
   assert.match(host, /node\.showModal\(\)/); assert.match(host, /previous\.focus/); assert.match(host, /answer\(options\.cancelId\)/); assert.match(host, /select-text/);
   assert.match(host, /appMessageDialogReady/); assert.match(host, /appMessageDialogUnready/); assert.match(host, /appMessageDialogReply/);
-  assert.match(host, /onKeyDown=\{trapAppMessageFocus\}/);
+  assert.match(host, /onKeyDown=\{onKeyDown\}/);
+  assert.match(host, /event\.key !== 'Escape'\) return trapAppMessageFocus\(event\)/);
+  assert.match(host, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*if \(!event\.repeat\) void answer\(options\.cancelId\)/);
   assert.doesNotMatch(host, /\$\{theme\.card\}/);
   assert.match(host, /bg-\[#202124\]/);
   assert.match(host, /open:flex open:flex-col/); assert.match(host, /min-h-0 flex-1 select-text overflow-y-auto/); assert.match(host, /max-h-\[45vh\] shrink-0 flex-wrap/);

@@ -221,6 +221,10 @@ app.whenReady().then(async () => {
   updater.register(diagnosticIpc, { canInstall: () => !directFirmware?.isProtected() });
   const mirroring = require('./lib/mirror-workflow.cjs').register(diagnosticIpc);
   adb.register(diagnosticIpc, mirroring);
+  // Wi-Fi credentials must not enter generic IPC feedback or application logs.
+  require('./lib/device-wifi-ipc.cjs').registerDeviceWifi(ipcMain, {
+    getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev
+  });
   window.register(diagnosticIpc);
   settings.register(diagnosticIpc);
   localization.register(diagnosticIpc);
