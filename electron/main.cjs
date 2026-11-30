@@ -57,6 +57,7 @@ const feedback = require('./lib/feedback.cjs');
 const { createStartupPresentation } = require('./lib/startup-presentation.cjs');
 const { attachWindowRenderContinuity } = require('./lib/window-render-continuity.cjs');
 const { getMainWindowBounds } = require('./lib/main-window-bounds.cjs');
+const { createMainTitleBar } = require('./lib/main-titlebar.cjs');
 const { confirmSerialQuit } = require('./lib/serial-quit.cjs');
 const { confirmRecordingQuit } = require('./lib/recording-quit.cjs');
 const environmentCheck = require('./lib/environment-check.cjs');
@@ -96,6 +97,7 @@ let disposeIpControl;
 let directFirmware;
 let flashQuitNotice;
 let startupPresented = false;
+let mainTitleBar;
 
 if (!gotTheLock) {
   console.log('Another instance is already running. Quitting...');
@@ -122,13 +124,14 @@ function createWindow() {
   const mainWindow = new BrowserWindow({
     title: tr('卓控台'),
     ...getMainWindowBounds(screen.getPrimaryDisplay().workArea),
+    ...mainTitleBar?.windowOptions(),
     autoHideMenuBar: true,
     show: !presentStartup,
     backgroundColor: '#081417',
     icon: path.join(__dirname, '../icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
-      additionalArguments: localization.windowArguments(),
+      additionalArguments: [...localization.windowArguments(), ...(mainTitleBar ? [mainTitleBar.argument()] : [])],
       nodeIntegration: false,
       contextIsolation: true,
       backgroundThrottling: false,
@@ -196,6 +199,12 @@ app.whenReady().then(async () => {
     return;
   }
   installApplicationMenu({ Menu, getMainWindow: ctx.getMainWindow, getLogAnalyzerWindow: ctx.getLogAnalyzerWindow });
+  if (process.platform === 'win32') {
+    const { mainTitleBarColor } = await settings.readSettings().catch(() => ({}));
+    mainTitleBar = createMainTitleBar({ initialColor: mainTitleBarColor, getOwner: ctx.getMainWindow,
+      saveColor: color => settings.writeSettingsPatch({ mainTitleBarColor: color }) });
+    mainTitleBar.register(ipcMain);
+  }
   // 因为 createWindow() 会立即加载页面，渲染进程会马上调用 app:checkChangelog
   // 查询 pendingChangelog；如果此时还没设置标志位，弹窗就会丢失。
   version.cleanupPendingUpdater();

@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('node:crypto');
 const { normalizeOnboardingState } = require('./task-center-onboarding-state.cjs');
+const { normalizeMainTitleBarColor } = require('./main-titlebar.cjs');
 const { tr } = require('./localization.cjs');
 const { defaultLocale, supportedLocales } = require('../locales/locale-config.json');
 
@@ -29,7 +30,8 @@ const SETTING_KEYS = {
   taskCenterPath: { fallback: null },
   qualityCenterPath: { fallback: null },
   pushRemotePathHistory: { fallback: [] },
-  taskCenterOnboarding: { fallback: null, sanitize: normalizeOnboardingState }
+  taskCenterOnboarding: { fallback: null, sanitize: normalizeOnboardingState },
+  mainTitleBarColor: { fallback: null, sanitize: normalizeMainTitleBarColor }
 };
 
 function register(ipcMain) {
@@ -48,6 +50,7 @@ function register(ipcMain) {
 
   ipcMain.handle('settings:savePatch', async (event, patch) => {
     try {
+      if (patch && Object.hasOwn(patch, 'mainTitleBarColor')) return { success: false, error: 'MAIN_TITLEBAR_SETTING' };
       if (patch && (Object.hasOwn(patch, 'locale') || Object.hasOwn(patch, 'languageSelectionPending'))) throw new Error(tr('请通过语言设置修改界面语言'));
       await writeSettingsPatch(patch || {});
       return { success: true };

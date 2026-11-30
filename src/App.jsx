@@ -21,6 +21,7 @@ import QualityCenter from './components/QualityWorkspace';
 import AiOutboundPreviewHost from './components/AiOutboundPreviewHost';
 import WorkbenchActivity from './components/WorkbenchActivity';
 import WorkbenchSidebar, { WorkbenchSidebarButton } from './components/WorkbenchSidebar';
+import MainWindowTitleBar from './components/MainWindowTitleBar.jsx';
 import WorkbenchCenterTabs from './components/WorkbenchCenterTabs';
 import { centerPage, getWorkbenchCenter, readWorkbenchCenterPages, rememberWorkbenchCenterPage } from './shared/workbenchCenters';
 import ReproductionDialog from './components/ReproductionDialog';
@@ -1602,6 +1603,7 @@ function App() {
   };
 
   const t = theme || themes.default;
+  const mainTitleBar = window.electronAPI?.initialMainTitleBar;
   const isDark = isDarkTheme(t);
   const missingOriginDevices = membershipOrigin?.devices.filter(origin => !devices.some(device => device.id === origin.id)) || [];
   const deviceCards = missingOriginDevices.length ? [...devices, ...missingOriginDevices.map(device => ({ ...device, status: 'offline' }))] : devices;
@@ -1662,7 +1664,9 @@ function App() {
   }, [activeTab, activeSettingsCategory, activeSettingsSection, searchDestination]);
 
   return (
-    <div className={`workbench-shell flex h-screen select-none ${isDarkTheme(t) ? 'bg-[#202124] text-[#E8EAED]' : 'bg-slate-50 text-slate-900'}`}>
+    <>
+    <MainWindowTitleBar theme={t} ready={customThemesLoaded || Object.hasOwn(themes, currentTheme)} />
+    <div className={`workbench-shell ${mainTitleBar ? 'workbench-window-chrome' : ''} flex h-screen select-none ${isDarkTheme(t) ? 'bg-[#202124] text-[#E8EAED]' : 'bg-slate-50 text-slate-900'}`}>
       <AppMessageDialogHost theme={t} isDark={isDark} />
       <AiOutboundPreviewHost isDark={isDark} usageTarget={activeTab === 'ai-workspace' ? aiUsageTarget : null}
         usageHidden={activeTab === 'ai-workspace' && !aiUsageTarget} />
@@ -3177,6 +3181,7 @@ function App() {
         </main>
       </div>
     </div>
+    </>
   );
 }
 

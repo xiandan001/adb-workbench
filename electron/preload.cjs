@@ -9,6 +9,15 @@ try {
   initialLanguagePending = current?.languageSelectionPending === true;
 } catch { /* The validated launch argument remains the fail-open default. */ }
 
+const titleBarArgument = process.argv.find(arg => arg.startsWith('--veylo-main-titlebar='))
+  ?.match(/^--veylo-main-titlebar=(#[\da-f]{6}),(#[\da-f]{6})$/i);
+let initialMainTitleBar = null;
+if (titleBarArgument) {
+  initialMainTitleBar = { color: titleBarArgument[1], symbolColor: titleBarArgument[2], height: 32 };
+  try { initialMainTitleBar = ipcRenderer.sendSync('main-titlebar:initial') || initialMainTitleBar; }
+  catch { /* Keep the appearance supplied when the window was created. */ }
+}
+
 // 安全 listener 包装：隔离 callback 异常，避免影响后续 IPC 事件处理
 const safeListener = (callback) => (event, ...args) => {
   try {
@@ -31,6 +40,8 @@ async function getDevices(onProgress) {
 contextBridge.exposeInMainWorld('electronAPI', {
   initialLanguage,
   initialLanguagePending,
+  initialMainTitleBar,
+  ...(initialMainTitleBar ? { setMainTitleBarTheme: color => ipcRenderer.invoke('main-titlebar:set-theme', color) } : {}),
   languageGet: () => ipcRenderer.invoke('language:get'),
   languageSet: value => ipcRenderer.invoke('language:set', value),
   onLanguageChanged: callback => {

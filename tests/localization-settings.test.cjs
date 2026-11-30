@@ -48,3 +48,14 @@ test('generic settings IPC cannot bypass authoritative language persistence and 
   assert.equal((await handlers.get('settings:savePatch')({}, { locale: 'en-US' })).success, false);
   assert.equal(fs.existsSync(path.join(h.directory, 'settings.json')), false);
 });
+
+test('validated title bar colors persist through settings reload without exposing a generic write path', async t => {
+  const h = harness(t); const settings = h.load(); const handlers = new Map();
+  settings.register({ handle: (name, handler) => handlers.set(name, handler) });
+  assert.equal((await handlers.get('settings:savePatch')({}, { mainTitleBarColor: '#eeffcc' })).success, false);
+  await Promise.all([settings.writeSettingsPatch({ mainTitleBarColor: '#242424' }), settings.writeSettingsPatch({ locale: 'en-US' }),
+    settings.writeSettingsPatch({ mainTitleBarColor: '#AABBDD' })]);
+  const restored = await h.load().readSettings();
+  assert.equal(restored.locale, 'en-US');
+  assert.equal(restored.mainTitleBarColor, '#aabbdd');
+});

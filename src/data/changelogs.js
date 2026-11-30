@@ -3,6 +3,14 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.8': {
+    title: 'v5.0.8',
+    date: '2026-11-30',
+    items: [
+      { type: 'improve', get text() { return tr('Windows 主窗口标题栏跟随界面主题，保留原生窗口按钮和拖动操作。'); } },
+      { type: 'fix', get text() { return tr('修复开启「减少动态效果」后标题栏颜色无法及时跟随主题切换的问题。'); } },
+    ],
+  },
   '5.0.7': {
     title: 'v5.0.7',
     date: '2026-11-27',
