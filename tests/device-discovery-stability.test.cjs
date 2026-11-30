@@ -91,7 +91,7 @@ test('preload associates progress with one outstanding call and releases listene
   let api;
   const source = readFileSync(require.resolve('../electron/preload.cjs'), 'utf8');
   runInNewContext(source, {
-    require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (_key, value) => { api = value; } } }), console
+    require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (_key, value) => { api = value; } } }), process: { argv: [] }, console
   });
   const a = api.getDevices(message => received.push(['a', message]));
   const b = api.getDevices(message => received.push(['b', message]));

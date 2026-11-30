@@ -3,6 +3,13 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.9': {
+    title: 'v5.0.9',
+    date: '2026-11-30',
+    items: [
+      { type: 'improve', get text() { return tr('后台设备探测失败时静默重试并保留原设备选择；手动刷新失败时仍会提供环境自检入口。'); } },
+    ],
+  },
   '5.0.8': {
     title: 'v5.0.8',
     date: '2026-11-30',

@@ -18,9 +18,6 @@ let fetchCallback;
 traverse(ast, {
   CallExpression(call) {
     const { node } = call;
-    if (node.callee.name === 'singleFlight' && call.findParent(parent => parent.isVariableDeclarator() && parent.node.id.name === 'fetchDevices')) {
-      fetchCallback = source.slice(node.arguments[0].start, node.arguments[0].end);
-    }
     if (node.callee.name !== 'useEffect') return;
     const body = source.slice(node.arguments[0].start, node.arguments[0].end);
     if (body.includes("document.addEventListener('visibilitychange'")) pollingEffect = body;
@@ -28,6 +25,7 @@ traverse(ast, {
   },
   VariableDeclarator({ node }) {
     if (node.id.name === 'eligibleDevices') eligibleExpression = source.slice(node.init.start, node.init.end);
+    if (node.id.name === 'fetchDevices') fetchCallback = source.slice(node.init.start, node.init.end);
   },
 });
 
@@ -42,7 +40,7 @@ function pollHarness(action = async () => {}) {
   assert.ok(pollingEffect);
   const cleanup = runInNewContext(`(${pollingEffect})`, {
     window: target('window'), document,
-    fetchDevices: singleFlight(async options => { assert.equal(options.silent, true); calls++; await action(); }),
+    fetchDevices: singleFlight(async options => { assert.equal(options?.manual, undefined); calls++; await action(); }),
     setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
     clearTimeout: id => timers.delete(id),
   })();
@@ -55,16 +53,15 @@ function pollHarness(action = async () => {}) {
 function appDiscoveryHarness(initialRows = []) {
   assert.ok(fetchCallback);
   let backendRows = initialRows;
-  const state = { devices: [], active: '', error: '' };
+  const state = { devices: [], active: '', discoveryNotice: { channels: [], failure: '' } };
   const fetch = runInNewContext(`(${fetchCallback})`, {
-    window: { electronAPI: { getDevices: async () => backendRows } }, tr, resolveActiveDeviceId,
+    window: { electronAPI: { getDevices: async () => backendRows } }, tr, resolveActiveDeviceId, useMemo: factory => factory(),
     membershipOriginRef: { current: null }, worksetTargetRef: { current: '' }, devicesRef: { current: [] }, setLoading() {},
     setDevices: update => { state.devices = update(state.devices); },
     setActiveDeviceId: update => { state.active = update(state.active); },
-    setError: value => { state.error = value; },
-    setTaskDiscoveryWarning() {},
+    setDiscoveryNotice: value => { state.discoveryNotice = typeof value === 'function' ? value(state.discoveryNotice) : value; },
   });
-  return { ...pollHarness(() => fetch({ silent: true })), state, fetch,
+  return { ...pollHarness(() => fetch()), state, fetch,
     setRows: rows => { backendRows = rows; } };
 }
 
@@ -125,7 +122,7 @@ test('an empty initial App discovery is followed by an automatic hotplug result 
   h.setRows(rows);
   await h.tick();
   assert.deepEqual(h.state.devices, rows); assert.equal(h.state.active, rows[0].id);
-  assert.equal(h.state.error, ''); assert.equal(h.calls(), 1); assert.equal(h.timers.size, 1);
+  assert.deepEqual(h.state.discoveryNotice, { channels: [], failure: '' }); assert.equal(h.calls(), 1); assert.equal(h.timers.size, 1);
 });
 
 test('background restore recovers a temporarily empty real App list and selection without manual refresh', async t => {
@@ -144,7 +141,7 @@ test('background restore recovers a temporarily empty real App list and selectio
   h.document.visibilityState = 'visible'; h.setRows(rows);
   await h.tick();
   assert.equal(h.calls(), 2); assert.deepEqual(h.state.devices, rows); assert.equal(h.state.active, rows[0].id);
-  assert.equal(h.state.error, ''); assert.equal(h.timers.size, 1);
+  assert.deepEqual(h.state.discoveryNotice, { channels: [], failure: '' }); assert.equal(h.timers.size, 1);
 });
 
 test('cleanup during refresh prevents a late response from restarting the poll timer', async () => {

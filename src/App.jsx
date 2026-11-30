@@ -57,7 +57,7 @@ import { settingsCategoryForSection } from './shared/settingsNavigation.js';
 import { clearConfirmSuppressionMemory, isConfirmSuppressed, rememberConfirmSuppressed } from './shared/confirmMemory';
 import { isDarkTheme, resolveThemeKey } from './shared/theme';
 import useThemeScope from './shared/useThemeScope.js';
-import { resolveActiveDeviceId, singleFlight } from './shared/deviceWorkflow';
+import { resolveActiveDeviceId } from './shared/deviceWorkflow';
 import { isHarmonyDevice, platformLabel, deviceRemoteRoot, applicationPackageExtensions } from './shared/devicePlatform';
 import { addRecentApk, readRecentApks, RECENT_APKS_KEY, saveShortcutList } from './shared/deviceShortcuts';
 import { connectWirelessDevice, historyConnectionAddress } from './shared/wirelessConnection';
@@ -103,8 +103,7 @@ function App() {
   const selectedApplication = navigationContext?.deviceId === activeDeviceId ? navigationContext.packageName || '' : applicationForDevice(applicationMemory, activeDeviceId);
   const applicationContext = { deviceId: activeDeviceId, packageName: selectedApplication };
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [taskDiscoveryWarning, setTaskDiscoveryWarning] = useState({ failures: 0, visible: false });
+  const [discoveryNotice, setDiscoveryNotice] = useState({ channels: [], failure: '' });
   const [deviceOperationErrors, setDeviceOperationErrors] = useState({});
   const [navigation, setNavigation] = useState(readInitialNavigation);
   const { activeTab, sshVisited, aiToolsVisited, aiVisited } = navigation;
@@ -514,18 +513,8 @@ function App() {
     setShowThemeEditor(true);
   };
 
-  const fetchDevices = useMemo(() => singleFlight(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
-    const previouslyOnline = new Set(devicesRef.current.filter(device => device.status === 'device').map(device => device.id));
-    const reportTaskDiscovery = failed => {
-      const retained = devicesRef.current.some(device => previouslyOnline.has(device.id) &&
-        ['device', 'unconfirmed'].includes(device.status));
-      setTaskDiscoveryWarning(previous => {
-        const failures = failed ? Math.min(previous.failures + 1, 2) : 0;
-        const visible = failed && (!silent || !retained || failures === 2);
-        return previous.failures === failures && previous.visible === visible ? previous : { failures, visible };
-      });
-    };
+  const fetchDevices = useMemo(() => {
+    let activeRequest = null;
     const applyDiscovery = snapshot => {
       const { devices: nextDevices, channels } = Array.isArray(snapshot) ? { devices: snapshot } : snapshot;
       devicesRef.current = nextDevices;
@@ -539,29 +528,45 @@ function App() {
         if (row) return ['device', 'unconfirmed'].includes(row.status) ? target : '';
         return previous === target && resolveActiveDeviceId(target, nextDevices, channels) === target ? target : '';
       });
-      if (!channels || !Object.values(channels).includes('pending')) {
-        const unavailable = Object.entries(channels || {}).filter(([, value]) => value === 'unconfirmed').map(([key]) => key.toUpperCase());
-        setError(unavailable.length ? tr('{0} 探测未完成，已保留原设备选择。请等待自动刷新或运行环境自检。', { 0: unavailable.join(' / ') }) : '');
-        return unavailable.length > 0;
-      }
-      return undefined;
+      // A channel can recover before another channel returns; do not keep its old manual warning.
+      setDiscoveryNotice(previous => {
+        const remaining = channels ? previous.channels.filter(channel => channels[channel] !== 'ready') : [];
+        return remaining.length === previous.channels.length && !previous.failure ? previous : { channels: remaining, failure: '' };
+      });
+      return channels;
     };
-    try {
-      const snapshot = window.electronAPI
-        ? await window.electronAPI.getDevices(applyDiscovery)
-        : [];
-      const failed = applyDiscovery(snapshot);
-      // Progress can already carry the final channels, so only the IPC return updates the warning streak.
-      if (failed !== undefined) reportTaskDiscovery(failed);
-    } catch (err) {
-      setError(tr("设备状态刷新失败：{0}。已保留设备选择，请运行环境自检。", { 0: err.message || tr("请检查 ADB 环境") }));
-      devicesRef.current = devicesRef.current.map(device => ({ ...device, status: 'unconfirmed' }));
-      setDevices(previous => previous.map(device => ({ ...device, status: 'unconfirmed' })));
-      reportTaskDiscovery(true);
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }), []);
+    const run = async request => {
+      try {
+        const snapshot = window.electronAPI ? await window.electronAPI.getDevices(applyDiscovery) : [];
+        const channels = applyDiscovery(snapshot);
+        if (request.manual) {
+          const unavailable = Object.keys(channels || {}).filter(channel => channels[channel] === 'unconfirmed');
+          setDiscoveryNotice({ channels: unavailable, failure: '' });
+        }
+      } catch (err) {
+        devicesRef.current = devicesRef.current.map(device => ({ ...device, status: 'unconfirmed' }));
+        setDevices(previous => previous.map(device => ({ ...device, status: 'unconfirmed' })));
+        if (request.manual) setDiscoveryNotice({ channels: [], failure: err?.message || tr("请检查 ADB 环境") });
+      } finally {
+        activeRequest = null;
+        if (request.manual) setLoading(false);
+      }
+    };
+    return ({ manual = false } = {}) => {
+      if (!activeRequest) {
+        const request = { manual: false, promise: null };
+        activeRequest = request;
+        request.promise = Promise.resolve().then(() => run(request));
+      }
+      // A user refresh joins the existing probe without launching a competing request.
+      if (manual && !activeRequest.manual) {
+        activeRequest.manual = true;
+        setLoading(true);
+      }
+      return activeRequest.promise;
+    };
+  }, []);
+  const refreshDevicesManually = () => fetchDevices({ manual: true });
 
   const previousDevicePageRef = useRef(activeTab);
   useEffect(() => {
@@ -593,7 +598,7 @@ function App() {
       if (stopped || currentGeneration !== generation) return;
       clearTimeout(timer);
       try {
-        if (force || document.visibilityState !== 'hidden') await fetchDevices({ silent: true });
+        if (force || document.visibilityState !== 'hidden') await fetchDevices();
       } catch { /* fetchDevices owns error reporting; unexpected rejection must not stop polling. */ }
       finally {
         if (!stopped && currentGeneration === generation) timer = setTimeout(() => poll(currentGeneration), 5000);
@@ -775,7 +780,7 @@ function App() {
       return;
     }
     if (action === 'refreshDevices') {
-      fetchDevices();
+      refreshDevicesManually();
       return;
     }
   };
@@ -1609,7 +1614,11 @@ function App() {
   const deviceCards = missingOriginDevices.length ? [...devices, ...missingOriginDevices.map(device => ({ ...device, status: 'offline' }))] : devices;
   const activeDevice = deviceCards.find(device => device.id === activeDeviceId);
   const hasOnlineDevice = devices.some(device => device.status === 'device');
-  const showConnectionForm = connectionFormOpen || !hasOnlineDevice;
+  const hasConnectionRows = hasOnlineDevice || devices.some(device => device.status === 'unconfirmed');
+  const showConnectionForm = connectionFormOpen || !hasConnectionRows;
+  const error = discoveryNotice.failure
+    ? tr("设备状态刷新失败：{0}。已保留设备选择，请运行环境自检。", { 0: discoveryNotice.failure })
+    : discoveryNotice.channels.length ? tr('{0} 探测未完成，已保留原设备选择。请等待自动刷新或运行环境自检。', { 0: discoveryNotice.channels.map(channel => channel.toUpperCase()).join(' / ') }) : '';
   const isVipOrLoading = canUseMembershipFeature(vipStatus, 'devices') || vipStatus.reason === 'loading';
   const eligibleDevices = isVipOrLoading ? deviceCards : [activeDevice || deviceCards[0]].filter(Boolean);
   const visibleDevices = filterDeviceCards(eligibleDevices, { query: deviceQuery, names: deviceNames, pinnedIds: pinnedDeviceIds });
@@ -1844,7 +1853,7 @@ function App() {
                 onActiveDeviceChange={chooseDevice}
                 theme={theme}
                 showToast={showToast}
-                onRefreshDevices={fetchDevices}
+                onRefreshDevices={event => event?.type === 'click' ? refreshDevicesManually() : fetchDevices()}
               />
             </div>
           </div>
@@ -1920,7 +1929,7 @@ function App() {
                 <span>{tr("环境自检")}</span>
               </button>
               <button
-                onClick={fetchDevices}
+                onClick={refreshDevicesManually}
                 disabled={loading}
                 className={`flex items-center space-x-2 px-4 py-2 rounded-lg font-medium transition-colors disabled:opacity-50 ${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''}`}
               >
@@ -1944,9 +1953,10 @@ function App() {
           {workspaceSaveError && <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 p-3 text-xs ${t.textMuted}`}><span className="min-w-0 flex-1 break-words">{tr(workspaceSaveError)}</span><button type="button" onClick={retryWorkspaceSave} className="text-emerald-500 underline">{tr('重试保存界面设置')}</button></div>}
           {applicationSaveError && <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 p-3 text-xs ${t.textMuted}`}><span className="min-w-0 flex-1 break-words">{tr(applicationSaveError)}</span><button type="button" onClick={retryApplicationSave} className="text-emerald-500 underline">{tr('重试保存应用选择')}</button></div>}
           {worksetNotice && <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 p-3 text-xs ${t.textMuted}`}><span className="min-w-0 flex-1 break-words">{tr(worksetNotice)}</span><button type="button" onClick={() => setWorksetNotice('')} aria-label={tr('关闭')} className="rounded p-1 hover:bg-slate-500/10"><X size={14} /></button></div>}
-          {error && !['serial', 'ssh', 'firmware', 'settings'].includes(activeTab) && (activeTab !== 'tasks' || taskDiscoveryWarning.visible) && (
-            <div data-device-discovery-warning="" className={`p-4 rounded-lg mb-6 border ${isDarkTheme(t) ? 'bg-red-900/30 text-red-400 border-red-800' : 'bg-red-50 text-red-600 border-red-200'}`}>
-              {tr(error)}
+          {error && !['serial', 'ssh', 'firmware', 'settings'].includes(activeTab) && (
+            <div role="status" data-device-discovery-warning="" className={`p-4 rounded-lg mb-6 border flex flex-wrap items-center justify-between gap-3 ${isDarkTheme(t) ? 'bg-red-900/30 text-red-400 border-red-800' : 'bg-red-50 text-red-600 border-red-200'}`}>
+              <span>{error}</span>
+              {!environmentCheckModalOpen && <button type="button" onClick={() => setEnvironmentCheckModalOpen(true)} className="underline underline-offset-2">{tr("环境自检")}</button>}
             </div>
           )}
 
@@ -1958,7 +1968,7 @@ function App() {
                   <div className="flex flex-wrap items-center gap-3">
                     <h3 className={`text-sm font-semibold flex items-center gap-2 whitespace-nowrap ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-800'}`}>
                       <Wifi size={17} className="text-emerald-500" />
-                      {hasOnlineDevice ? tr("设备连接") : tr("连接第一台设备")}
+                      {hasConnectionRows ? tr("设备连接") : tr("连接第一台设备")}
                     </h3>
                     {!showConnectionForm && <span className={`text-xs ${t.textMuted}`}>{devices.filter(device => device.status === 'device').length}{tr(" 台在线")}</span>}
                   </div>
@@ -1975,7 +1985,7 @@ function App() {
                         {connectionHistory.length}
                       </span>
                     </button>
-                    {hasOnlineDevice && <button
+                    {hasConnectionRows && <button
                       type="button"
                       aria-expanded={showConnectionForm}
                       aria-controls="wireless-connection-form"
@@ -2211,7 +2221,7 @@ function App() {
               activeDeviceId={activeDeviceId}
               onActiveDeviceChange={chooseDevice}
               deviceLoading={loading}
-              onRefreshDevices={fetchDevices}
+              onRefreshDevices={refreshDevicesManually}
               theme={theme}
               showToast={showToast}
             />
@@ -2359,7 +2369,7 @@ function App() {
               theme={theme}
               taskCenterPath={taskCenterPath}
               showToast={showToast}
-              onRefreshDevices={fetchDevices}
+              onRefreshDevices={refreshDevicesManually}
             />
           )}
 

@@ -21,7 +21,7 @@ export default function WorkbenchContextBar({ devices, activeDevice, deviceNames
         onChange={onApplicationChange} theme={theme} disabled={!activeDevice || activeDevice.status !== 'device'} label={tr('当前应用')} />
     </div>
     <p className={`workbench-context-note text-[11px] ${theme.textMuted}`}>{tr('新操作默认使用此目标；进行中的操作保持原目标。')}</p>
-    {activeDevice && activeDevice.status !== 'device' && <div role="status" className="workbench-context-note flex flex-wrap items-center gap-2 text-xs text-amber-500">
+    {activeDevice && !['device', 'unconfirmed'].includes(activeDevice.status) && <div role="status" className="workbench-context-note flex flex-wrap items-center gap-2 text-xs text-amber-500">
       <AlertCircle size={14} /><span className="min-w-0 flex-1 break-words">{deviceStatusLabel(activeDevice.status)} · {deviceConnectionHint(activeDevice.status)}</span>
       <button type="button" onClick={onEnvironment} className="underline underline-offset-2">{tr('环境自检')}</button>
     </div>}

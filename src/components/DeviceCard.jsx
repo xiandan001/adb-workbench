@@ -366,7 +366,7 @@ function DeviceCard({ device, deviceName, onNameChange, onStart, onScreenshot, o
             <button type="button" onClick={onDismissOperationError} className="shrink-0 underline">{tr("收起")}</button>
           </div>
         )}
-        {!isOnline && (
+        {!isOnline && device.status !== 'unconfirmed' && (
           <div role="status" className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
             <p>{deviceConnectionHint(device.status)}</p>
             <button type="button" onClick={onEnvironmentCheck} className="mt-1 underline underline-offset-2">{tr("打开环境自检")}</button>
