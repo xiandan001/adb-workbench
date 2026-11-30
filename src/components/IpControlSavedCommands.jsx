@@ -14,7 +14,7 @@ function commandError(error) {
     default: return tr('常用命令或发送历史未能保存，原记录已保留。');
   }
 }
-export default function IpControlSavedCommands({ theme, draft, revision, onFill }) {
+export default function IpControlSavedCommands({ theme, draft, revision, onFill, desk = false }) {
   const [open, setOpen] = useState(false), [changes, setChanges] = useState(0);
   const [name, setName] = useState(''), [editing, setEditing] = useState(null), [error, setError] = useState('');
   const id = useId(), locale = useLocale(), mounted = useRef(null);
@@ -42,7 +42,7 @@ export default function IpControlSavedCommands({ theme, draft, revision, onFill 
         {editing && <button type="button" className={button} onClick={()=>{setEditing(null);setName('');setError('');}}><X size={13}/>{tr('取消编辑')}</button>}
       </form>
       {(error || store.failed) && <p role="alert" className="text-xs text-amber-600">{error || tr('无法读取 IP Control 的常用命令和发送历史。')}</p>}
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className={desk ? 'grid gap-3' : 'grid gap-3 lg:grid-cols-2'}>
         <div className="min-w-0"><h4 className={`mb-2 text-xs ${theme.textMuted}`}>{tr('常用命令')} · {store.favorites.length}/32</h4><div className="max-h-44 space-y-1 overflow-auto">
           {store.favorites.map(item => <div key={item.id} className="flex items-center gap-1 rounded-lg bg-slate-400/10 p-1">
             <button type="button" title={tr('仅回填，不发送')} onClick={() => onFill(item.hex)} className="min-w-0 flex-1 rounded px-2 py-1 text-left"><span className="block truncate text-xs">{item.name}</span><code className={`block truncate text-[11px] ${theme.textMuted}`}>{preview(item.hex)}</code></button>

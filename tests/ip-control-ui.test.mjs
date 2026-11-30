@@ -204,10 +204,11 @@ test('history activation starts the explicit saved endpoint once, switches the f
   assert.equal(ui.find('input', n=>!n.props.inputMode).props.value,'192.0.2.99'); assert.deepEqual(calls,[{mode:'udp',host:entry.host,port:6031,localPort:2001}]);assert.deepEqual(sent,[]);ui.dispose();
 });
 
-test('layout puts traffic before editor; HEX formatting/clearing and saved-command fill never send; failed write excluded', async () => {
+test('response desk puts sender before records for narrow screens; fill never sends and failed writes stay out of history', async () => {
   const calls=[], saved=storage(), state=view('connected','s',{mode:'tcp-client',host:'192.0.2.11',port:8192});
   const ui=mount({ipControlRead:async()=>state,ipControlSend:async req=>{calls.push({...req});return {ok:false,code:'RESET'};}},saved);
-  ui.tree();await ui.drain();const nodes=walk(ui.tree());assert.ok(nodes.findIndex(n=>n.type==='IpControlTraffic')<nodes.findIndex(n=>n.type==='textarea'));
+  ui.tree();await ui.drain();const nodes=walk(ui.tree());assert.ok(nodes.findIndex(n=>n.type==='textarea')<nodes.findIndex(n=>n.type==='IpControlTraffic'));
+  assert.ok(nodes.some(node=>node.props.className === 'serial-desk-layout'));
   ui.find('textarea').props.onChange({target:{value:'00ff0a'}});ui.button('整理 HEX').props.onClick();assert.equal(ui.find('textarea').props.value,'00 FF 0A');
   ui.button('清空输入').props.onClick();assert.equal(ui.find('textarea').props.value,'');ui.find('IpControlSavedCommands').props.onFill('0DFF');
   assert.equal(ui.find('textarea').props.value,'0D FF');assert.deepEqual(calls,[]);

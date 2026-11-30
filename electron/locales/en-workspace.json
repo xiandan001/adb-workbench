@@ -1,4 +1,7 @@
 {
+  "IP Control 采用左发右收布局，可切换协议应答台、原始收发和命令响应。": "IP Control puts sending on the left and records on the right, with protocol desk, raw traffic and command response views.",
+  "IP Control 支持 TCP Client、TCP Server 和 UDP 的已识别 TCL 命令应答匹配，可定位对应的原始记录。": "IP Control matches replies to recognized TCL commands in TCP Client, TCP Server and UDP modes, with links to the corresponding raw records.",
+  "优化安装器自定义安装页的按钮和勾选说明，提升黑色背景下的可读性。": "Improved button and checkbox label readability on the dark custom installation page.",
   "后台设备探测失败时静默重试并保留原设备选择；手动刷新失败时仍会提供环境自检入口。": "Background device discovery retries silently and retains the selected device. Failed manual refreshes still link to the environment check.",
   "Windows 主窗口标题栏跟随界面主题，保留原生窗口按钮和拖动操作。": "The Windows main window title bar follows the app theme while retaining native window controls and dragging.",
   "修复开启「减少动态效果」后标题栏颜色无法及时跟随主题切换的问题。": "Fixed a delay in updating the title bar color when switching themes with reduced motion enabled.",

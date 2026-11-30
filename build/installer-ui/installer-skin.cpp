@@ -25,7 +25,7 @@ namespace skin {
 #include "installer-strings.generated.h"
 
 constexpr int kWidth = 760, kHeight = 500, kLeft = 250;
-constexpr UINT_PTR kTimer = 475, kSubclass = 475, kNativeSubclass = 476, kLanguageSubclass = 477;
+constexpr UINT_PTR kTimer = 475, kSubclass = 475, kNativeSubclass = 476, kLanguageSubclass = 477, kShortcutSubclass = 478;
 constexpr UINT kConcealNativeMessage = WM_APP + 476;
 constexpr UINT kInstallStageMessage = WM_APP + 477;
 constexpr UINT kPreparationFailureMessage = WM_APP + 478;
@@ -350,6 +350,60 @@ void DrawText(Gdiplus::Graphics& graphics, const std::wstring& text, float x, fl
   }
   graphics.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(x, y, width, height), &format, &brush);
 }
+
+void PaintShortcut(HWND window, HDC dc) {
+  RECT area{}; GetClientRect(window, &area);
+  Gdiplus::Graphics graphics(dc);
+  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+  graphics.ScaleTransform(s.scale, s.scale);
+  graphics.Clear(Color(kBackground));
+  const float width = (area.right - area.left) / s.scale, height = (area.bottom - area.top) / s.scale;
+  const bool enabled = IsWindowEnabled(window) != FALSE;
+  const bool checked = SendMessageW(window, BM_GETCHECK, 0, 0) == BST_CHECKED;
+  const bool pressed = (SendMessageW(window, BM_GETSTATE, 0, 0) & BST_PUSHED) != 0;
+  const float top = (height - 16.0f) / 2;
+  Gdiplus::SolidBrush fill(Color(checked ? (enabled ? pressed ? RGB(18, 169, 135) : kAccent : RGB(40, 66, 57)) : RGB(24, 24, 24)));
+  Gdiplus::Pen border(Color(enabled ? RGB(164, 164, 164) : RGB(96, 96, 96)), 1);
+  graphics.FillRectangle(&fill, 1.0f, top, 16.0f, 16.0f);
+  graphics.DrawRectangle(&border, 1.0f, top, 16.0f, 16.0f);
+  if (checked) {
+    Gdiplus::Pen tick(Color(enabled ? RGB(0, 0, 0) : RGB(184, 184, 184)), 2);
+    const Gdiplus::PointF points[] = {{4.0f, top + 8.0f}, {7.0f, top + 11.0f}, {14.0f, top + 4.0f}};
+    graphics.DrawLines(&tick, points, _countof(points));
+  }
+  DrawText(graphics, Text(window), 25, (height - 20) / 2, width - 27, 24, 13, enabled ? kText : kMuted,
+    false, Gdiplus::StringAlignmentNear, true);
+  if (GetFocus() == window && !(SendMessageW(window, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+    Gdiplus::Pen focus(Color(kAccent), 1); focus.SetDashStyle(Gdiplus::DashStyleDot);
+    graphics.DrawRectangle(&focus, 0.5f, 0.5f, width - 1, height - 1);
+  }
+}
+
+LRESULT CALLBACK ShortcutProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(window, ShortcutProc, kShortcutSubclass);
+    return DefSubclassProc(window, message, wParam, lParam);
+  }
+  if (message == WM_PAINT) {
+    PAINTSTRUCT paint{}; HDC dc = BeginPaint(window, &paint);
+    PaintShortcut(window, dc); EndPaint(window, &paint); return 0;
+  }
+  if (message == WM_PRINTCLIENT) { PaintShortcut(window, reinterpret_cast<HDC>(wParam)); return 0; }
+  if (message == WM_ERASEBKGND) return 1;
+  // Keep native checkbox toggling, keyboard/accessibility and BM_GETCHECK intact.
+  const auto result = DefSubclassProc(window, message, wParam, lParam);
+  switch (message) {
+    case BM_SETCHECK: case BM_SETSTATE: case BM_CLICK:
+    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_ENABLE: case WM_SETTEXT: case WM_SETFONT:
+    case WM_THEMECHANGED: case WM_UPDATEUISTATE: case WM_LBUTTONDOWN: case WM_LBUTTONUP:
+    case WM_KEYDOWN: case WM_KEYUP: case WM_MOUSEMOVE: case WM_MOUSELEAVE:
+      if (IsWindowVisible(window)) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+      break;
+  }
+  return result;
+}
+
 void Line(Gdiplus::Graphics& graphics, float x, float y, float width, COLORREF color = kBorder) {
   Gdiplus::Pen pen(Color(color), 1);
   graphics.DrawLine(&pen, x, y, x + width, y);
@@ -480,12 +534,18 @@ void DrawButton(const DRAWITEMSTRUCT& item) {
   outline.AddArc(width - diameter - 0.5f, height - diameter - 0.5f, diameter, diameter, 0, 90);
   outline.AddArc(0.5f, height - diameter - 0.5f, diameter, diameter, 90, 90);
   outline.CloseFigure();
-  Gdiplus::SolidBrush fill(Color(primary ? (disabled ? RGB(40, 66, 57) : pressed ? RGB(18, 169, 135) : kAccent) : pressed ? RGB(32, 32, 32) : kBackground));
+  COLORREF surface = primary ? (disabled ? RGB(40, 66, 57) : pressed ? RGB(18, 169, 135) : kAccent) : pressed ? RGB(32, 32, 32) : kBackground;
+  COLORREF boundary = kBorder, foreground = disabled ? RGB(105, 105, 105) : primary ? RGB(0, 42, 30) : kText;
+  if (s.mode == Mode::Welcome && !s.uninstall && !s.cancelOverlay) {
+    foreground = disabled ? (primary ? RGB(184, 184, 184) : kMuted) : primary ? RGB(0, 0, 0) : kText;
+    if (!primary) { surface = disabled ? kEditBackground : pressed ? RGB(48, 48, 48) : RGB(24, 24, 24); boundary = disabled ? RGB(96, 96, 96) : RGB(128, 128, 128); }
+  }
+  Gdiplus::SolidBrush fill(Color(surface));
   graphics.FillPath(&fill, &outline);
-  if (!primary) { Gdiplus::Pen border(Color(kBorder), 1); graphics.DrawPath(&border, &outline); }
+  if (!primary) { Gdiplus::Pen border(Color(boundary), 1); graphics.DrawPath(&border, &outline); }
   const auto text = Text(item.hwndItem);
   DrawText(graphics, text, 6, (height - 20) / 2, width - 12, 24, primary ? 14.0f : 12.0f,
-    disabled ? RGB(105, 105, 105) : primary ? RGB(0, 42, 30) : kText, primary, Gdiplus::StringAlignmentCenter, true);
+    foreground, primary, Gdiplus::StringAlignmentCenter, true);
   if (item.itemState & ODS_FOCUS) {
     Gdiplus::Pen focus(Color(primary ? kLeftBackground : kAccent), 1);
     focus.SetDashStyle(Gdiplus::DashStyleDot);
@@ -897,6 +957,7 @@ bool Initialize(HWND parent, const std::wstring& image, const std::wstring& lang
   s.path = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0, s.window, reinterpret_cast<HMENU>(Path), s.instance, nullptr);
   SendMessageW(s.path, EM_SETLIMITTEXT, 220, 0);
   s.shortcut = CreateWindowExW(0, L"BUTTON", T(L"shortcut"), WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, s.window, reinterpret_cast<HMENU>(Shortcut), s.instance, nullptr);
+  if (!s.shortcut || !SetWindowSubclass(s.shortcut, ShortcutProc, kShortcutSubclass, 0)) { Cleanup(); return false; }
   SendMessageW(s.shortcut, BM_SETCHECK, BST_CHECKED, 0);
   s.detailEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | WS_VSCROLL | ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL, 0, 0, 0, 0, s.window, nullptr, s.instance, nullptr);
   s.language = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_TABSTOP | WS_VSCROLL |

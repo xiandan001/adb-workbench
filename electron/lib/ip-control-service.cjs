@@ -3,9 +3,11 @@ const { randomUUID } = require('node:crypto');
 const { tcpServer, udpSocket } = require('./ip-control-transports.cjs');
 const { ipConnectionStatus } = require('./connection-status.cjs');
 const { wholeSerialResponseProtocol } = require('./serial-response-framer.cjs');
+const { createIpControlTransactions } = require('./ip-control-transactions.cjs');
 
 const MAX_SEND = 64 * 1024, MAX_ROWS = 10000, MAX_RETAINED = 4 * 1024 * 1024;
 const PAGE_ROWS = 100, PAGE_BYTES = 64 * 1024, CHUNK_BYTES = 4096;
+const MAX_UDP_SCOPES = 1024;
 const failed = code => ({ ok: false, code });
 
 function networkCode(error) {
@@ -30,22 +32,40 @@ function parseHex(hex) {
   return { ok: true, bytes: Buffer.from(compact, 'hex') };
 }
 
+function udpScope(host, port, localPort) {
+  // Group scoped IPv6 aliases conservatively and recognize IPv4-mapped addresses.
+  try {
+    let address = net.isIPv6(host) ? new URL(`http://[${host.split('%')[0]}]/`).hostname.slice(1, -1) : host;
+    const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/i.exec(address);
+    if (mapped) address = mapped.slice(1).flatMap(part => {
+      const number = parseInt(part, 16);
+      return [number >>> 8, number & 0xff];
+    }).join('.');
+    return JSON.stringify([address, port, localPort]);
+  } catch { return null; }
+}
+
 // TCP data event boundaries are not device message boundaries. Keep ordered byte chunks
 // and format only the bounded IPC page, never the whole retained stream.
 function createRecordBuffer() {
   let rows = [], head = 0, bytes = 0, lastId = 0, dropped = 0;
-  function append(direction, data, datagram = false, peer = null) {
+  function append(direction, data, datagram = false, peer = null, onRow) {
     const at = Date.now();
     const step = datagram ? Math.max(1, data.length) : CHUNK_BYTES;
+    let first;
     for (let i = 0; i < (datagram ? Math.max(1, data.length) : data.length); i += step) {
       const part = Buffer.from(data.subarray(i, i + step));
       const protocol = direction === 'RX' && part.length === data.length ? wholeSerialResponseProtocol(part) : undefined;
-      rows.push({ id: ++lastId, at, direction, data: part, peer, protocol }); bytes += part.length;
+      const row = { id: ++lastId, at, direction, data: part, peer, protocol };
+      first ??= row;
+      rows.push(row); bytes += part.length;
       while (rows.length - head > MAX_ROWS || bytes > MAX_RETAINED) {
         bytes -= rows[head].data.length; rows[head++] = null; dropped++;
       }
       if (head > 1024 && head * 2 >= rows.length) { rows = rows.slice(head); head = 0; }
+      onRow?.(row);
     }
+    return first;
   }
   const project = ({ id, at, direction, data, peer, protocol }) => ({ id, at, direction, hex: data.toString('hex').toUpperCase(), ...(peer || {}), ...(protocol ? { protocol } : {}) });
   function page(after) {
@@ -72,11 +92,14 @@ function createRecordBuffer() {
     return { dropped, entries: rows.slice(head).map(({ id, at, direction, data, peer, protocol }) =>
       ({ id, at, direction, data: Buffer.from(data), ...(peer || {}), ...(protocol ? { protocol } : {}) })) };
   }
-  return { append, page, analysisTail, exportRows, get size() { return rows.length - head; } };
+  return { append, page, analysisTail, exportRows, get size() { return rows.length - head; }, get nextId() { return lastId + 1; } };
 }
 
-function createIpControlService({ createSocket = () => new net.Socket(), connectTimeoutMs = 5000, writeTimeoutMs = 5000, onSuccessfulEndpoint, onStatusChange } = {}) {
-  let owner, disposed = false, records = createRecordBuffer(), recordEpoch = 0;
+function createIpControlService({ createSocket = () => new net.Socket(), connectTimeoutMs = 5000, writeTimeoutMs = 5000, onSuccessfulEndpoint, onStatusChange, transactionTiming } = {}) {
+  let owner, transactions, disposed = false, records = createRecordBuffer(), recordEpoch = 0;
+  const usedUdpScopes = new Set();
+  const unknownUdpPorts = new Set();
+  let saturatedUdpScopes = false;
   const noPeer = { peerId: '', peerHost: '', peerPort: 0 };
   let state = { status: 'idle', code: '', host: '', port: 0, sessionId: '', mode: 'tcp-client', localPort: 0, ...noPeer };
   const connectionStatus = () => ipConnectionStatus(state);
@@ -90,6 +113,7 @@ function createIpControlService({ createSocket = () => new net.Socket(), connect
   function close(session, status, code = '') {
     if (owner !== session) return;
     owner = null; Object.assign(state, { status, code, ...noPeer });
+    session.transactions.end();
     finishRequest(session, 'opening', failed(code || 'CANCELLED'));
     finishRequest(session, 'writing', failed(code || 'CANCELLED'));
     session.socket.destroy();
@@ -106,13 +130,15 @@ function createIpControlService({ createSocket = () => new net.Socket(), connect
     if (mode === 'udp' && (!Number.isSafeInteger(localPort) || localPort < 0 || localPort > 65535)) return Promise.resolve(failed('INVALID_BIND'));
     if (mode === 'udp' && (['0.0.0.0', '255.255.255.255', '::'].includes(host) || (net.isIPv4(host) && Number(host.split('.')[0]) >= 224) || /^ff/i.test(host))) return Promise.resolve(failed('INVALID_IP'));
     const sessionId = randomUUID(); records = createRecordBuffer(); recordEpoch = 0;
+    transactions?.dispose();
+    transactions = createIpControlTransactions({ sessionId, mode, timing: transactionTiming });
     state = { status: 'connecting', code: '', host, port, sessionId, mode, localPort: 0, ...noPeer };
     notifyStatus();
     let socket;
     try { socket = mode === 'tcp-client' ? createSocket() : mode === 'tcp-server' ? tcpServer() : udpSocket(net.isIP(host)); } catch (error) {
       state.status = 'error'; state.code = networkCode(error); notifyStatus(); return Promise.resolve(failed(state.code));
     }
-    const session = { socket }; owner = session;
+    const session = { socket, transactions }; owner = session;
     // Record user-configured endpoints only, never transient peers, payloads,
     // failed attempts, or a UDP socket that merely opened locally.
     function remember() {
@@ -128,15 +154,23 @@ function createIpControlService({ createSocket = () => new net.Socket(), connect
     const openStatus = mode === 'tcp-server' ? 'listening' : 'ready';
     if (mode !== 'tcp-client') socket.once(openStatus, boundPort => {
       if (owner !== session) return;
+      if (mode === 'udp') {
+        session.udpScope = udpScope(host, port, boundPort);
+        if (!session.udpScope || saturatedUdpScopes || unknownUdpPorts.has(boundPort) || usedUdpScopes.has(session.udpScope)) session.transactions.quarantine();
+      }
       Object.assign(state, { status: openStatus, localPort: boundPort }); notifyStatus(); finishRequest(session, 'opening', { ok: true, sessionId });
     });
-    socket.on('peer', peer => { if (owner === session) { session.peer = peer; Object.assign(state, peer, { status: 'connected' }); notifyStatus(); remember(); } });
+    socket.on('peer', peer => { if (owner === session) { session.transactions.setPeer(peer.peerId); session.peer = peer; Object.assign(state, peer, { status: 'connected' }); notifyStatus(); remember(); } });
     socket.on('leave', id => {
       if (owner !== session || state.peerId !== id) return;
-      session.peer = null; Object.assign(state, noPeer, { status: 'listening' }); notifyStatus(); finishRequest(session, 'writing', failed('REMOTE_CLOSED'));
+      session.transactions.setPeer(''); session.peer = null; Object.assign(state, noPeer, { status: 'listening' }); notifyStatus(); finishRequest(session, 'writing', failed('REMOTE_CLOSED'));
     });
-    socket.on('data', data => { if (owner === session && state.status === 'connected') records.append('RX', data, false, session.peer); });
-    socket.on('datagram', data => { if (owner === session && state.status === 'ready') { records.append('RX', data, true); remember(); } });
+    socket.on('data', (data, peerId) => {
+      if (owner === session && state.status === 'connected' && (mode !== 'tcp-server' || peerId === state.peerId)) {
+        records.append('RX', data, false, session.peer, session.transactions.receive);
+      }
+    });
+    socket.on('datagram', data => { if (owner === session && state.status === 'ready') { records.append('RX', data, true, null, session.transactions.receive); remember(); } });
     socket.on('error', error => close(session, 'error', networkCode(error)));
     socket.once('end', () => close(session, 'error', 'REMOTE_CLOSED'));
     socket.once('close', () => close(session, 'error', 'REMOTE_CLOSED'));
@@ -158,16 +192,28 @@ function createIpControlService({ createSocket = () => new net.Socket(), connect
     return new Promise(resolve => {
       function writeError(code) {
         if (owner !== session || session.writing !== request) return;
+        session.transactions.written(transactionId, null, true);
         if (state.mode === 'tcp-server') { finishRequest(session, 'writing', failed(code)); session.socket.dropPeer(); }
         else close(session, 'error', code);
       }
       const request = { resolve, timer: setTimeout(() => writeError('TIMEOUT'), writeTimeoutMs) };
       session.writing = request;
+      const transactionId = session.transactions.begin(data.bytes, records.nextId, Date.now());
+      // A delayed datagram can still reach a newly bound socket with this exact
+      // tuple. Do not forget it when ending the old logical session.
+      if (state.mode === 'udp' && data.bytes.includes(0xaa)) {
+        if (!session.udpScope) unknownUdpPorts.add(state.localPort);
+        else if (!usedUdpScopes.has(session.udpScope)) {
+          if (usedUdpScopes.size < MAX_UDP_SCOPES) usedUdpScopes.add(session.udpScope);
+          else saturatedUdpScopes = true;
+        }
+      }
       try {
         session.socket.write(data.bytes, error => {
           if (owner !== session || session.writing !== request) return;
           if (error) { writeError(networkCode(error)); return; }
-          records.append('TX', data.bytes, state.mode === 'udp', session.peer); finishRequest(session, 'writing', { ok: true });
+          const first = records.append('TX', data.bytes, state.mode === 'udp', session.peer);
+          session.transactions.written(transactionId, first); finishRequest(session, 'writing', { ok: true });
         });
       } catch (error) { writeError(networkCode(error)); }
     });
@@ -185,7 +231,7 @@ function createIpControlService({ createSocket = () => new net.Socket(), connect
     if (args?.recordEpoch !== undefined && (!Number.isSafeInteger(args.recordEpoch) || args.recordEpoch < 0)) return failed('INVALID_CURSOR');
     const currentCursor = (args?.sessionId === undefined || args.sessionId === state.sessionId) &&
       (args?.recordEpoch === undefined || args.recordEpoch === recordEpoch);
-    return { ok: true, ...state, recordEpoch, sending: Boolean(owner?.writing), ...records.page(currentCursor ? after : undefined) };
+    return { ok: true, ...state, recordEpoch, sending: Boolean(owner?.writing), ...records.page(currentCursor ? after : undefined), transactions: transactions?.snapshot() || [] };
   }
   function recordScopeError(scope) {
     if (disposed) return 'DISPOSED';
@@ -203,11 +249,13 @@ function createIpControlService({ createSocket = () => new net.Socket(), connect
     const error = recordScopeError(scope);
     if (error || !records.size) return failed(error || 'EMPTY_RECORDS');
     records = createRecordBuffer();
+    transactions?.clear();
     return { ok: true, recordEpoch: ++recordEpoch };
   }
   function dispose() {
     disposed = true;
     if (owner) close(owner, 'idle');
+    transactions?.dispose();
     records = createRecordBuffer();
   }
   const currentSessionId = () => disposed ? '' : state.sessionId;

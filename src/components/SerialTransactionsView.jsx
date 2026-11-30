@@ -5,14 +5,16 @@ import { serialTransactionName, serialTransactionStatus, serialTransactionValue,
 const HEIGHT = 308, ROW_HEIGHT = 90;
 const success = new Set(['matched', 'completed', 'result']);
 const warning = new Set(['timeout', 'ambiguous', 'write-failed', 'rejected', 'transport-error']);
-export default function SerialTransactionsView({ transactions, entries, following, theme, onRecord, onFollowing }) {
+export default function SerialTransactionsView({ transactions, entries, following, theme, onRecord, onFollowing,
+  label = tr('RS232 命令响应'), description = tr('显示最近 200 条已识别事务。写入端口不代表设备执行成功；状态以收到的协议回执为准。'),
+  ambiguityHelp = tr('TCL 通用回执不含指令编号；超时或冲突后请重新连接，系统不会自动重发。') }) {
   const locale = useLocale(), region = useRef(null), [scrollTop, setScrollTop] = useState(0);
   const maximum = Math.max(0, transactions.length * ROW_HEIGHT - HEIGHT), top = following ? maximum : Math.min(scrollTop, maximum);
   const start = Math.max(0, Math.floor(top / ROW_HEIGHT) - 2), rows = transactions.slice(start, start + Math.ceil(HEIGHT / ROW_HEIGHT) + 5);
   useLayoutEffect(() => { if (following && region.current) region.current.scrollTop = region.current.scrollHeight; }, [transactions, following]);
   const record = id => serialTransactionRecord(entries, id);
   return <div className="space-y-2">
-    <div ref={region} role="region" aria-label={tr('RS232 命令响应')} tabIndex={0} style={{ height: HEIGHT }} className={`overflow-auto rounded-lg border ${theme.input}`}
+    <div ref={region} role="region" aria-label={label} tabIndex={0} style={{ height: HEIGHT }} className={`overflow-auto rounded-lg border ${theme.input}`}
       onScroll={event => { const node = event.currentTarget; setScrollTop(node.scrollTop); if (following && node.scrollHeight - node.scrollTop - node.clientHeight > ROW_HEIGHT) onFollowing(false); }}>
       {!transactions.length ? <p className={`flex h-full items-center justify-center p-4 text-center text-xs ${theme.textMuted}`}>{tr('尚无已识别命令。未识别报文保留在原始收发中。')}</p>
         : <div style={{ height: transactions.length * ROW_HEIGHT, position: 'relative' }}>{rows.map((item, index) => {
@@ -27,7 +29,7 @@ export default function SerialTransactionsView({ transactions, entries, followin
           </article>;
         })}</div>}
     </div>
-    <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr('显示最近 200 条已识别事务。写入端口不代表设备执行成功；状态以收到的协议回执为准。')}</p>
-    {transactions.some(item => item.protocol === 'tcl' && ['ambiguous', 'timeout'].includes(item.status)) && <p className="text-[11px] leading-5 text-amber-500">{tr('TCL 通用回执不含指令编号；超时或冲突后请重新连接，系统不会自动重发。')}</p>}
+    <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{description}</p>
+    {transactions.some(item => item.protocol === 'tcl' && ['ambiguous', 'timeout'].includes(item.status)) && <p className="text-[11px] leading-5 text-amber-500">{ambiguityHelp}</p>}
   </div>;
 }

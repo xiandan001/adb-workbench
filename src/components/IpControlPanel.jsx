@@ -7,6 +7,7 @@ import IpControlComposer from './IpControlComposer.jsx';
 import IpControlTraffic from './IpControlTraffic.jsx';
 import IpControlHistory from './IpControlHistory.jsx';
 import AiContextButton from './AiContextButton.jsx';
+import './SerialDesk.css';
 
 const modeName = mode => mode === 'tcp-server' ? tr('TCP Server') : mode === 'udp' ? tr('UDP') : tr('TCP Client');
 const displayAddress = (host, port) => host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
@@ -53,7 +54,7 @@ export default function IpControlPanel({ theme, isDark, showToast }) {
       if (owner.current !== token || current?.sessionId !== ref.sessionId || (current.recordEpoch ?? 0) !== ref.recordEpoch ||
         !Number.isSafeInteger(epoch) || epoch <= ref.recordEpoch) return;
       generation++; inFlight = null;
-      current = { ...current, recordEpoch: epoch, entries: [], dropped: 0, omitted: false, firstId: 0, lastId: 0, nextAfter: 0, hasMore: false };
+      current = { ...current, recordEpoch: epoch, entries: [], transactions: [], dropped: 0, omitted: false, firstId: 0, lastId: 0, nextAfter: 0, hasMore: false };
       setView(current); void poll();
     };
     refresh.current = poll; void poll(); const timer = setInterval(poll, 350);
@@ -127,7 +128,7 @@ export default function IpControlPanel({ theme, isDark, showToast }) {
       return result;
     });
   }
-  return <div className="min-w-0 space-y-4 border-t border-slate-400/20 p-4">
+  return <div data-ip-control-desk className="serial-desk min-w-0 space-y-4 border-t border-slate-400/20 p-4">
     <div className={`space-y-3 rounded-xl border border-slate-400/20 p-4 ${theme.card}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-2.5"><span className="rounded-lg bg-emerald-500/10 p-2 text-emerald-500"><Network size={18} /></span><div className="min-w-0"><h3 className="font-semibold">{tr('网络模式')}</h3>
@@ -149,12 +150,17 @@ export default function IpControlPanel({ theme, isDark, showToast }) {
       {prefError && <p role="status" className={`text-xs ${theme.textMuted}`}>{tr('仅本次使用此地址，未能保存到本机。')}</p>}
       <IpControlHistory theme={theme} locked={live || busy || unavailable} revision={view?.historyRevision ?? 0} modeName={modeName} displayAddress={displayAddress} onConnect={connectHistory} />
     </div>
-    <AiContextButton disabled={unavailable || !relevant || !view?.sessionId || !entries.length}
-      context={{ reference: { kind: 'ip-control', sessionId: view?.sessionId || '' } }} />
-    <IpControlTraffic key={mode + ':' + (view?.sessionId || '') + ':' + (view?.recordEpoch ?? 0)} theme={theme} view={relevant ? view : null}
-      entries={entries} omitted={relevant && view?.omitted} busy={busy || unavailable}
-      onCleared={(ref, epoch) => resetRecords.current?.(ref, epoch)} showToast={showToast} />
-    {commandWarning && <p role="status" className="text-xs text-amber-600">{tr('网络数据已写入，但未能保存发送历史。')}</p>}
-    <IpControlComposer theme={theme} isDark={isDark} showToast={showToast} mode={mode} canSend={canSend && !busy && !unavailable} sending={action === 'send' || view?.sending} onSend={send} commandRevision={commandRevision} />
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{tr('协议应答台')}</h3>
+      <AiContextButton disabled={unavailable || !relevant || !view?.sessionId || !entries.length}
+        context={{ reference: { kind: 'ip-control', sessionId: view?.sessionId || '' } }} /></div>
+    <div className="serial-desk-layout">
+      <div className="ip-control-composer min-w-0 space-y-2">
+        <IpControlComposer theme={theme} isDark={isDark} showToast={showToast} mode={mode} canSend={canSend && !busy && !unavailable} sending={action === 'send' || view?.sending} onSend={send} commandRevision={commandRevision} />
+        {commandWarning && <p role="status" className="text-xs text-amber-600">{tr('网络数据已写入，但未能保存发送历史。')}</p>}
+      </div>
+      <IpControlTraffic key={mode + ':' + (view?.sessionId || '') + ':' + (view?.recordEpoch ?? 0)} theme={theme} view={relevant ? view : null}
+        entries={entries} omitted={relevant && view?.omitted} busy={busy || unavailable}
+        onCleared={(ref, epoch) => resetRecords.current?.(ref, epoch)} showToast={showToast} />
+    </div>
   </div>;
 }

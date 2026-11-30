@@ -87,8 +87,21 @@ export function mergeIpRead(previous, read, replace) {
   const prior = retain ? previous.entries : [];
   const incoming = read.entries.filter(item => item.id > (prior.at(-1)?.id || 0));
   const entries = !incoming.length ? prior : [...prior, ...incoming].slice(-MAX_DISPLAY_ENTRIES);
+  const transactions = ipTransactionSnapshot(retain ? previous.transactions : undefined, read.transactions, read.sessionId);
   const omitted = Boolean(read.dropped || read.omitted || (retain && previous.omitted) || incoming.length + prior.length > MAX_DISPLAY_ENTRIES);
-  if (previous && entries === previous.entries && previous.omitted === omitted &&
+  if (previous && entries === previous.entries && transactions === previous.transactions && previous.omitted === omitted &&
     ['mode', 'sessionId', 'host', 'port', 'localPort', 'peerId', 'peerHost', 'peerPort', 'status', 'code', 'sending', 'nextAfter', 'historyRevision', 'recordEpoch'].every(key => previous[key] === read[key])) return previous;
-  return { ...read, entries, omitted };
+  return { ...read, entries, transactions, omitted };
+}
+
+function ipTransactionSnapshot(previous = [], incoming = [], sessionId) {
+  const rows = Array.isArray(incoming) ? incoming.filter(item => item?.sessionId === sessionId).slice(-200) : [];
+  return previous.length === rows.length && rows.every((item, index) =>
+    Object.keys(item).length === Object.keys(previous[index]).length && Object.entries(item).every(([key, value]) => previous[index][key] === value)) ? previous : rows;
+}
+
+export function ipResponseRecord(snapshot, current, id) {
+  if (!snapshot || !current || !Number.isSafeInteger(id) || id < 1 || snapshot.sessionId !== current.sessionId ||
+    (snapshot.recordEpoch ?? 0) !== (current.recordEpoch ?? 0)) return undefined;
+  return snapshot.entries.find(row => row.id === id);
 }

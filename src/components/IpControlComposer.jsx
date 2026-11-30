@@ -21,7 +21,7 @@ export default function IpControlComposer({ theme, isDark, showToast, mode, send
     requestAnimationFrame(() => input.current?.focus()); return true;
   }
   function submit() { if (!validation.code && canSend && !sending) onSend(draft); }
-  return <div className="min-w-0 space-y-2 border-t border-slate-400/20 pt-3">
+  return <div className="min-w-0 space-y-2">
     <div className="flex flex-wrap items-center justify-between gap-2"><label htmlFor="ip-control-send" className="text-sm font-medium">{tr('发送数据')}</label>
       <div className="flex flex-wrap items-center gap-2"><span className={`rounded-lg border border-slate-400/20 px-3 py-1.5 text-xs ${theme.textMuted}`}>HEX</span><span className={`text-xs ${theme.textMuted}`}>{tr('不追加换行')}</span>
         <button type="button" className={button} disabled={!compact} onClick={() => setDraft(formatHex(compact))}>{tr('整理 HEX')}</button>
@@ -33,7 +33,7 @@ export default function IpControlComposer({ theme, isDark, showToast, mode, send
     <div className="flex flex-wrap items-center justify-between gap-2"><button type="button" onClick={() => setProtocolOpen(true)} className={`inline-flex items-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-sm font-medium ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}><Code2 size={17} />{tr('RS232 协议面板')}</button>
       <button type="button" aria-label={tr('发送')} disabled={!canSend || sending || Boolean(validation.code)} onClick={submit} className={`ml-auto inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}><Send size={14}/>{sending ? tr('写入中…') : tr('发送')}<span aria-hidden="true" className="hidden text-[10px] opacity-75 sm:inline">Ctrl+Enter</span></button></div>
     {compact && <div aria-label={tr('实际发送字节预览')} className={`rounded-lg border border-slate-400/20 px-3 py-2 text-[11px] ${theme.textMuted}`}>{tr('实际发送字节（HEX）')}{validation.bytes > 32 && tr(' · 仅预览前 32 B')}<code className="mt-1 block break-all">{formatHex(compact.slice(0, 64))}{validation.bytes > 32 ? ' …' : ''}</code></div>}
-    <IpControlSavedCommands theme={theme} draft={compact} revision={commandRevision} onFill={hex => fill(formatHex(hex))} />
+    <IpControlSavedCommands desk theme={theme} draft={compact} revision={commandRevision} onFill={hex => fill(formatHex(hex))} />
     {protocolOpen && <Suspense fallback={<p role="status">{tr('正在打开协议面板…')}</p>}><ProtocolPanel theme={theme} isDark={isDark} memoryScope={memoryScope} onClose={() => setProtocolOpen(false)} onUse={frame => fill(frame?.hex)} /></Suspense>}
   </div>;
 }

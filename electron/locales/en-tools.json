@@ -1,4 +1,9 @@
 {
+  "TCL 通用回执不含指令编号；复用同一远端和本地端口仍可能混淆。超时或冲突后，请更换本地端口（或填 0 自动分配）再启用 UDP，不会自动重发。": "Generic TCL replies contain no request ID. Reusing the same remote endpoint and local port can make replies ambiguous. After a timeout or conflict, change the local port (or use 0 for automatic assignment) before starting UDP again. Nothing is resent automatically.",
+  "IP Control 记录视图": "IP Control record view",
+  "IP Control 命令响应": "IP Control command responses",
+  "显示最近 200 条已识别事务。网络写入不代表设备执行成功；状态以收到的协议回执为准，不会自动重发。": "Shows the 200 most recent recognized transactions. Network writes do not prove execution. Status follows protocol replies; nothing is resent automatically.",
+  "按数据报识别，未匹配不等于设备未执行。": "Matching uses individual datagrams. An unmatched response does not prove the device did not execute the command.",
   "额度查询设置": "Quota query settings",
   "保存后移除已保存的密钥": "Saving will remove the saved key.",
   "额度查询已关闭：请移除原额度密钥，或恢复原额度设置。": "Quota queries are off. Remove the previous quota key or restore the previous settings.",

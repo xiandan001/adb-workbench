@@ -5,6 +5,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -25,6 +26,7 @@ std::wstring fixture;
 bool folderSeen = false;
 bool offscreen = false;
 bool uninstallOnly = false;
+bool contrastOnly = false;
 ULONGLONG folderStart = 0;
 
 void Check(bool condition, const char* name) {
@@ -348,6 +350,85 @@ void LanguageChecks() {
   SendMessageW(combo, WM_KEYDOWN, VK_UP, 1);
   Pump();
   Check(Call("GetLanguage") == L"2052", "arrow back restores the initial language before testing other pages");
+}
+double Luminance(DWORD rgb) {
+  const double coefficients[] = {0.2126, 0.7152, 0.0722};
+  double value = 0;
+  for (int i = 0; i < 3; ++i) {
+    const double sample = ((rgb >> (16 - i * 8)) & 255) / 255.0;
+    value += coefficients[i] * (sample <= 0.04045 ? sample / 12.92 : std::pow((sample + 0.055) / 1.055, 2.4));
+  }
+  return value;
+}
+DWORD Pixel(const Capture& capture, int x, int y) {
+  return capture.pixels[static_cast<size_t>(y) * capture.width + x] & 0xffffff;
+}
+struct ContrastSample { int qualifying = 0; double peak = 0; };
+ContrastSample ContrastPixels(const Capture& capture, RECT area, DWORD backdrop, double minimum) {
+  Check(area.left >= 0 && area.top >= 0 && area.right <= capture.width && area.bottom <= capture.height
+    && area.right > area.left && area.bottom > area.top, "contrast region belongs to the captured host client");
+  ContrastSample measurement;
+  const double background = Luminance(backdrop);
+  for (LONG y = area.top; y < area.bottom; ++y) for (LONG x = area.left; x < area.right; ++x) {
+    const double ink = Luminance(Pixel(capture, x, y));
+    const double contrast = (std::max(ink, background) + 0.05) / (std::min(ink, background) + 0.05);
+    measurement.peak = std::max(measurement.peak, contrast);
+    if (contrast >= minimum) ++measurement.qualifying;
+  }
+  return measurement;
+}
+RECT HostRect(HWND control) {
+  RECT area{};
+  Check(control && IsWindowVisible(control) && IsWindowEnabled(control) && GetWindowRect(control, &area), "expanded control is present, visible, and enabled");
+  MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&area), 2);
+  return area;
+}
+const wchar_t* ExpectedCopy(int locale, const wchar_t* key) {
+  const int locales[] = {2052, 1028, 1033, 1041, 1042};
+  for (int row = 0; row < 5; ++row) if (locales[row] == locale) {
+    for (size_t column = 0; column < kSkinStringCount; ++column) if (wcscmp(kSkinStringKeys[column], key) == 0) return kSkinStrings[row][column];
+  }
+  throw std::runtime_error("unexpected installer label key or locale");
+}
+void CustomControlPaintChecks(int locale) {
+  Check(Call("GetShortcut") == L"1", "shortcut starts checked with the original NSIS ABI");
+  Click(Secondary);
+  Check(IsWindowVisible(Control(Path)), "expanded native control capture includes the path editor");
+  const auto frame = Screenshot(parent, L"welcome-custom-" + std::to_wstring(locale) + L"-parent-client-window-dc", 3);
+  const auto px = [&](double units) { return std::max<LONG>(1, std::lround(units * frame.width / 760.0)); };
+
+  const RECT shortcut = HostRect(Control(Shortcut));
+  Check(Text(Control(Shortcut)) == ExpectedCopy(locale, L"shortcut"), "native checkbox retains the localized accessibility caption");
+  const DWORD shortcutBackdrop = Pixel(frame, shortcut.right - px(6), (shortcut.top + shortcut.bottom) / 2);
+  // The left 25 design pixels contain the mark, not the text. Sample the caption independently of that glyph.
+  const auto caption = ContrastPixels(frame, {shortcut.left + px(25), shortcut.top + px(4), shortcut.right - px(5), shortcut.bottom - px(4)}, shortcutBackdrop, 4.5);
+  std::printf("INFO expanded custom locale=%d shortcut caption pixels=%d peak=%.2f\n", locale, caption.qualifying, caption.peak);
+
+  bool labelsVisible = true, secondaryBoundariesVisible = true;
+  for (const int id : {Primary, Secondary, Browse, Cancel}) {
+    const RECT bounds = HostRect(Control(id));
+    const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top, y = bounds.top + height / 2;
+    const DWORD fill = Pixel(frame, bounds.left + px(7), y);
+    const DWORD page = Pixel(frame, bounds.right + px(4), y);
+    const auto text = ContrastPixels(frame, {bounds.left + px(6), bounds.top + height / 5, bounds.right - px(6), bounds.bottom - height / 5}, fill, 4.5);
+    const auto edge = ContrastPixels(frame, {bounds.left + width / 5, bounds.top, bounds.right - width / 5, bounds.top + px(4)}, page, 3.0);
+    std::printf("INFO expanded custom locale=%d button=%d labelPixels=%d labelPeak=%.2f boundaryPixels=%d boundaryPeak=%.2f\n", locale, id, text.qualifying, text.peak, edge.qualifying, edge.peak);
+    labelsVisible = labelsVisible && text.qualifying >= 10;
+    if (id != Primary) secondaryBoundariesVisible = secondaryBoundariesVisible && edge.qualifying >= px(12);
+  }
+  Check(caption.qualifying >= 20, "localized shortcut caption has readable painted pixels outside its glyph");
+  Check(labelsVisible, "all enabled expanded custom button labels visibly contrast with their actual fills");
+  Check(secondaryBoundariesVisible, "all secondary expanded custom actions have a visible boundary against the host");
+  SetFocus(Control(Shortcut));
+  Check(GetFocus() == Control(Shortcut), "shortcut remains a native keyboard focus target");
+  SendMessageW(Control(Shortcut), WM_KEYDOWN, VK_SPACE, 1);
+  SendMessageW(Control(Shortcut), WM_KEYUP, VK_SPACE, 0xc0000001);
+  Pump();
+  Check(Call("GetShortcut") == L"0", "space toggles the checkbox without changing the ABI");
+  Click(Shortcut);
+  Check(Call("GetShortcut") == L"1", "click restores the shortcut value through the original ABI");
+  Click(Secondary);
+  Check(!IsWindowVisible(Control(Shortcut)), "collapse hides the shortcut control again");
 }
 void WelcomeChecks(const std::wstring& initial) {
   Check(Call("GetPath") == initial, "default path roundtrip");
@@ -712,6 +793,18 @@ int Run() {
   SendMessageW(details, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
   library = LoadLibraryExW((fixture + L"\\VeyloInstaller.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
   Check(library != nullptr, "x86 fixture DLL loaded");
+  if (contrastOnly) {
+    const auto initial = fixture + L"\\Veylo";
+    for (int locale : {2052, 1028, 1033, 1041, 1042}) {
+      Initialize(locale);
+      Page(L"welcome", initial);
+      CustomControlPaintChecks(locale);
+      Dispose();
+    }
+    DestroyWindow(parent); FreeLibrary(library);
+    std::printf("RESULT %d expanded control contrast checks passed in five locales on a private desktop; no installation executed\n", checks);
+    return 0;
+  }
   if (uninstallOnly) {
     const auto target = fixture + L"\\Veylo";
     for (int locale : {2052, 1028, 1033, 1041, 1042}) {
@@ -761,6 +854,7 @@ int Run() {
     Screenshot(skin, L"welcome-" + std::to_wstring(locale) + L"-window-dc", 3);
     Check(ParentEvidence(L"welcome-" + std::to_wstring(locale)), "whole welcome parent contains no visible native siblings");
     if (locale == 2052 && !offscreen) LanguageChecks();
+    if (!offscreen) CustomControlPaintChecks(locale);
     if (locale == 1033) {
       Screenshot(Control(Cancel), L"cancel-direct");
       Screenshot(Control(Language), L"language-direct");
@@ -834,6 +928,7 @@ int wmain(int argc, wchar_t** argv) {
   qa::fixture = argv[1];
   qa::offscreen = argc == 3 && wcscmp(argv[2], L"--offscreen") == 0;
   qa::uninstallOnly = argc == 3 && wcscmp(argv[2], L"--uninstall-ui") == 0;
+  qa::contrastOnly = argc == 3 && wcscmp(argv[2], L"--contrast") == 0;
   HANDLE watchdog = CreateThread(nullptr, 0, qa::Watchdog, nullptr, 0, nullptr);
   if (watchdog) CloseHandle(watchdog);
   Gdiplus::GdiplusStartupInput startup;

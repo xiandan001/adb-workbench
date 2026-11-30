@@ -3,6 +3,15 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.10': {
+    title: 'v5.0.10',
+    date: '2026-11-30',
+    items: [
+      { type: 'improve', get text() { return tr('IP Control 采用左发右收布局，可切换协议应答台、原始收发和命令响应。'); } },
+      { type: 'feature', get text() { return tr('IP Control 支持 TCP Client、TCP Server 和 UDP 的已识别 TCL 命令应答匹配，可定位对应的原始记录。'); } },
+      { type: 'improve', get text() { return tr('优化安装器自定义安装页的按钮和勾选说明，提升黑色背景下的可读性。'); } },
+    ],
+  },
   '5.0.9': {
     title: 'v5.0.9',
     date: '2026-11-30',

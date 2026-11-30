@@ -8,6 +8,6 @@ export const rowEndpoint = (row, view) => row.peerHost ? ipAddress(row.peerHost,
 
 // Keep only metadata and this immutable row's bytes, not the live receive buffer.
 export function captureIpRecord(row, view) {
-  return { row: { ...row }, mode: view?.mode, sessionId: view?.sessionId,
+  return { row: { ...row }, mode: view?.mode, sessionId: view?.sessionId, recordEpoch: view?.recordEpoch ?? 0,
     endpoint: rowEndpoint(row, view), listener: view?.mode === 'tcp-server' ? ipAddress(view.host, view.port) : '', localPort: view?.localPort };
 }
