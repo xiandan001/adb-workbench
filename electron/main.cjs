@@ -57,7 +57,7 @@ const feedback = require('./lib/feedback.cjs');
 const { createStartupPresentation } = require('./lib/startup-presentation.cjs');
 const { attachWindowRenderContinuity } = require('./lib/window-render-continuity.cjs');
 const { getMainWindowBounds } = require('./lib/main-window-bounds.cjs');
-const { createMainTitleBar } = require('./lib/main-titlebar.cjs');
+const { createMainTitleBar, loadMainCaption } = require('./lib/main-titlebar.cjs');
 const { confirmSerialQuit } = require('./lib/serial-quit.cjs');
 const { confirmRecordingQuit } = require('./lib/recording-quit.cjs');
 const environmentCheck = require('./lib/environment-check.cjs');
@@ -146,6 +146,7 @@ function createWindow() {
   mainWindow.once('closed', removeTitleListener);
   startupPresented = true;
   ctx.setMainWindow(mainWindow);
+  mainTitleBar?.attachWindow(mainWindow);
   const presentation = presentStartup ? createStartupPresentation({ BrowserWindow, ipcMain, screen, mainWindow }) : null;
   startupPresentation = presentation;
   mainWindow.on('closed', () => {
@@ -201,7 +202,9 @@ app.whenReady().then(async () => {
   installApplicationMenu({ Menu, getMainWindow: ctx.getMainWindow, getLogAnalyzerWindow: ctx.getLogAnalyzerWindow });
   if (process.platform === 'win32') {
     const { mainTitleBarColor } = await settings.readSettings().catch(() => ({}));
+    const appRoot = app.getAppPath();
     mainTitleBar = createMainTitleBar({ initialColor: mainTitleBarColor, getOwner: ctx.getMainWindow,
+      appRoot, isDev, snapBridge: loadMainCaption({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot }),
       saveColor: color => settings.writeSettingsPatch({ mainTitleBarColor: color }) });
     mainTitleBar.register(ipcMain);
   }

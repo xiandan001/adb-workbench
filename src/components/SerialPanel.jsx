@@ -1,10 +1,9 @@
 import { tr, useLocale } from '../shared/i18n';
-import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react';
-import { Cable } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Cable, Network, TerminalSquare } from 'lucide-react';
 import SerialConnectionSettings from './SerialConnectionSettings';
 import SerialDataView from './SerialDataView';
 import SerialSendPanel from './SerialSendPanel';
-import SelectMenu from './SelectMenu';
 import AiContextButton from './AiContextButton';
 import { appendSerialHistory, defaultSerialPreferences, normalizePreferences, readSerialHistory, readSerialPreferences, saveSerialPreferences } from '../shared/serialSettings';
 import { applySerialWorkspaceDelta, applySerialWorkspaceSnapshot, createSerialDiscovery, emptySerialWorkspaces, readSerialWorkspace, SERIAL_WORKSPACES, updateSerialWorkspace } from '../shared/serialWorkspace';
@@ -19,6 +18,12 @@ import './SerialDesk.css';
 const SerialTerminal = lazy(() => import('./SerialTerminal'));
 const IpControlPanel = lazy(() => import('./IpControlPanel.jsx'));
 const WORKSPACE_LABELS = () => ({ rs232: tr("RS232调试"), terminal: tr("串口终端") });
+
+function recentProtocolReplies({ entries = [], sessionId }) {
+  const owner = sessionId || entries.at(-1)?.sessionId;
+  return owner ? entries.slice(-200).filter(entry => entry.sessionId === owner && entry.direction === 'RX'
+    && entry.kind === 'frame' && (entry.protocol === 'xbh' || entry.protocol === 'ab')).slice(-20).reverse().map(({ id, time, hex }) => ({ id, time, hex })) : [];
+}
 const STATUS_LABELS = () => ({ disconnected: tr("未连接"), connecting: tr("连接中"), connected: tr("已连接"), disconnecting: tr("断开中"), error: tr("连接错误") });
 
 function initialSettings() {
@@ -38,7 +43,6 @@ function initialSettings() {
 
 export default function SerialPanel({ theme, showToast, worksetRequest, onWorksetContext, navigationRequest, onNavigationHandled }) {
   useLocale();
-  const id = useId();
   const [settings] = useState(initialSettings);
   const [preferences, setPreferences] = useState(settings.preferences);
   const [history, setHistory] = useState(settings.history);
@@ -47,7 +51,9 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
   const [terminalStyleError, setTerminalStyleError] = useState(settings.terminalStyleError);
   const [workspace, setWorkspace] = useState(settings.workspace);
   const [snapshots, setSnapshots] = useState(emptySerialWorkspaces);
+  const [rs232Opened, setRs232Opened] = useState(workspace.mode === 'rs232');
   const [terminalOpened, setTerminalOpened] = useState(workspace.mode === 'terminal');
+  const [ipControlOpened, setIpControlOpened] = useState(workspace.mode === 'ip-control');
   const [ports, setPorts] = useState([]);
   const [discoveryError, setDiscoveryError] = useState('');
   const [errors, setErrors] = useState({ rs232: '', terminal: '' });
@@ -74,7 +80,9 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
   const protocolMemoryScope = effectiveProtocolMemoryScope('rs232', selectedSchemes.rs232, preferences.schemes);
 
   const updateWorkspace = changes => {
+    if (changes.mode === 'rs232') setRs232Opened(true);
     if (changes.mode === 'terminal') setTerminalOpened(true);
+    if (changes.mode === 'ip-control') setIpControlOpened(true);
     updateSerialWorkspace(changes);
     setWorkspace(previous => ({ ...previous, ...changes }));
   };
@@ -89,6 +97,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     if (!scheme) { setWorksetNotice(''); setPersistenceError(tr('工作集中的串口方案已不存在，请重新选择方案；当前连接保持不变。')); return; }
     updateSerialWorkspace({ mode: scheme.workspace });
     setWorkspace(previous => ({ ...previous, mode: scheme.workspace }));
+    if (scheme.workspace === 'rs232') setRs232Opened(true);
     if (scheme.workspace === 'terminal') setTerminalOpened(true);
     const nextSelection = { ...selectedSchemes, [scheme.workspace]: scheme.id };
     setSelectedSchemes(nextSelection);
@@ -103,7 +112,9 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     if (!['rs232', 'terminal', 'ip-control'].includes(mode)) return;
     updateSerialWorkspace({ mode });
     setWorkspace(previous => previous.mode === mode ? previous : { ...previous, mode });
+    if (mode === 'rs232') setRs232Opened(true);
     if (mode === 'terminal') setTerminalOpened(true);
+    if (mode === 'ip-control') setIpControlOpened(true);
     onNavigationHandled?.(current => current === navigationRequest ? null : current);
   }, [navigationRequest, onNavigationHandled]);
 
@@ -316,39 +327,60 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     return Boolean(result?.success);
   };
   const connected = snapshot.status === 'connected';
-  const summary = snapshot.revision < 0 ? tr("正在读取状态…") : connected ? tr("已连接 · {0} · {1}", { 0: snapshot.path, 1: snapshot.config?.baudRate || config.baudRate })
-    : snapshot.status === 'connecting' ? tr("连接中 · {0}", { 0: snapshot.path }) : snapshot.status === 'disconnecting' ? tr("正在断开")
-      : snapshot.status === 'error' ? tr("连接错误") : tr("发现 {0} 个串口", { 0: ports.length });
   const otherSelected = otherMode === 'terminal' ? workspace.terminalSelectedPath : workspace.selectedPath;
   const otherOccupied = otherSnapshot.reservedPort || (pending[otherMode] === 'connect' ? otherSelected
     : ['connected', 'connecting', 'disconnecting'].includes(otherSnapshot.status) ? otherSnapshot.path : '');
-  const selectedOccupied = selectedPath && otherOccupied && selectedPath.toLowerCase() === otherOccupied.toLowerCase();
+  const selectedOccupied = Boolean(selectedPath && otherOccupied && selectedPath.toLowerCase() === otherOccupied.toLowerCase());
+  const otherActive = otherSnapshot.revision >= 0 && (otherSnapshot.status !== 'disconnected' || otherSnapshot.unsaved);
+  const workspaces = WORKSPACE_LABELS();
+  const tabs = [
+    ['rs232', workspaces.rs232, <Cable size={15} aria-hidden="true" />],
+    ['terminal', workspaces.terminal, <TerminalSquare size={15} aria-hidden="true" />],
+    ['ip-control', tr('IP Control'), <Network size={15} aria-hidden="true" />],
+  ];
+  const schemeControls = <SerialSchemeControls key={`scheme-${mode}`} preferences={preferences} workspace={mode}
+    config={connected ? snapshot.config : config} selectedPath={connected ? snapshot.path : selectedPath}
+    terminalEnter={workspace.terminal.enter} status={snapshot.status} pending={snapshot.revision < 0 || Boolean(currentPending)}
+    onCommit={commitScheme} selected={selectedSchemes[mode]} expanded={selectedSchemes[`${mode}Expanded`] === true}
+    onExpandedChange={changeSchemeExpanded} onSelect={selectScheme} onApplyAndConnect={applySchemeAndConnect}
+    canConnect={ports.some(port => port.path === selectedPath) && !selectedOccupied} theme={theme} isDark={isDark} />;
 
-  return <section aria-label={tr("串口 / RS232")} className={`mb-4 rounded-xl border shadow-sm ${theme.card} ${theme.text}`}>
-    <div className="flex w-full flex-wrap items-center gap-2.5 rounded-xl px-4 py-3 text-left">
-      <Cable size={18} className={!ipControl && connected ? 'text-emerald-500' : theme.textMuted} /><h2 id={`${id}-title`} className="text-sm font-semibold">{tr("串口 / RS232")}</h2><label className="sr-only" htmlFor={`${id}-mode`}>{tr("工作模式")}</label><SelectMenu id={`${id}-mode`} isDark={isDark} compact value={workspace.mode} onChange={mode => updateWorkspace({ mode })} options={[{ value: 'rs232', label: tr("RS232调试") }, { value: 'terminal', label: tr("串口终端") }, { value: 'ip-control', label: tr('IP Control') }]} className="w-36" />
-      {!ipControl && <><span role="status" className={`ml-auto min-w-0 text-xs ${connected ? 'text-emerald-500' : theme.textMuted}`}>{summary}{snapshot.unsaved ? tr(" · 有未保存记录") : ''}</span>
-      <p className={`w-full text-right text-[11px] ${theme.textMuted}`} aria-label={tr("另一串口连接状态")}>{WORKSPACE_LABELS()[otherMode]}：{otherSnapshot.revision < 0 ? tr("读取中") : STATUS_LABELS()[otherSnapshot.status]}{otherSnapshot.path ? ` · ${otherSnapshot.path}` : ''}{otherSnapshot.unsaved ? tr(" · 有未保存记录") : ''}</p></>}
+  return <section aria-label={tr("串口 / RS232")} className={`mb-4 min-w-0 rounded-xl border shadow-sm ${theme.card} ${theme.text}`}>
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 px-4 py-3">
+      <div role="group" aria-label={tr('工作模式')} className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-400/10 p-1">
+        {tabs.map(([value, label, icon]) => <button key={value} type="button" data-serial-mode={value} aria-pressed={workspace.mode === value}
+          onClick={() => { if (workspace.mode !== value) updateWorkspace({ mode: value }); }}
+          className={`inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-emerald-500 ${workspace.mode === value
+            ? (isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-800')
+            : `${theme.textMuted} hover:bg-slate-400/10`}`}>{icon}{label}</button>)}
+      </div>
+      {!ipControl && otherActive && <p role="status" className={`min-w-0 break-words text-xs ${theme.textMuted}`} aria-label={tr('另一串口连接状态')}
+        title={tr('两路独立，可同时连接不同 COM。切换只改变界面，不会断开另一侧连接或停止后台接收。')}>{workspaces[otherMode]}：{STATUS_LABELS()[otherSnapshot.status]}{otherSnapshot.path ? ` · ${otherSnapshot.path}` : ''}{otherSnapshot.unsaved ? tr(' · 有未保存记录') : ''}</p>}
     </div>
-    {ipControl && <Suspense fallback={<p role="status" className={`p-4 text-xs ${theme.textMuted}`}>{tr("正在读取状态…")}</p>}><IpControlPanel theme={theme} isDark={isDark} showToast={showToast} /></Suspense>}
-    <div hidden={ipControl} className="space-y-4 border-t border-slate-400/20 p-4">
-      <AiContextButton disabled={!snapshot.sessionId || !snapshot.entries?.length} context={{ reference: { kind: 'serial', workspace: mode, sessionId: snapshot.sessionId || '' } }} />
-      <SerialSchemeControls key={`scheme-${mode}`} preferences={preferences} workspace={mode} config={connected ? snapshot.config : config} selectedPath={connected ? snapshot.path : selectedPath} terminalEnter={workspace.terminal.enter} status={snapshot.status} pending={snapshot.revision < 0 || Boolean(currentPending)} onCommit={commitScheme} selected={selectedSchemes[mode]} expanded={selectedSchemes[`${mode}Expanded`] === true} onExpandedChange={changeSchemeExpanded} onSelect={selectScheme} onApplyAndConnect={applySchemeAndConnect} canConnect={ports.some(port => port.path === selectedPath) && !selectedOccupied} theme={theme} isDark={isDark} />
+    {ipControlOpened && <div hidden={!ipControl}><Suspense fallback={<p role="status" className={`p-4 text-xs ${theme.textMuted}`}>{tr("正在读取状态…")}</p>}><IpControlPanel active={ipControl} theme={theme} isDark={isDark} showToast={showToast} /></Suspense></div>}
+    <div hidden={ipControl} className="min-w-0 space-y-3 border-t border-slate-400/20 p-4">
+      <SerialConnectionSettings key={`connection-${mode}`} theme={theme} isDark={isDark} ports={ports}
+        selectedPath={connected ? snapshot.path : selectedPath} onSelectPath={value => updateWorkspace({ [mode === 'terminal' ? 'terminalSelectedPath' : 'selectedPath']: value })}
+        config={connected ? snapshot.config : config} onConfig={value => changePreferences({ [mode === 'terminal' ? 'terminalConfig' : 'config']: value })}
+        status={snapshot.status} activePath={snapshot.path} initializing={snapshot.revision < 0} unsaved={snapshot.unsaved} occupied={selectedOccupied}
+        pending={snapshot.revision < 0 || (Boolean(currentPending) && currentPending !== 'send')} connectingRequest={currentPending === 'connect'} cancelling={currentPending === 'disconnect'}
+        refreshing={refreshing} onRefresh={() => refreshRef.current?.(true)} onConnect={() => act(mode, 'connect', () => window.electronAPI.serialConnect({ workspace: mode, path: selectedPath, config }))}
+        onDisconnect={() => act(mode, 'disconnect', () => window.electronAPI.serialDisconnect({ workspace: mode }))}
+        advanced={mode === 'terminal' ? workspace.terminalAdvanced : workspace.advanced} onAdvanced={advanced => updateWorkspace({ [mode === 'terminal' ? 'terminalAdvanced' : 'advanced']: advanced })}
+        schemeControls={schemeControls} />
       {schemeSelectionError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="break-words">{tr(schemeSelectionError)}</span><button type="button" onClick={retrySchemeSelection} className="underline">{tr('重试保存选择')}</button><button type="button" onClick={resetSchemeSelection} className="underline">{tr('重置连接方案选择')}</button></div>}
       {worksetNotice && <p role="status" className={`text-xs ${theme.textMuted}`}>{worksetNotice}</p>}
-      <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr("两路独立，可同时连接不同 COM。切换只改变界面，不会断开另一侧连接或停止后台接收。")}{mode === 'terminal' ? tr("连接后点击终端，用键盘操作设备 Shell。") : tr("连接后选择格式，查看或发送数据。")}</p>
-      <SerialConnectionSettings key={`connection-${mode}`} theme={theme} isDark={isDark} ports={ports} selectedPath={connected ? snapshot.path : selectedPath} onSelectPath={value => updateWorkspace({ [mode === 'terminal' ? 'terminalSelectedPath' : 'selectedPath']: value })} config={connected ? snapshot.config : config} onConfig={value => changePreferences({ [mode === 'terminal' ? 'terminalConfig' : 'config']: value })} status={snapshot.status} activePath={snapshot.path} pending={snapshot.revision < 0 || (Boolean(currentPending) && currentPending !== 'send')} connectingRequest={currentPending === 'connect'} cancelling={currentPending === 'disconnect'} refreshing={refreshing} onRefresh={() => refreshRef.current?.(true)} onConnect={() => act(mode, 'connect', () => window.electronAPI.serialConnect({ workspace: mode, path: selectedPath, config }))} onDisconnect={() => act(mode, 'disconnect', () => window.electronAPI.serialDisconnect({ workspace: mode }))} advanced={mode === 'terminal' ? workspace.terminalAdvanced : workspace.advanced} onAdvanced={advanced => updateWorkspace({ [mode === 'terminal' ? 'terminalAdvanced' : 'advanced']: advanced })} />
       {selectedOccupied && <p role="status" className="text-xs text-amber-500">{tr("{0} 正由{1}使用，请为当前界面选择另一个串口。", { 0: selectedPath, 1: WORKSPACE_LABELS()[otherMode] })}</p>}
       {discoveryError ? <p role="alert" className="text-xs text-amber-500">{tr("{0}。已保留上次列表，可点击刷新重试。", { 0: discoveryError })}</p> : !ports.length && <p className={`text-xs ${theme.textMuted}`}>{tr("未发现串口，请连接串口线并检查驱动。串口工具独立于 ADB 设备连接。")}</p>}
       {(error || snapshot.error) && <p role="alert" className="break-words rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">{error || snapshot.error}</p>}
       {persistenceError && <p role="alert" className="break-words text-xs text-amber-500">{tr(persistenceError)}</p>}
       {terminalStyleError && <p role="alert" className="break-words text-xs text-amber-500">{tr(terminalStyleError)}</p>}
       {terminalOpened && <div hidden={mode !== 'terminal'}><Suspense fallback={<p className={`py-8 text-center text-sm ${theme.textMuted}`}>{tr("正在打开串口终端…")}</p>}><SerialTerminal key={snapshots.terminal.sessionId || 'unconnected'} active={mode === 'terminal'} theme={theme} isDark={isDark} snapshot={snapshots.terminal} settings={workspace.terminal} onSettings={changeTerminalSettings} onSave={() => save('terminal')} saving={pending.terminal === 'save'} busy={Boolean(pending.terminal)} showToast={showToast} /></Suspense></div>}
-      {!ipControl && mode === 'rs232' && <section aria-label={tr('协议应答台')} className="serial-desk space-y-3 border-t border-slate-400/20 pt-4">
-        <h3 className="text-sm font-semibold">{tr('协议应答台')}</h3>
+      {rs232Opened && <section hidden={workspace.mode !== 'rs232'} aria-label={tr('协议应答台')} className="serial-desk border-t border-slate-400/20 pt-4">
         <div className="serial-desk-layout">
-          <SerialSendPanel desk memoryScope={protocolMemoryScope} theme={theme} isDark={isDark} preferences={preferences} onPreferences={changePreferences} draft={workspace.draft} onDraft={draft => updateWorkspace({ draft })} commandsOpen={workspace.commandsOpen} onCommandsOpen={commandsOpen => updateWorkspace({ commandsOpen })} connected={snapshots.rs232.status === 'connected'} sending={snapshots.rs232.sending || pending.rs232 === 'send'} busy={Boolean(pending.rs232)} onSend={send} history={history} showToast={showToast} />
-          <SerialDataView memoryScope={protocolMemoryScope} theme={theme} isDark={isDark} snapshot={snapshots.rs232} receiveMode={preferences.receiveMode} onMode={receiveMode => changePreferences({ receiveMode })} following={workspace.following} onFollowing={following => updateWorkspace({ following })} onSave={() => save('rs232')} onClear={() => act('rs232', 'clear', () => window.electronAPI.serialClear({ workspace: 'rs232' }))} saving={pending.rs232 === 'save'} busy={Boolean(pending.rs232)} showToast={showToast} />
+          <SerialSendPanel desk active={workspace.mode === 'rs232'} memoryScope={protocolMemoryScope} theme={theme} isDark={isDark} preferences={preferences} onPreferences={changePreferences} draft={workspace.draft} onDraft={draft => updateWorkspace({ draft })} commandsOpen={workspace.commandsOpen} onCommandsOpen={commandsOpen => updateWorkspace({ commandsOpen })} connected={snapshots.rs232.status === 'connected'} sending={snapshots.rs232.sending || pending.rs232 === 'send'} busy={Boolean(pending.rs232)} onSend={send} history={history} showToast={showToast} replySamples={recentProtocolReplies(snapshots.rs232)} />
+          <SerialDataView active={workspace.mode === 'rs232'} theme={theme} isDark={isDark} snapshot={snapshots.rs232} receiveMode={preferences.receiveMode} onMode={receiveMode => changePreferences({ receiveMode })} following={workspace.following} onFollowing={following => updateWorkspace({ following })} onSave={() => save('rs232')} onClear={() => act('rs232', 'clear', () => window.electronAPI.serialClear({ workspace: 'rs232' }))} saving={pending.rs232 === 'save'} busy={Boolean(pending.rs232)} showToast={showToast}
+            extraActions={<AiContextButton disabled={!snapshots.rs232.sessionId || !snapshots.rs232.entries?.length} context={{ reference: { kind: 'serial', workspace: 'rs232', sessionId: snapshots.rs232.sessionId || '' } }} />} />
         </div>
       </section>}
     </div>

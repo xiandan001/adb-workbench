@@ -14,13 +14,14 @@ function descendants(node) {
 const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join(' ');
 const find = (tree, predicate) => descendants(tree).find(predicate);
 const button = (h, label) => find(h.tree(), node => node.type === 'button' && (node.props['aria-label'] === label || text(node).includes(label)));
-function componentHarness(file, name, initialProps = {}, api = {}) {
+function componentHarness(file, name, initialProps = {}, api = {}, clock = {}) {
   const source = fs.readFileSync(new URL('../src/components/' + file, import.meta.url), 'utf8').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
   const code = transformSync(file, source, { jsx: { runtime: 'classic', pragma: 'jsx', pragmaFrag: 'Fragment' } }).code;
   const slots = [], effects = [], calls = [], focusEvents = [], listeners = new Map(); let cursor = 0, changed = false, props = initialProps, tree, locale = 'zh-CN';
   const same = (first, second) => first && second && first.length === second.length && first.every((value, index) => Object.is(value, second[index]));
   const effect = (fn, deps) => { const index = cursor++, slot = slots[index] || (slots[index] = {}); if (deps && same(slot.deps, deps)) return; slot.deps = deps; effects.push(() => { slot.cleanup?.(); slot.cleanup = fn(); }); };
   const runtime = {
+    ...clock,
     Fragment: 'fragment', jsx: (type, values, ...children) => ({ type, props: { ...values, children } }),
     tr: (value, values = {}) => value.replace(/\{(\d+)\}/g, (whole, index) => values[index] ?? whole), useLocale: () => locale,
     useState(value) { const index = cursor++; if (!slots[index]) { const slot = { value: typeof value === 'function' ? value() : value }; slot.set = update => { const next = typeof update === 'function' ? update(slot.value) : update; if (!Object.is(next, slot.value)) { slot.value = next; changed = true; } }; slots[index] = slot; } return [slots[index].value, slots[index].set]; },
@@ -30,7 +31,7 @@ function componentHarness(file, name, initialProps = {}, api = {}) {
     useEffect: effect,
     createPortal: (children, target) => ({ type: 'portal', props: { target, children } }),
     AlertTriangle: 'icon', ChevronLeft: 'icon', ChevronRight: 'icon', ChevronDown: 'icon', Loader2: 'icon', Send: 'icon', X: 'icon',
-    window: { electronAPI: new Proxy({}, { get(_target, method) {
+    window: { ...(clock.setTimeout && { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout }), electronAPI: new Proxy({}, { get(_target, method) {
       if (method === 'onAiOutboundChanged') return callback => { listeners.set(method, callback); return () => listeners.delete(method); };
       if (!Object.hasOwn(api, method)) return undefined;
       return (...args) => { calls.push({ method, args }); return api[method](...args); };
@@ -82,6 +83,76 @@ test('actual usage view docks in normal flow, retains a fallback and leaves the 
   assert.equal(h.focusEvents.length, 1); assert.match(h.focusEvents[0].text, /AI 发送与用量/); assert.equal(h.focusEvents[0].options.preventScroll, true);
   const legacy = outboundFixture(); t.after(legacy.dispose); await legacy.drain(); assert.match(find(legacy.tree(), node => node.type === 'aside').props.className, /\bfixed\b/);
 });
+
+test('floating AI usage expires each terminal result without losing active operations or inline history', async t => {
+  let time = 1760000000000, sequence = 0;
+  const timers = new Map();
+  const fired = [];
+  const clock = {
+    Date: class extends Date { static now() { return time; } },
+    setTimeout(callback, delay) { const id = ++sequence; timers.set(id, { deadline: time + delay, callback }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  const advance = ms => {
+    time += ms;
+    for (const [id, timer] of timers) if (timer.deadline <= time) { timers.delete(id); fired.push(timer.deadline); timer.callback(); }
+  };
+  const terminal = (id, status, endedAt) => ({ id, title: id, status, endedAt, usage: {} });
+  const running = { id: 'still-running-fixture', title: 'still-running-fixture', status: 'running', startedAt: time - 8000, usage: {} };
+  let operations = [
+    terminal('old-terminal-fixture', 'cancelled', time - 4000),
+    terminal('missing-clock-fixture', 'completed', undefined),
+    terminal('expires-first-fixture', 'failed', time - 3000),
+    terminal('expires-second-fixture', 'completed', time - 1000),
+    running,
+  ];
+  const h = componentHarness('AiOutboundPreviewHost.jsx', 'AiOutboundPreviewHost', { usageExpanded: true }, {
+    aiOutboundList: async () => ({ ok: true, pending: [], operations }),
+  }, clock);
+  t.after(h.dispose);
+  const aside = () => find(h.tree(), node => node.type === 'aside');
+  const entries = () => descendants(aside()).filter(node => node.props?.item).map(node => node.props.item);
+  const visible = () => entries().map(item => item.title).join(' ');
+  await h.drain();
+  assert.match(aside().props.className, /\bfixed\b/);
+  assert.match(visible(), /still-running-fixture/);
+  assert.match(visible(), /expires-first-fixture/);
+  assert.match(visible(), /expires-second-fixture/);
+  assert.doesNotMatch(visible(), /old-terminal-fixture|missing-clock-fixture/);
+  const reads = h.calls.length;
+
+  advance(999); await h.drain(); assert.match(visible(), /expires-first-fixture/);
+  assert.equal(fired.length, 0);
+  advance(1); await h.drain();
+  assert.equal(fired.length, 1, 'Expiry must re-render with no fresh IPC snapshot');
+  assert.doesNotMatch(visible(), /expires-first-fixture/);
+  assert.match(visible(), /expires-second-fixture/);
+  advance(1999); await h.drain(); assert.match(visible(), /expires-second-fixture/);
+  advance(1); await h.drain();
+  assert.equal(fired.length, 2);
+  assert.doesNotMatch(visible(), /expires-second-fixture/);
+  assert.match(visible(), /still-running-fixture/);
+  assert.equal(h.calls.length, reads, 'UI timers must not poll or send');
+
+  operations = operations.map(item => item === running ? { ...item, status: 'completed', endedAt: time } : item);
+  await h.refresh(); await h.drain();
+  assert.equal(entries().find(item => item.id === running.id)?.status, 'completed');
+  advance(3999); await h.drain(); assert.ok(aside());
+  advance(1); await h.drain(); assert.equal(aside(), undefined, 'The whole floating panel should disappear when empty');
+  await h.refresh(); await h.drain(); assert.equal(aside(), undefined, 'Refresh must not revive expired backend results');
+
+  const target = { id: 'history-slot' };
+  h.setProps({ usageTarget: target }); await h.drain();
+  assert.equal(find(h.tree(), node => node.type === 'portal')?.props.target, target);
+  assert.doesNotMatch(aside().props.className, /\bfixed\b/);
+  for (const item of operations) assert.ok(visible().includes(item.title), `Portal history lost ${item.id}`);
+  h.setProps({ usageTarget: null, usagePlacement: 'inline' }); await h.drain();
+  assert.equal(find(h.tree(), node => node.type === 'portal'), undefined);
+  for (const item of operations) assert.ok(visible().includes(item.title), `Inline fallback lost ${item.id}`);
+  h.setProps({ usagePlacement: 'floating' }); await h.drain(); assert.equal(aside(), undefined);
+  assert.deepEqual([...timers.values()], [], 'No idle timer should remain after all results expire');
+});
+
 test('usage folding, docking, fullscreen targets and refresh never reset explicit preview visits or authorize a send', async t => {
   let h; const writes = []; h = outboundFixture({ usagePlacement: 'inline', usageTarget: { id: 'panel' }, usageExpanded: false, onUsageExpandedChange(value) { writes.push(value); h.setProps({ usageExpanded: value }); } }); t.after(h.dispose); await h.drain();
   const send = () => button(h, '明确发送本批次'), checkbox = () => find(h.tree(), node => node.type === 'input' && node.props.type === 'checkbox');

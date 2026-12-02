@@ -40,6 +40,26 @@ test('basket appends frozen redacted evidence and survives restart without sourc
   assert.equal((await restored.list()).revision, 4);
 });
 
+test('actual worker resolves only selected basket IDs at the exact revision without mutating the basket', async t => {
+  const f = await fixture(t), first = f.item(), second = f.item();
+  first.entries[0].text = '[L1] first fixture'; first.entries[0].lineCount = 1;
+  first.entries[0].retainedLineCount = 1; first.entries[0].originalLineNumbers = [1];
+  second.entries = structuredClone(first.entries); second.entries[0].text = '[L1] second fixture';
+  await f.store.append(first); await f.store.append(second);
+  const before = await fs.readFile(f.filename);
+  const selected = await f.store.resolve(2, { itemIds: [second.id] });
+  assert.deepEqual(selected.items.map(item => item.id), [second.id]);
+  assert.deepEqual(selected.entries.map(entry => entry.text), ['[L1] second fixture']);
+  const empty = await f.store.resolve(2, { itemIds: [] });
+  assert.deepEqual(empty.items, []); assert.deepEqual(empty.entries, []); assert.equal(empty.revision, 2);
+  for (const itemIds of [null, [randomUUID()], [first.id, first.id], ['invalid'], Array.from({ length: 9 }, randomUUID)]) {
+    await assert.rejects(() => f.store.resolve(2, { itemIds }), { code: 'AI_BASKET_SELECTION' });
+  }
+  await assert.rejects(() => f.store.resolve(1, { itemIds: [] }), { code: 'AI_BASKET_CHANGED' });
+  assert.deepEqual(await fs.readFile(f.filename), before);
+  assert.equal((await f.store.resolve(2)).entries.length, 2);
+});
+
 test('basket rejects capabilities, unknown fields and excess items without altering saved bytes', async t => {
   const f = await fixture(t);
   await f.store.append(f.item()); const before = await fs.readFile(f.filename);

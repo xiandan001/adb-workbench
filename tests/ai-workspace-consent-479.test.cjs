@@ -125,6 +125,44 @@ test('declining the final workspace preview returns cancelled, never a network f
   assert.equal(f.calls.length, 0); assert.equal(f.transport.gate.list(f.owner).pending.length, 0);
 });
 
+test('expiring final review keeps a distinct local expiry result and never opens a network request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(); t.after(f.cleanup);
+  const result = f.call('plan', { caseId: randomUUID(), question: 'Synthetic expired local review' });
+  await f.pending();
+  assert.equal(f.calls.length, 0);
+  t.mock.timers.tick(10 * 60 * 1000);
+  const answer = await result;
+  assert.equal(answer.ok, false); assert.equal(answer.code, 'AI_SEND_EXPIRED');
+  assert.equal(f.calls.length, 0); assert.equal(f.transport.gate.list(f.owner).pending.length, 0);
+});
+
+test('refreshing a retained local preview requires a new complete outbound review and never reuses approval', async t => {
+  const f = fixture({ method: 'analyze' }); t.after(f.cleanup);
+  const caseId = randomUUID();
+  const collected = await f.call('collect', { caseId, mode: 'analysis', question: 'Synthetic original question', text: 'Synthetic unchanged evidence' });
+  const first = f.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
+  const oldReview = await f.pending();
+  f.transport.gate.get(f.owner, { previewId: oldReview.id });
+  await f.transport.gate.decide(f.owner, { previewId: oldReview.id, decision: 'cancel' });
+  assert.equal((await first).cancelled, true); assert.equal(f.calls.length, 0);
+  const renewed = await f.call('refreshPreview', { caseId, previewId: collected.preview.id });
+  assert.equal(renewed.ok, true); assert.notEqual(renewed.preview.id, collected.preview.id);
+  assert.deepEqual(renewed.preview.entries, collected.preview.entries);
+  assert.equal(f.transport.gate.list(f.owner).pending.length, 0); assert.equal(f.calls.length, 0);
+  const next = f.call('analyze', { caseId, previewId: renewed.preview.id, consent: true });
+  const newReview = await f.pending();
+  assert.notEqual(newReview.id, oldReview.id);
+  await assert.rejects(() => f.transport.gate.decide(f.owner, { previewId: oldReview.id, decision: 'send' }));
+  await assert.rejects(() => f.transport.gate.decide(f.owner, { previewId: newReview.id, decision: 'send' }), { code: 'AI_SEND_CONSENT' });
+  assert.equal(f.calls.length, 0);
+  const final = await f.approve(newReview);
+  const answer = await next;
+  assert.equal(answer.ok, true); assert.equal(f.calls.length, 1);
+  assert.deepEqual(JSON.parse(f.calls[0].body).messages, final.selectedRequest.messages);
+  assert.deepEqual(answer.turn.preview.entries, collected.preview.entries);
+});
+
 test('workspace source cancellation and owner navigation revoke pending approval and forbid late sends', async t => {
   for (const cancel of ['source', 'navigation']) {
     const f = fixture(); t.after(f.cleanup);

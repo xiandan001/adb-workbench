@@ -8,6 +8,10 @@ export function normalizeAppMessageOptions(input = {}) {
   const options = { type: ['info', 'error', 'warning', 'question'].includes(input.type) ? input.type : 'question', title: input.title || tr("请确认"), message: input.message || '', detail: input.detail || '',
     buttons: [...buttons], defaultId, cancelId, checkboxLabel: input.checkboxLabel || '', checkboxChecked: Boolean(input.checkboxLabel && input.checkboxChecked) };
   for (const [key, max] of Object.entries({ title: 240, message: 8000, detail: 64000, checkboxLabel: 400 })) if (typeof options[key] !== 'string' || options[key].length > max || options[key].includes('\0')) throw new Error(tr("确认对话框内容无效"));
+  if (options.type === 'info' && buttons.length === 1 && !options.checkboxLabel &&
+      Number.isInteger(input.autoDismissMs) && input.autoDismissMs >= 1000 && input.autoDismissMs <= 10000) {
+    options.autoDismissMs = input.autoDismissMs;
+  }
   return options;
 }
 export function subscribeAppMessages(listener) {
@@ -35,7 +39,8 @@ export function resolveAppMessage(requestId, result) {
   for (const listener of listeners) listener({ type: 'cancel', requestId }); return true;
 }
 export async function confirmAppMessage({ confirmLabel = tr("确定"), cancelLabel = tr("取消"), confirmId = 1, ...input }) {
-  const result = await showAppMessage({ ...input, buttons: input.buttons || [cancelLabel, confirmLabel], defaultId: input.defaultId ?? 0, cancelId: input.cancelId ?? 0 });
+  const result = await showAppMessage({ ...input, autoDismissMs: undefined,
+    buttons: input.buttons || [cancelLabel, confirmLabel], defaultId: input.defaultId ?? 0, cancelId: input.cancelId ?? 0 });
   return result.response === confirmId;
 }
 export function trapAppMessageFocus(event) {

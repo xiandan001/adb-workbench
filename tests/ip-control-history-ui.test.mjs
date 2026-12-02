@@ -15,10 +15,12 @@ function mount(name, extra, properties) {
   let pos=0, props=properties; const slots=[],effects=[];
   const runtime={ ...extra, React:{Fragment:'fragment'}, formatHex, useLocale:()=> 'zh-CN', useId:()=> 'qa', useMemo:fn=>fn(),
     tr:(s,params={})=>s.replace(/\{(\d+)\}/g,(all,key)=>params[key]??all),
-    jsx:(type, attrs,...children)=>({type,props:{...attrs,children}}),useRef:x=>slots[pos++] ||= {current:x},
+    jsx:(type, attrs,...children)=>typeof type==='function' ? type({...attrs,children}) : ({type,props:{...attrs,children}}),useRef:x=>slots[pos++] ||= {current:x},
     useState(x){const slot=slots[pos++] ||= {value:typeof x==='function'?x():x};return [slot.value,v=>{slot.value=typeof v==='function'?v(slot.value):v;}];},
     useEffect(fn,deps){const slot=slots[pos++] ||= {}; if(slot.deps?.length===deps.length&&deps.every((v,i)=>slot.deps[i]===v))return;slot.deps=deps;effects.push(()=>{slot.cleanup?.();slot.cleanup=fn();});},
   };
+  runtime.ResultActionsMenu = ({ actions, disabled }) => runtime.jsx('menu', {}, ...actions.map(action =>
+    runtime.jsx('button', { disabled: disabled || action.disabled, onClick: action.onSelect }, action.label)));
   for(const icon of ['ChevronDown','ArrowRight','Clock','History','Pencil','Plus','Star','Trash2','X','Pause','Play','Save']) runtime[icon]='icon';
   const src=fs.readFileSync(new URL('../src/components/'+name+'.jsx',import.meta.url),'utf8').replace(/^import .+;\r?\n/gm,'').replace('export default function','function');
   const fn=vm.runInNewContext(transformSync(name+'.jsx',src,{jsx:{runtime:'classic',pragma:'jsx',pragmaFrag:'"fragment"'}}).code+'\n'+name,runtime);
@@ -96,4 +98,18 @@ test('dedicated command library: add, rename without replacing bytes, fill only,
   assert.equal(commands.readIpCommands(storage).history.length,0);assert.equal(commands.readIpCommands(storage).favorites.length,1);
   ui.button('删除常用命令 RENAMED').props.onClick();assert.equal(commands.readIpCommands(storage).favorites.length,0);
   assert.equal(raw.get('adb-workbench.serial-preferences.v1'),'PRIVATE-COM-FAVORITES');assert.equal(raw.get('adb-workbench.serial-history.v1'),'PRIVATE-COM-SEND');ui.dispose();
+});
+
+test('the shared command fold retains the typed name while closing and does not reread or fill when hidden', () => {
+  let reads = 0, fills = 0;
+  const ui = mount('IpControlSavedCommands', { readIpCommands() { reads++; return { favorites: [], history: [] }; } },
+    { theme, draft: 'ABCD', revision: 0, expanded: false, onFill() { fills++; } });
+  assert.equal(ui.find('input'), undefined); assert.equal(reads, 0);
+  ui.props({ expanded: true });
+  ui.find('input').props.onChange({ target: { value: 'Keep this name' } });
+  assert.equal(ui.find('input').props.value, 'Keep this name');
+  ui.props({ expanded: false }); assert.equal(ui.find('input'), undefined);
+  const before = reads; ui.props({ revision: 1 }); ui.draw(); assert.equal(reads, before);
+  ui.props({ expanded: true }); assert.equal(ui.find('input').props.value, 'Keep this name');
+  assert.equal(fills, 0); ui.dispose();
 });

@@ -25,7 +25,7 @@ function fixture(overrides = {}) {
   const file = new URL('./log-analyzer-ui-actions-4728.test.mjs', import.meta.url), source = fs.readFileSync(file, 'utf8');
   const node = parse(source, { sourceType: 'module', plugins: ['jsx'] }).program.body.find(item => item.type === 'FunctionDeclaration' && item.id.name === 'uiHarness');
   const code = source.slice(node.start, node.end).replaceAll('import.meta.url', JSON.stringify(file.href))
-    .replace('note, logTheme', 'note, logTheme, aiError, aiAnalyzing, setAiThinkingMode, conversationReady, resetBackendConversation, analysisStates');
+    .replace('note, logTheme', 'note, logTheme, aiError, aiAnalyzing, setAiThinkingMode, conversationReady, resetBackendConversation, analysisStates, retryLogAnalysis');
   const create = vm.runInNewContext(code + '\nuiHarness', { fs, vm, assert, randomUUID, URL, performance, setTimeout, clearTimeout, structuredClone, pause, fixtureRow,
     snapshots, workspace, markers, stream, model, analysisHelpers, prepareInlineLogAnalysis, canUseMembershipFeature });
   const h = create({ aiAnalyzeLog: async () => ({ ok: true }), ...overrides });
@@ -97,6 +97,19 @@ test('completed A then cancelled B cannot omit the changed raw scope on retry', 
   h.emit('onLogAppendBatch', { source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', entries: [fixtureRow('new', 'new raw B')] }); await pause(120); await h.drain(); h.ui().changeText('new raw B'); await pause(300); await h.drain();
   await start(h, 'B'); h.emit('onAiOutboundChanged', { operations: [{ id: 'B', status: 'cancelled', phase: 'awaiting-confirmation' }] }); await h.drain(); await h.ui().onAiAnalyze();
   const requests = h.calls.filter(call => call.method === 'aiAnalyzeLog'); assert.equal(requests.at(-1).args[0].logChanged, true); assert.match(requests.at(-1).args[0].lines[0], /new raw B/);
+});
+test('retry keeps the original rows, filter and prompt after the user changes the visible filter', async t => {
+  const h = fixture(); t.after(h.dispose); await h.mount();
+  h.emit('onLogAppendBatch', { source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', entries: [fixtureRow('new', 'not the original')] });
+  await pause(120); await h.drain(); h.ui().changeText('old raw'); await pause(310); await h.drain();
+  await start(h, 'frozen', 'Original prompt');
+  h.emit('onAiOutboundChanged', { operations: [{ id: 'frozen', status: 'cancelled', phase: 'awaiting-confirmation' }] }); await h.drain();
+  h.ui().changeText('not the original'); await pause(310); await h.drain();
+  assert.equal(h.ui().filtered[0]?.raw, 'not the original');
+  await h.ui().retryLogAnalysis();
+  const [original, renewed] = h.calls.filter(call => call.method === 'aiAnalyzeLog').map(call => call.args[0]);
+  assert.deepEqual(renewed.lines, original.lines);
+  assert.equal(renewed.filterContext.text, 'old raw'); assert.equal(renewed.customPrompt, 'Original prompt');
 });
 test('unrelated operations and unknown localized stages cannot change this request phase', async t => {
   const h = fixture(); t.after(h.dispose); await h.mount(); await start(h, 'owned');

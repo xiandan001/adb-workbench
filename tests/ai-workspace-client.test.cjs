@@ -189,3 +189,11 @@ test('socket failures and synchronous failures return private safe errors once',
   assert.equal((await h.client(input)).code, 'auth');
   assert.equal(h.sockets[0].req.destroyed, true);
 });
+
+test('local send-preview expiry stays distinct from networking and never exposes its raw exception', async () => {
+  const h = harness({ action: ({ req }) => req.emit('error', Object.assign(new Error('private-preview-exception'), { code: 'AI_SEND_EXPIRED' })) });
+  const result = await h.client(input);
+  assert.equal(result.ok, false); assert.equal(result.code, 'AI_SEND_EXPIRED');
+  assert.equal(JSON.stringify(result).includes('private-preview-exception'), false);
+  assert.equal(h.calls.length, 1);
+});

@@ -147,6 +147,7 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
   const preparationLabel = quickPackage && preparation === 'checking-environment' ? phaseLabels.preparing
     : Object.hasOwn(preparationLabels, preparation) ? preparationLabels[preparation] : null;
   const writing = job?.phase === 'writing';
+  const formatting = writing && job.progressStage === 'formatting';
   const verifying = job?.phase === 'verifying';
   const mtkWritten = platform === 'mtk' && job?.phase === 'written' && !job.code;
   const writeStage = writing && Object.hasOwn(writeStageLabels, job.progressStage) ? writeStageLabels[job.progressStage]() : '';
@@ -157,6 +158,7 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
   const writeStatus = platform === 'mtk' && writing ? writeDetail(job) : '';
   const stepPercent = writeStatus ? validPercent(job.partPercent) ?? validPercent(job.stagePercent) : undefined;
   const meterPercent = percent ?? stepPercent;
+  const formatProgressPending = formatting && meterPercent === undefined;
   const dark = isDarkTheme(theme);
   const accent = dark ? 'text-amber-300' : 'text-amber-700';
   const button = 'inline-flex min-h-10 min-w-0 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
@@ -394,15 +396,15 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
         </li>)}
       </ul>}
       {(writing || verifying) && <>
-        <div className="firmware-write-meter" data-indeterminate={meterPercent === undefined || undefined}>
+        {!formatProgressPending && <div className="firmware-write-meter" data-indeterminate={meterPercent === undefined || undefined}>
           <progress max={100} value={meterPercent} aria-label={percent === undefined && stepPercent !== undefined ? writeStatus : tr('刷机进度')} />
-        </div>
+        </div>}
         <div className={`flex flex-wrap items-start justify-between gap-2 text-xs ${theme.textMuted}`}>
-          <span>{writeStatus}</span>
+          <span>{formatProgressPending ? tr('工具暂未报告格式化进度。') : writeStatus}</span>
           {percent !== undefined && <span className="ms-auto font-medium tabular-nums">{percent}%</span>}
-          {writing && meterPercent === undefined && <span>{tr('工具未报告准确总进度，正在写入…')}</span>}
+          {writing && !formatting && meterPercent === undefined && <span>{tr('工具未报告准确总进度，正在写入…')}</span>}
         </div>
-        <p className={`text-xs ${accent}`}>{writing ? tr('写入期间请保持 USB 连接和供电。')
+        <p className={`text-xs ${accent}`}>{formatting ? tr('格式化期间请保持 USB 连接和供电。') : writing ? tr('写入期间请保持 USB 连接和供电。')
           : keepSameDevice()}</p>
       </>}
       {job.code && job.code !== 'flash-platform-mismatch' && (job.phase !== 'cancelled' || job.code === 'flash-wait-expired') &&

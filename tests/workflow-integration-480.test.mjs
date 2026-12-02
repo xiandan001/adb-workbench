@@ -89,6 +89,7 @@ test('IPv4 ADB opens one result dialog per completed attempt and restores the or
     assert.equal(dialogs.length, previous + 1);
     assert.equal(dialogs.at(-1).title, title);
     assert.equal(dialogs.at(-1).type, type);
+    assert.equal(dialogs.at(-1).autoDismissMs, state === true ? 2000 : undefined);
     assert.equal(dialogs.at(-1).detail, `目标地址：${address}`);
     assert.equal(frames.length, previous);
     dismiss();

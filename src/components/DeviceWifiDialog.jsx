@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Info, LoaderCircle, Lock, RefreshCw, Usb, Wifi, WifiOff, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Info, LoaderCircle, Lock, RefreshCw, Search, Usb, Wifi, WifiOff, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
 import DeviceWifiDetails from './DeviceWifiDetails';
@@ -61,10 +61,12 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   useLocale();
   const dialogRef = useRef(null), closeRef = useRef(null), passwordRef = useRef(null), connectRef = useRef(null);
   const detailsTrigger = useRef(null);
+  const searchRef = useRef(null), networksRef = useRef(null);
   const busyRef = useRef('status'), lifetime = useRef(null);
   const titleId = useId(), descriptionId = useId(), passwordId = useId();
   const [snapshot, setSnapshot] = useState(null);
   const [networks, setNetworks] = useState(null);
+  const [networkQuery, setNetworkQuery] = useState('');
   const [scanFresh, setScanFresh] = useState(null);
   const [network, setNetwork] = useState(null);
   const [visiblePassword, setVisiblePassword] = useState(false);
@@ -251,6 +253,12 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   const duplicateCurrent = (networks || []).filter(item => item.ssid === ssid).length > 1;
   const isCurrent = item => Boolean(ssid) && item.ssid === ssid && (snapshot.currentSecurity ? item.security === snapshot.currentSecurity : !duplicateCurrent);
   const sorted = [...(networks || [])].sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a)) || (b.rssi ?? -1000) - (a.rssi ?? -1000));
+  const query = networkQuery.trim().toLowerCase();
+  const filteredNetworks = query ? sorted.filter(item => item.ssid.toLowerCase().includes(query)) : sorted;
+  function changeNetworkQuery(value) {
+    setNetworkQuery(value);
+    if (networksRef.current) networksRef.current.scrollTop = 0;
+  }
   const showDeviceShortcut = usesSaved && ['SAVED_NETWORK_UNAVAILABLE', 'SAVED_CONNECT_UNAVAILABLE', 'CONNECTION_UNCONFIRMED', 'OPEN_SETTINGS_FAILED'].includes(error);
   const linkIcon = <span className="wifi-link-icon">{enabled ? <Wifi size={20} aria-hidden="true" /> : <WifiOff size={20} aria-hidden="true" />}</span>;
 
@@ -316,10 +324,18 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
             </button>}
           </div>
 
-          {enabled && sorted.length ? <div className="wifi-network-box">
+          {enabled && (sorted.length > 0 || networkQuery) && <div className="wifi-network-search">
+            <Search size={16} aria-hidden="true" />
+            <input type="search" data-wifi-search ref={searchRef} value={networkQuery} autoComplete="off" spellCheck={false}
+              aria-label={tr('搜索 Wi-Fi 名称')} placeholder={tr('搜索 Wi-Fi 名称')} onChange={event => changeNetworkQuery(event.target.value)} />
+            {networkQuery && <button type="button" className="wifi-icon-button" data-wifi-search-clear aria-label={tr('清除搜索')}
+              title={tr('清除搜索')} onClick={() => { changeNetworkQuery(''); searchRef.current?.focus(); }}><X size={15} aria-hidden="true" /></button>}
+          </div>}
+
+          {enabled && filteredNetworks.length ? <div className="wifi-network-box">
             <div className="wifi-network-columns" aria-hidden="true"><span>{tr('Wi-Fi 名称')}</span><span>{tr('信号强度')}</span></div>
-            <ul className="wifi-network-list">
-            {sorted.map(item => {
+            <ul className="wifi-network-list" ref={networksRef}>
+            {filteredNetworks.map(item => {
               const current = isCurrent(item);
               const selected = network?.ssid === item.ssid && network.security === item.security;
               const ambiguous = item.ssid === ssid && duplicateCurrent && !snapshot.currentSecurity;
@@ -352,6 +368,8 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
                 </li>;
             })}
             </ul>
+          </div> : enabled && sorted.length > 0 && query ? <div className="wifi-list-empty" role="status">
+            <Search size={22} aria-hidden="true" /><p>{tr('没有匹配的 Wi-Fi 网络。')}</p>
           </div> : <div className="wifi-list-empty">
             {pending === 'scan' || pending === 'status' ? <LoaderCircle size={22} className="animate-spin" aria-hidden="true" /> : <Wifi size={23} aria-hidden="true" />}
             <p>{pending === 'scan' ? tr('正在扫描附近网络…') : pending === 'status' ? tr('正在读取设备信息…') : !snapshot ? tr('暂时无法查看附近网络') :

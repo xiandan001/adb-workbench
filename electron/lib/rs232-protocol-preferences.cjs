@@ -1,6 +1,7 @@
 const { tr } = require('./localization.cjs');
 const catalog = require('./rs232-protocol-catalog.json');
 const tcl = require('./rs232-protocol-tcl.json');
+const { normalizeCustomReplyRule, rs232ReplyTemplateIdentity } = require('./rs232-custom-reply-rule.mjs');
 const tclIds = new Set(tcl.commands.map(command => command.id));
 const builtinCommands = new Map([...catalog.commands, ...tcl.commands].map(command => [command.id, command]));
 const commandFields = ['id', 'name', 'category', 'template', 'note', 'reviewed'];
@@ -64,14 +65,17 @@ function normalizeProtocolPreferences(value) {
   const seen = new Set();
   const overrides = items(root.overrides, 256).map(item => {
     const hasOverrides = Object.hasOwn(item || {}, 'parameterOverrides');
-    const entry = fields(item, hasOverrides ? [...commandFields, 'parameterOverrides'] : commandFields);
+    const hasReplyCheck = Object.hasOwn(item || {}, 'replyCheck');
+    const entry = fields(item, [...commandFields, ...(hasOverrides ? ['parameterOverrides'] : []), ...(hasReplyCheck ? ['replyCheck'] : [])]);
     if ((!builtin(entry.id) && !custom(entry.id)) || seen.has(entry.id) || typeof entry.reviewed !== 'boolean') invalid();
     seen.add(entry.id);
     const template = text(entry.template, 8192, true, true);
     const parameters = hasOverrides ? normalizeProtocolParameterOverrides(entry.parameterOverrides, entry.id, template) : [];
+    const replyCheck = hasReplyCheck && custom(entry.id) && normalizeCustomReplyRule(entry.replyCheck, rs232ReplyTemplateIdentity(template));
+    if (hasReplyCheck && !replyCheck) invalid();
     return { id: entry.id, name: text(entry.name, 80, true), category: text(entry.category, 40, true),
       template, note: text(entry.note, 2000, false, true), reviewed: entry.reviewed,
-      ...(parameters.length ? { parameterOverrides: parameters } : {}) };
+      ...(parameters.length ? { parameterOverrides: parameters } : {}), ...(replyCheck ? { replyCheck } : {}) };
   });
   const removed = items(root.removed, 115 + tclIds.size); if (new Set(removed).size !== removed.length || removed.some(id => !builtin(id))) invalid();
   const next = { version: 1, overrides, removed };

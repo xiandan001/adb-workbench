@@ -29,20 +29,57 @@ test('color sampling delegates CSS conversion to canvas and composites over the 
 function rendererFixture(initial = { color: '#212121', symbolColor: '#ffffff', height: 32 }) {
   let source = fs.readFileSync(new URL('../src/components/MainWindowTitleBar.jsx', import.meta.url), 'utf8')
     .replace(/^import .+;\n/gm, '').replace('export default function', 'function');
-  source = source.slice(0, source.indexOf('  if (!appearance) return null;')) + '  return appearance;\n}';
-  const refs = [], requests = [], changes = [];
-  let refIndex = 0, effects = [], state, initialized = false, color = '#212121';
+  source = source.slice(0, source.indexOf('  if (!appearance) return null;')) + '  return { maximized, snapState };\n}';
+  const refs = [], states = [], requests = [], changes = [], sentBounds = [];
+  const windowListeners = new Map(), documentListeners = new Map();
+  const document = { querySelector: () => ({}), visibilityState: 'visible',
+    addEventListener: (event, listener) => documentListeners.set(event, listener), removeEventListener: event => documentListeners.delete(event) };
+  let refIndex = 0, stateIndex = 0, effects = [], color = '#212121', listener, resize, resolutionChanged, snapshot;
+  let rect = { right: 1154, top: 0, width: 46, height: 32 };
+  const button = { isConnected: true, getBoundingClientRect: () => rect };
+  const window = { innerWidth: 1200, devicePixelRatio: 1,
+    addEventListener: (event, callback) => windowListeners.set(event, callback), removeEventListener: event => windowListeners.delete(event),
+    matchMedia: () => ({
+      addEventListener: (event, callback) => { assert.equal(event, 'change'); resolutionChanged = callback; },
+      removeEventListener: (event, callback) => { assert.equal(event, 'change'); if (resolutionChanged === callback) resolutionChanged = null; }
+    }),
+    electronAPI: {
+      initialMainTitleBar: initial,
+      setMainTitleBarTheme: value => new Promise((resolve, reject) => requests.push({ value, resolve, reject })),
+      onMainTitleBarState: callback => { listener = callback; return () => { listener = null; }; },
+      setMainTitleBarMaximizeBounds: async bounds => { sentBounds.push(bounds && { ...bounds }); return true; },
+    },
+  };
   const component = vm.runInNewContext(source + '\nMainWindowTitleBar', {
-    window: { electronAPI: { initialMainTitleBar: initial, setMainTitleBarTheme: value => new Promise((resolve, reject) => requests.push({ value, resolve, reject })) } },
-    document: { querySelector: () => ({}) }, sampleMainTitleBarColor: () => color,
-    useState: initialize => { if (!initialized) { state = initialize(); initialized = true; } return [state, value => { state = value; changes.push(value); }]; },
+    window, document, sampleMainTitleBarColor: () => color,
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe(target) { assert.equal(target, button); }
+      disconnect() { resize = null; }
+    },
+    useState: initialize => {
+      const index = stateIndex++;
+      if (!(index in states)) states[index] = initialize();
+      return [states[index], value => { states[index] = value; if (index === 0) changes.push(value); }];
+    },
     useRef: value => { const index = refIndex++; return refs[index] ||= { current: value }; },
     useLocale: () => 'zh-CN',
     useEffect: callback => effects.push(callback),
   });
   return {
-    requests, changes, setColor: value => { color = value; },
-    render(ready = true) { refIndex = 0; effects = []; component({ theme: {}, ready }); return effects; },
+    requests, changes, sentBounds, setColor: value => { color = value; },
+    state: () => ({ ...snapshot }),
+    emitState: value => listener?.(value),
+    resizeButton: value => { rect = value; resize?.(); },
+    resizeWindow: value => { window.innerWidth = value; windowListeners.get('resize')?.(); },
+    changeResolution: value => { window.devicePixelRatio = value; resolutionChanged?.(); },
+    setVisible(visible) { document.visibilityState = visible ? 'visible' : 'hidden'; documentListeners.get('visibilitychange')?.(); },
+    render(ready = true) {
+      refIndex = stateIndex = 0; effects = [];
+      snapshot = component({ theme: {}, ready });
+      refs.at(-1).current = button;
+      return effects;
+    },
   };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -86,6 +123,57 @@ test('native safe-area geometry and remaining viewport height stay scoped to the
   assert.match(css, /\.main-window-titlebar-content[^}]+env\(titlebar-area-x,[^}]+env\(titlebar-area-width,[^}]+app-region: drag/);
   assert.match(css, /\.workbench-window-chrome \{ height: calc\(100dvh - env\(titlebar-area-height, 32px\)\); \}/);
   assert.match(css, /\.workbench-window-chrome \.workbench-main \{ height: 100%; \}/);
+});
+
+test('custom maximize state follows native events and stops updating after teardown', () => {
+  const fixture = rendererFixture({ ...appearance('#212121'), customControls: true, maximized: true });
+  const [, , subscribe] = fixture.render(); const unsubscribe = subscribe();
+  assert.deepEqual(fixture.state(), { maximized: true, snapState: 0 });
+  fixture.emitState({ maximized: false, snapState: 1 }); fixture.render();
+  assert.deepEqual(fixture.state(), { maximized: false, snapState: 1 });
+  fixture.emitState({ maximized: true, snapState: 2 }); fixture.render();
+  assert.deepEqual(fixture.state(), { maximized: true, snapState: 2 });
+  unsubscribe();
+  fixture.emitState({ maximized: false, snapState: 0 }); fixture.render();
+  assert.deepEqual(fixture.state(), { maximized: true, snapState: 2 });
+});
+
+test('maximize hit target measures CSS bounds and clears when hidden or detached', () => {
+  const fixture = rendererFixture({ ...appearance('#212121'), customControls: true });
+  const [, , , bind] = fixture.render(); const unbind = bind();
+  assert.deepEqual(fixture.sentBounds.at(-1), { rightOffset: 46, top: 0, width: 46, height: 32 });
+  fixture.resizeButton({ right: 1152, top: 1, width: 45, height: 31 });
+  assert.deepEqual(fixture.sentBounds.at(-1), { rightOffset: 48, top: 1, width: 45, height: 31 });
+  fixture.setVisible(false); assert.equal(fixture.sentBounds.at(-1), null);
+  fixture.resizeWindow(1202); assert.equal(fixture.sentBounds.at(-1), null);
+  fixture.setVisible(true);
+  assert.deepEqual(fixture.sentBounds.at(-1), { rightOffset: 50, top: 1, width: 45, height: 31 });
+  const beforeScale = fixture.sentBounds.length;
+  fixture.changeResolution(1.25); fixture.changeResolution(1);
+  assert.equal(fixture.sentBounds.length, beforeScale + 2, 'report again even when CSS geometry did not resize');
+  unbind(); assert.equal(fixture.sentBounds.at(-1), null);
+  const calls = fixture.sentBounds.length;
+  fixture.setVisible(true); fixture.resizeWindow(1230); fixture.resizeButton({ right: 1184, top: 0, width: 46, height: 32 });
+  fixture.changeResolution(2);
+  assert.equal(fixture.sentBounds.length, calls);
+});
+
+test('custom controls do not drag and titlebar shadow cannot block the workspace', () => {
+  const css = fs.readFileSync(new URL('../src/styles/workbenchLayout.css', import.meta.url), 'utf8');
+  assert.match(css, /\.main-window-titlebar-controls, \.main-window-titlebar-control \{[^}]+app-region: no-drag/);
+  assert.match(css, /\[data-custom-controls\]::after \{[^}]+pointer-events: none/);
+  assert.match(css, /\[data-caption-tone="dark"\] \{ --caption-shadow:/);
+  assert.match(css, /\.main-window-titlebar-control \{[^}]+width: 46px/);
+  assert.match(css, /\.main-window-titlebar-control::before \{[^}]+border-radius:[^}]+pointer-events: none/);
+  assert.match(css, /\.main-window-titlebar-control:focus-visible::before \{ outline: 2px/);
+  assert.match(css, /\[data-snap-state="1"\]/);
+  assert.match(css, /\[data-snap-state="2"\]/);
+  const jsx = fs.readFileSync(new URL('../src/components/MainWindowTitleBar.jsx', import.meta.url), 'utf8');
+  for (const action of ['minimize', 'toggle-maximize', 'close']) {
+    assert.match(jsx, new RegExp(`data-caption-action="${action}"`));
+    assert.match(jsx, new RegExp(`captionCommand\\('${action}'\\)`));
+  }
+  assert.match(jsx, /type=\{maximized \? 'restore' : 'maximize'\}/);
 });
 
 test('caption and color probe cannot inherit reduced-motion transitions that expose the previous theme', () => {

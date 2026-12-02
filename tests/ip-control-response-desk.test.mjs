@@ -38,12 +38,17 @@ test('responses are authoritative, bounded and isolated across sessions and reco
 
 const nodes = value => !value || typeof value !== 'object' ? [] : [value, ...(value.props.children || []).flat(Infinity).flatMap(nodes)];
 const text = value => typeof value === 'string' || typeof value === 'number' ? String(value) : !value || typeof value !== 'object' ? '' : value.props.children.flat(Infinity).map(text).join('');
-function trafficFixture(initial) {
-  let snapshot = initial, position = 0, effects = [], tree;
+function trafficFixture(initial, initialWidth = 720, initialDeskWidth = null) {
+  let snapshot = initial, position = 0, effects = [], tree, width = initialWidth, deskWidth = initialDeskWidth;
   const slots = [], assigned = new Set(), rowIds = new Set(), focused = [];
+  const observers = new Set();
+  const desk = deskWidth === null ? null : {};
+  const publish = observer => observer.onResize([...observer.targets].map(target => ({ target, contentRect: { width: target === desk ? deskWidth : width } })));
   const theme = { input: '', textMuted: '', button: { secondary: '' } };
   const runtime = { formatHex, serialTransactionEvidence, captureIpRecord, ipDirection, ipTransport, rowEndpoint, ipResponseRecord,
     useLocale: () => 'zh-CN', tr: (value, params = {}) => value.replace(/\{(\d+)\}/g, (all, key) => params[key] ?? all),
+    document: { documentElement: {} }, getComputedStyle: () => ({ fontSize: '16px' }),
+    ResizeObserver: class { constructor(onResize) { this.onResize = onResize; this.targets = new Set(); } observe(target) { observers.add(this); this.targets.add(target); publish(this); } disconnect() { observers.delete(this); } },
     ChevronRight: 'icon', IpControlRecordDetail: 'IpControlRecordDetail', IpControlRecordControls: 'IpControlRecordControls', SerialTransactionsView: 'SerialTransactionsView',
     useRef: initial => slots[position++] ||= { current: initial }, useMemo: fn => fn(),
     useState(initial) { const slot = slots[position++] ||= { value: initial }; return [slot.value, value => { slot.value = typeof value === 'function' ? value(slot.value) : value; }]; },
@@ -53,14 +58,14 @@ function trafficFixture(initial) {
       if (typeof type === 'function') return type({ ...props, children });
       if (props?.['data-ip-record-id']) rowIds.add(props['data-ip-record-id']);
       if (props?.ref) {
-        assigned.add(props.ref); props.ref.current = { scrollHeight: 500, scrollTop: 0,
+        assigned.add(props.ref); props.ref.current = { scrollHeight: 500, scrollTop: 0, closest: () => desk,
           querySelector(selector) { const id = Number(selector.match(/"(\d+)"/)?.[1]); return rowIds.has(id) ? { scrollIntoView() {}, focus: () => focused.push(id) } : null; } };
       }
       return { type, props: { ...props, children } };
     },
   };
-  const source = fs.readFileSync(new URL('../src/components/IpControlTraffic.jsx', import.meta.url), 'utf8')
-    .replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
+  const source = ['shared/useSerialRecordView.js', 'components/SerialRecordTabs.jsx', 'components/IpControlTraffic.jsx'].map(file =>
+    fs.readFileSync(new URL('../src/' + file, import.meta.url), 'utf8').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function')).join('\n');
   const component = vm.runInNewContext(transformSync('IpControlTraffic.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code + '\nIpControlTraffic', runtime);
   function draw() {
     position = 0; effects = []; rowIds.clear(); for (const ref of assigned) ref.current = null; assigned.clear();
@@ -69,41 +74,68 @@ function trafficFixture(initial) {
   }
   const find = (type, match = () => true) => nodes(draw()).find(node => node.type === type && match(node));
   return { draw, find, focused, update: value => { snapshot = value; }, dispose: () => slots.forEach(slot => slot.cleanup?.()),
+    resize: (value, workbench = deskWidth) => { width = value; deskWidth = workbench; for (const observer of observers) publish(observer); },
     mode: label => find('button', node => text(node).startsWith(label)).props.onClick(),
     responses: () => find('SerialTransactionsView')?.props, controls: () => find('IpControlRecordControls').props };
 }
 
 test('pause retains both raw records and response state across view switches and resumes to current data', () => {
-  const ui = trafficFixture(read()); ui.draw(); ui.controls().onTogglePause();
+  const ui = trafficFixture(read()); ui.draw(); assert.equal(ui.responses(), undefined); ui.controls().onTogglePause();
   ui.update(read({ entries: [raw(1), raw(2)], transactions: [{ ...transaction(1, 'result'), rxRecordId: 2, resultBytes: 1, resultPreview: '08' }] }));
-  assert.equal(ui.responses().transactions[0].status, 'waiting'); assert.equal(ui.responses().entries.length, 1);
   ui.mode('命令响应'); assert.equal(ui.find('div', node => node.props['aria-label'] === '网络收发记录'), undefined);
+  assert.equal(ui.responses().transactions[0].status, 'waiting'); assert.equal(ui.responses().entries.length, 1);
   ui.mode('原始收发'); assert.equal(ui.responses(), undefined);
-  ui.mode('协议应答台'); assert.equal(ui.controls().paused, true);
+  ui.mode('并排查看'); assert.equal(ui.controls().paused, true);
   ui.controls().onTogglePause(); assert.equal(ui.responses().transactions[0].status, 'result'); assert.equal(ui.responses().entries.length, 2);
   ui.dispose();
 });
 
 test('response evidence opens the exact raw record, repeat jumps refocus, and paused details keep their original scope', () => {
   const ui = trafficFixture(read({ entries: [raw(1), raw(2)], transactions: [{ ...transaction(1, 'completed'), completionRecordId: 2, rxRecordId: 2 }] }));
-  ui.mode('命令响应'); ui.responses().onRecord(2); ui.draw();
+  ui.mode('命令响应'); const locate = ui.responses().onRecord; locate(2); ui.draw();
   assert.equal(ui.find('button', node => node.props['data-ip-record-id'] === 2).props['aria-current'], 'true');
-  assert.equal(ui.controls().paused, true); assert.equal(ui.focused.at(-1), 2);
-  const count = ui.focused.length; ui.responses().onRecord(2); assert.equal(ui.focused.length, count + 1);
+  assert.equal(ui.responses(), undefined); assert.equal(ui.controls().paused, true); assert.equal(ui.focused.at(-1), 2);
+  const count = ui.focused.length; locate(2); assert.equal(ui.focused.length, count + 1);
   ui.update(read({ entries: [raw(3)], transactions: [transaction(2)] })); ui.draw();
   ui.find('button', node => node.props['data-ip-record-id'] === 2).props.onClick({ currentTarget: { isConnected: true } });
   const detail = ui.find('IpControlRecordDetail').props.record;
   assert.equal(detail.row.id, 2); assert.equal(detail.sessionId, 'network-a'); assert.equal(detail.recordEpoch, 1);
-  const stale = ui.responses().onRecord; ui.dispose(); stale(1); assert.equal(ui.focused.length, count + 1);
+  ui.update(read({ recordEpoch: 2, entries: [raw(2)], transactions: [transaction(2)] })); ui.draw();
+  locate(2); assert.equal(ui.controls().paused, false); assert.equal(ui.focused.length, count + 1);
+  assert.equal(ui.find('IpControlRecordDetail'), undefined);
+  ui.dispose(); locate(1); assert.equal(ui.focused.length, count + 1);
 });
 
 test('missing raw evidence is never fabricated and UDP retains a distinct conservative ambiguity explanation', () => {
   const ui = trafficFixture(read({ mode: 'udp', entries: [raw(1)], transactions: [{ ...transaction(1, 'ambiguous'), rxRecordId: 8 }] }));
+  ui.mode('命令响应');
   const before = ui.controls().paused; ui.responses().onRecord(8);
   assert.equal(ui.controls().paused, before); assert.deepEqual(ui.focused, []);
   assert.match(text(ui.draw()), /部分原始记录已移出当前缓存/);
   assert.match(ui.responses().label, /IP Control/); assert.match(ui.responses().description, /不会自动重发/);
   assert.match(ui.responses().ambiguityHelp, /复用同一远端和本地端口/);
   assert.match(ui.responses().ambiguityHelp, /更换本地端口/); assert.match(text(ui.draw()), /按数据报识别，未匹配不等于设备未执行/);
+  ui.dispose();
+});
+
+test('parallel is explicit and only effective in a wide records container', () => {
+  const ui = trafficFixture(read(), 559); ui.draw();
+  assert.equal(ui.responses(), undefined);
+  assert.equal(ui.find('button', node => text(node) === '并排查看'), undefined);
+  ui.resize(560); ui.mode('并排查看'); assert.ok(ui.responses());
+  assert.ok(ui.find('div', node => node.props['aria-label'] === '网络收发记录'));
+  ui.resize(535); assert.equal(ui.responses(), undefined);
+  assert.equal(ui.find('button', node => text(node) === '并排查看'), undefined);
+  ui.mode('命令响应'); assert.ok(ui.responses());
+  assert.equal(ui.find('div', node => node.props['aria-label'] === '网络收发记录'), undefined);
+  ui.dispose();
+});
+
+test('a stacked desk cannot expose side-by-side even if its records span more than 35rem', () => {
+  const ui = trafficFixture(read(), 564, 879);
+  ui.draw(); assert.equal(ui.find('button', node => text(node) === '并排查看'), undefined);
+  ui.resize(564, 880); ui.mode('并排查看'); assert.ok(ui.responses());
+  ui.resize(710, 860); assert.equal(ui.responses(), undefined);
+  assert.equal(ui.find('button', node => text(node) === '并排查看'), undefined);
   ui.dispose();
 });

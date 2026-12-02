@@ -1,0 +1,30 @@
+/* Paint over the entire workbench, above its sticky header but below menus and dialogs. */
+.workbench-window-chrome::before {
+  content: '';
+  position: fixed;
+  inset: env(titlebar-area-height, 32px) 0 auto;
+  z-index: 25;
+  height: 7px;
+  border-top: 1px solid rgb(15 23 42 / .12);
+  background: linear-gradient(to bottom, rgb(15 23 42 / .18), transparent);
+  pointer-events: none;
+}
+
+.workbench-window-chrome[data-workbench-tone="dark"]::before {
+  border-top-color: rgb(255 255 255 / .08);
+  background: linear-gradient(to bottom, rgb(0 0 0 / .48), transparent);
+}
+
+/* The workbench owns the divider in both native and custom caption modes. */
+.main-window-titlebar[data-custom-controls]::after {
+  content: none;
+}
+
+@media (forced-colors: active) {
+  .workbench-window-chrome::before,
+  .workbench-window-chrome[data-workbench-tone="dark"]::before {
+    height: 1px;
+    border-top-color: CanvasText;
+    background: none;
+  }
+}

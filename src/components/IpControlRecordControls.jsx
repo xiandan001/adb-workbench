@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play, Save, Trash2 } from 'lucide-react';
+import { Pause, Play } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
+import ResultActionsMenu from './ResultActionsMenu.jsx';
 
 // Remounted with the owning session and record epoch by IpControlPanel.
-export default function IpControlRecordControls({ view, disabled, theme, onCleared, showToast, paused, onTogglePause }) {
+export default function IpControlRecordControls({ view, disabled, theme, isDark, onCleared, showToast, paused, onTogglePause }) {
   useLocale();
   const [confirming, setConfirming] = useState(false), [pending, setPending] = useState(''), [warning, setWarning] = useState('');
   const mounted = useRef(false), lock = useRef(false), confirmation = useRef(null);
@@ -38,13 +39,16 @@ export default function IpControlRecordControls({ view, disabled, theme, onClear
     }
   }
   const button = `inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:opacity-45 ${theme.button.secondary}`;
+  const actionsDisabled = unavailable || Boolean(pending) || confirming;
   return <>
-    <div className="ml-auto inline-flex max-w-full flex-wrap items-center justify-end gap-1.5">
-      <button type="button" aria-pressed={Boolean(paused)} onClick={onTogglePause} className={button}>{paused ? <Play size={13}/> : <Pause size={13}/>}{paused ? tr('跟随最新') : tr('暂停滚动')}</button>
-      <button type="button" disabled={unavailable || Boolean(pending) || confirming} onClick={() => void act('save')}
-        title={tr('保存当前网络会话缓存中的全部收发记录')} className={button}><Save size={13} />{pending === 'save' ? tr('保存中…') : tr('保存当前记录')}</button>
-      <button type="button" disabled={unavailable || Boolean(pending) || confirming} onClick={confirm} className={button}><Trash2 size={13} />{tr('清空记录')}</button>
+    <div className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+      <button type="button" aria-pressed={Boolean(paused)} onClick={onTogglePause} className={button}>{paused ? <Play size={13} /> : <Pause size={13} />}{paused ? tr('跟随最新') : tr('暂停滚动')}</button>
+      <ResultActionsMenu isDark={isDark} actions={[
+        { id: 'save', label: tr('保存当前记录'), disabled: actionsDisabled, onSelect: () => act('save') },
+        { id: 'clear', label: tr('清空记录'), disabled: actionsDisabled, danger: true, onSelect: confirm },
+      ]} />
     </div>
+    {pending === 'save' && <p role="status" className="basis-full text-xs">{tr('保存中…')}</p>}
     {confirming && <div role="alert" className="flex basis-full flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
       <span className="min-w-0 flex-1 basis-64">{tr('仅清空当前网络会话的收发记录，不影响连接、串口记录或发送历史。')}</span>
       <button type="button" disabled={unavailable || Boolean(pending)} onClick={() => void act('clear')} className="rounded bg-amber-600 px-3 py-1.5 text-white disabled:opacity-45">{tr('确认清空')}</button>

@@ -13,7 +13,7 @@ function createEvidenceBasketStore({ filename, io, processor } = {}) {
     append: (item, options) => call('append', { item }, options),
     remove: (id, options) => call('remove', { id }, options),
     clear: options => call('clear', {}, options),
-    resolve: (revision, options) => call('resolve', { revision }, options),
+    resolve: (revision, { itemIds, ...options } = {}) => call('resolve', { revision, ...(itemIds === undefined ? {} : { itemIds }) }, options),
   };
 }
 

@@ -10,10 +10,11 @@ try {
 } catch { /* The validated launch argument remains the fail-open default. */ }
 
 const titleBarArgument = process.argv.find(arg => arg.startsWith('--veylo-main-titlebar='))
-  ?.match(/^--veylo-main-titlebar=(#[\da-f]{6}),(#[\da-f]{6})$/i);
+  ?.match(/^--veylo-main-titlebar=(#[\da-f]{6}),(#[\da-f]{6})(,custom)?$/i);
 let initialMainTitleBar = null;
 if (titleBarArgument) {
-  initialMainTitleBar = { color: titleBarArgument[1], symbolColor: titleBarArgument[2], height: 32 };
+  initialMainTitleBar = { color: titleBarArgument[1], symbolColor: titleBarArgument[2], height: 32,
+    ...(titleBarArgument[3] && { customControls: true, maximized: false, snapState: 0 }) };
   try { initialMainTitleBar = ipcRenderer.sendSync('main-titlebar:initial') || initialMainTitleBar; }
   catch { /* Keep the appearance supplied when the window was created. */ }
 }
@@ -48,6 +49,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deviceWifiConnect: request => ipcRenderer.invoke('device-wifi:connect', request),
   deviceWifiOpenSettings: request => ipcRenderer.invoke('device-wifi:open-settings', request),
   ...(initialMainTitleBar ? { setMainTitleBarTheme: color => ipcRenderer.invoke('main-titlebar:set-theme', color) } : {}),
+  ...(initialMainTitleBar?.customControls ? {
+    mainTitleBarCommand: command => ipcRenderer.invoke('main-titlebar:command', command),
+    setMainTitleBarMaximizeBounds: bounds => ipcRenderer.invoke('main-titlebar:maximize-bounds', bounds),
+    onMainTitleBarState: callback => {
+      const listener = safeListener(callback);
+      ipcRenderer.on('main-titlebar:state', listener);
+      return () => ipcRenderer.off('main-titlebar:state', listener);
+    }
+  } : {}),
   languageGet: () => ipcRenderer.invoke('language:get'),
   languageSet: value => ipcRenderer.invoke('language:set', value),
   onLanguageChanged: callback => {
@@ -369,6 +379,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiWorkspaceSources: (args) => ipcRenderer.invoke('ai-workspace:sources', args),
   aiWorkspacePlan: args => ipcRenderer.invoke('ai-workspace:plan', args),
   aiWorkspaceCollect: args => ipcRenderer.invoke('ai-workspace:collect', args),
+  aiWorkspaceRefreshPreview: args => ipcRenderer.invoke('ai-workspace:refreshPreview', args),
   aiWorkspaceAnalyze: args => ipcRenderer.invoke('ai-workspace:analyze', args),
   aiWorkspaceGenerateTask: args => ipcRenderer.invoke('ai-workspace:generateTask', args),
   aiWorkspaceSaveTask: args => ipcRenderer.invoke('ai-workspace:saveTask', args),

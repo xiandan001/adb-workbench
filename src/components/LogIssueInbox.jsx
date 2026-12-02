@@ -3,7 +3,7 @@ import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
 import { logClockLabel, logTimeText } from '../shared/logTimeLabels.js';
 
-export default function LogIssueInbox({ groups = [], onSelect, onAnalyze, onMark, selectedId = '', busy = false, ungroupedIssueCount = 0, theme }) {
+export default function LogIssueInbox({ groups = [], onSelect, onLocate, onAnalyze, onMark, selectedId = '', busy = false, ungroupedIssueCount = 0, theme }) {
   useLocale(); const dark = isDarkTheme(theme);
   const panel = theme?.card || (dark ? 'border-slate-600 bg-[#202124] text-slate-100' : 'border-slate-200 bg-white text-slate-800');
   const muted = theme?.textMuted || (dark ? 'text-slate-400' : 'text-slate-500');
@@ -21,6 +21,7 @@ export default function LogIssueInbox({ groups = [], onSelect, onAnalyze, onMark
           <p className={`mt-2 text-[11px] leading-5 ${muted}`}>{logClockLabel(group.timeBasis)}<br />{logTimeText(group.firstTime, group.reliableDate)} → {logTimeText(group.lastTime, group.reliableDate)}</p>
           {group.label && <p className={`mt-1 text-[11px] ${muted}`}>{group.label}</p>}
           <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={!entry} onClick={() => onSelect?.(group)} className={secondary}><LocateFixed size={12} className="mr-1 inline" />{tr('查看原文与上下文')}</button>
+            {entry && onLocate && <button type="button" onClick={() => onLocate(group)} className={secondary}>{tr('定位原日志')}</button>}
             <button type="button" disabled={busy || !entry || !onMark} onClick={() => onMark(group)} className={secondary}><BookmarkPlus size={12} className="mr-1 inline" />{tr('标记此问题')}</button>
             <button type="button" disabled={busy || !group.context?.length || !onAnalyze} onClick={() => onAnalyze(group)} className={secondary}><Sparkles size={12} className="mr-1 inline" />{tr('分析此问题')}</button></div>
         </article>;

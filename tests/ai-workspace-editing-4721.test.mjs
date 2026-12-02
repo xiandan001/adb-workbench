@@ -18,7 +18,7 @@ test('local step editing clones only editable fields and deterministically adds 
 
 test('basket appends preserve existing problem, reports and draft and cannot mutate a busy case', () => {
   const current = { ...createWorkspaceCase('analysis', 'original', 'case'), question: 'Keep problem', draft: { id: 'draft' },
-    reportView: { report: { id: 'completed' } }, preview: { id: 'old-preview' } };
+    reportView: { report: { id: 'completed' } }, preview: { id: 'old-preview', basketRevision: 1 } };
   const next = appendWorkspaceBasket(current, { revision: 2, items: [{ id: 'two' }] }, { question: 'Incoming' });
   assert.equal(next.question, current.question); assert.equal(next.draft, current.draft); assert.equal(next.reportView, current.reportView);
   assert.equal(next.preview, null); assert.equal(next.deviceId, 'original'); assert.equal(next.basketRevision, 2);

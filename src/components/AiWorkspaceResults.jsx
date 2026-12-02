@@ -12,7 +12,8 @@ function ResultList({ title, items, theme }) {
   return <section><h4 className="mb-2 text-xs font-semibold">{title}</h4><ul className={`space-y-1.5 pl-4 text-sm leading-6 ${theme.textMuted}`}>{items.map((item, index) => <li key={index} className="list-disc whitespace-pre-wrap break-words">{item}</li>)}</ul></section>;
 }
 
-export function AiWorkspaceReport({ preview, result, usage, cached, theme, readOnly, busy, entitled, onAnalyze, onRegression, onPrepareVerification, checks, actions }) {
+export function AiWorkspaceReport({ preview, result, usage, cached, theme, readOnly, busy, entitled, onAnalyze, onRetry, onRegression, onPrepareVerification, checks, actions }) {
+  useLocale();
   const [highlight, setHighlight] = useState(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const citation = value => {
@@ -24,7 +25,7 @@ export function AiWorkspaceReport({ preview, result, usage, cached, theme, readO
     {result ? <details open={evidenceOpen} onToggle={event => setEvidenceOpen(event.currentTarget.open)} className={`rounded-xl border p-3 ${theme.card}`}>
       <summary className="cursor-pointer text-sm font-medium">{tr('核对原始证据与引用')}</summary>
       <div className="mt-3"><AiWorkspaceEvidence preview={preview} theme={theme} readOnly busy={busy} highlight={highlight} onCitation={citation} /></div>
-    </details> : <AiWorkspaceEvidence preview={preview} theme={theme} readOnly={readOnly} busy={busy} entitled={entitled} onAnalyze={onAnalyze} highlight={highlight} onCitation={citation} />}
+    </details> : <AiWorkspaceEvidence preview={preview} theme={theme} readOnly={readOnly} busy={busy} entitled={entitled} onAnalyze={onAnalyze} onRetry={onRetry} highlight={highlight} onCitation={citation} />}
   </>;
 }
 

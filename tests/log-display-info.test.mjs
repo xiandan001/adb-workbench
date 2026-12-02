@@ -17,11 +17,12 @@ const component = vm.runInNewContext(code + '\nLogDisplayInfo', {
 const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
 const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join(' ');
 
-test('expanded advanced settings remain scrollable and height-bounded in a short localized viewport', () => {
+test('on-demand settings stay scrollable and bounded without taking space in the visible toolbar', () => {
   const toolbar = fs.readFileSync(new URL('../src/components/LogWorkbenchToolbar.jsx', import.meta.url), 'utf8');
-  assert.match(toolbar, /aria-label=\{tr\('日志高级设置'\)\}[^\n]*max-h-\[min\(12rem,15vh\)\]/);
-  assert.match(toolbar, /aria-label=\{tr\('日志高级设置'\)\}[^\n]*overflow-y-auto/);
-  assert.ok(toolbar.includes('{advancedControls}'), 'Advanced actions remain mounted, reachable and under the existing explicit fold');
+  assert.match(toolbar, /<dialog[^>]+aria-labelledby=\{titleId\}/);
+  assert.match(toolbar, /fixed inset-y-0 right-0 left-auto[^"\n]+h-dvh[^"\n]+overflow-y-auto/);
+  assert.match(toolbar, /dialog\.current\.showModal\(\)/);
+  assert.ok(toolbar.includes('{advancedControls}'), 'Advanced actions remain mounted and reachable through the settings drawer');
 });
 
 test('collapsed summary keeps actual source, capture and specific warnings while details do not occupy space', () => {

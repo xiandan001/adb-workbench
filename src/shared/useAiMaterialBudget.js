@@ -13,7 +13,8 @@ export default function useAiMaterialBudget({ current, mode, active }) {
     return () => { queue.current = null; instance.dispose(); };
   }, []);
   const unknownSources = (mode === 'diagnose' ? current.checks.length : current.sourceIds.length)
-    + (current.contextRef ? 1 : 0) + (current.handoffId ? 1 : 0) + (current.basketItems?.length || 0);
+    + (current.contextRef ? 1 : 0) + (current.handoffId ? 1 : 0)
+    + (mode === 'analysis' ? current.basketItemIds?.length ?? current.basketItems?.length ?? 0 : 0);
   useEffect(() => {
     if (!active || mode === 'task') { queue.current?.cancel(); return; }
     queue.current?.schedule({ caseId: current.caseId, revision: current.revision, text: mode === 'analysis' ? current.text : '', question: current.question, unknownSources });

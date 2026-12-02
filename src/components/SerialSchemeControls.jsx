@@ -37,9 +37,15 @@ export default function SerialSchemeControls({ preferences, workspace, config, s
     } catch (failure) { setError(failure.message); }
     return false;
   }
-  return <div data-serial-schemes className="space-y-2 rounded-lg border border-slate-400/20 p-2.5">
-    <button type="button" aria-expanded={expanded} aria-controls={`${id}-content`} onClick={() => onExpandedChange?.(!expanded)} className="flex w-full min-w-0 flex-wrap items-center gap-2 text-left text-xs"><ChevronDown size={14} className={`shrink-0 ${expanded ? '' : '-rotate-90'}`} /><span className="font-medium">{tr('连接方案')}</span><span className={`min-w-0 flex-1 break-words ${theme.textMuted}`}>{selectedScheme?.name || tr('未选择方案')}</span><span className={`shrink-0 ${theme.textMuted}`}>{tr('已保存 {0} 个', { 0: schemes.length })}</span></button>
-    {expanded && <div id={`${id}-content`} className="space-y-2">
+  return <div data-serial-schemes className="contents">
+    <button type="button" aria-expanded={expanded} aria-controls={`${id}-content`} onClick={() => onExpandedChange?.(!expanded)}
+      className={`${button} max-w-full min-w-0 border focus-visible:outline-2 focus-visible:outline-emerald-500`}>
+      <span className="shrink-0 font-medium">{tr('连接方案')}</span>
+      {selectedScheme && <span className={`max-w-32 truncate ${theme.textMuted}`} title={selectedScheme.name}>{selectedScheme.name}</span>}
+      {schemes.length > 0 && <span className={`shrink-0 rounded bg-slate-400/10 px-1.5 text-[11px] ${theme.textMuted}`} aria-label={tr('已保存 {0} 个', { 0: schemes.length })}>{schemes.length}</span>}
+      <ChevronDown size={12} className={`shrink-0 ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+    </button>
+    {expanded && <div id={`${id}-content`} className="min-w-0 basis-full space-y-2 rounded-lg border border-slate-400/20 p-3">
     <div className="flex flex-wrap items-center gap-2">
       <label htmlFor={id} className="sr-only">{tr('连接方案')}</label>
       <SelectMenu id={id} value={selected} options={schemes.map(item => ({ value: item.id, label: item.name }))} onChange={onSelect} isDark={isDark} compact placeholder={tr('选择当前工作区的方案')} emptyText={tr('保存当前参数，下次直接套用')} className="min-w-40 flex-1" />
@@ -71,7 +77,7 @@ export default function SerialSchemeControls({ preferences, workspace, config, s
     <p className={'text-[11px] leading-5 ' + theme.textMuted}>{locked ? tr('连接期间不能套用方案；可以保存当前参数。') : workspace === 'terminal' ? tr('终端方案仅套用连接参数和回车格式，不改 RS232 设置。') : tr('选择方案不会连接；“套用”只改参数，“套用并连接”才打开当前 COM。')}</p>
     </div></details>
     </div>}
-    {statusMessage && <p role="status" className={'text-xs ' + theme.textMuted}>{messages[statusMessage]}</p>}
-    {error && <p role="alert" className="text-xs text-red-500">{tr(error)}</p>}
+    {statusMessage && <p role="status" className={'basis-full text-xs ' + theme.textMuted}>{messages[statusMessage]}</p>}
+    {error && <p role="alert" className="basis-full break-words text-xs text-red-500">{tr(error)}</p>}
   </div>;
 }

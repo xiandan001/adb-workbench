@@ -45,6 +45,60 @@ test('verification recommendations are optional, sanitized and limited to checks
   assert.equal(h.calls.length, 1); assert.match(h.calls[0].systemPrompt, /Allowed check identifiers/);
 });
 
+for (const reasoningPrefix of ['', '<think>Synthetic planning only; not report content.</think>\n']) {
+  test(`analysis accepts empty optional fields without changing consented evidence${reasoningPrefix ? ' after a reasoning prefix' : ''}`, async t => {
+    const nullable = { ...analysis, findings: analysis.findings.map(finding => ({ ...finding, citations: null })), verificationChecks: null };
+    const h = harness({ client: async args => {
+      h.calls.push(args);
+      return { ok: true, text: reasoningPrefix + JSON.stringify(nullable), usage: null };
+    } });
+    t.after(() => h.service.dispose());
+    const caseId = randomUUID(), collected = await collect(h, caseId);
+    assert.equal(collected.ok, true);
+    const frozen = structuredClone(collected.preview);
+    const answer = await h.service.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
+    assert.equal(answer.ok, true);
+    assert.equal(h.calls.length, 1);
+    assert.equal(Object.hasOwn(answer.result, 'verificationChecks'), false);
+    assert.equal(Object.hasOwn(answer.result.findings[0], 'citations'), false);
+    assert.deepEqual(answer.result, analysis);
+    assert.deepEqual(answer.turn.preview, frozen);
+    assert.deepEqual(JSON.parse(h.calls[0].userContent), { question: frozen.question, evidence: frozen.entries });
+    const prompt = h.calls[0].systemPrompt;
+    for (const field of ['hypotheses', 'nextSteps', 'limitations']) assert.ok(prompt.includes(`"${field}"`));
+    assert.match(prompt, /include all four arrays; use \[\] when empty/i);
+    assert.match(prompt, /startLine/); assert.match(prompt, /endLine/);
+    assert.match(prompt, /integer/i);
+    assert.match(prompt, /frozen numeric startLine and endLine without renumbering/i);
+  });
+}
+
+test('malformed analysis keeps materials private and retryable only after another explicit consent', async t => {
+  const raw = '{"summary":"raw-output-private-marker","findings":';
+  const h = harness({ client: async args => {
+    h.calls.push(args);
+    return { ok: true, text: h.calls.length === 1 ? raw : JSON.stringify(analysis), usage: null };
+  } });
+  t.after(() => h.service.dispose());
+  const caseId = randomUUID(), collected = await collect(h, caseId);
+  const original = structuredClone(collected.preview);
+  const args = { caseId, previewId: original.id, consent: true };
+  const failed = await h.service.call('analyze', args);
+  assert.equal(failed.ok, false); assert.equal(failed.code, 'invalid_output');
+  assert.match(failed.error, /本次材料已保留|保留本次材料/);
+  assert.equal(JSON.stringify(failed).includes('raw-output-private-marker'), false);
+  assert.equal(failed.result, undefined); assert.equal(failed.turn, undefined);
+  assert.equal(h.calls.length, 1);
+  assert.equal((await h.service.call('analyze', { ...args, consent: false })).ok, false);
+  assert.equal(h.calls.length, 1);
+  const retried = await h.service.call('analyze', args);
+  assert.equal(retried.ok, true); assert.equal(retried.cached, false);
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[0].userContent, h.calls[1].userContent);
+  assert.deepEqual(retried.turn.preview, original);
+  assert.deepEqual(retried.result, analysis);
+});
+
 test('foreign, expired and replaced preview tokens cannot submit old content', async () => {
   const h = harness(); const a = randomUUID(), b = randomUUID();
   const p = await collect(h, a);

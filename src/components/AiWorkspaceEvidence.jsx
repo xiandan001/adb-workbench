@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FileSearch, LockKeyhole, Send } from 'lucide-react';
+import { AlertTriangle, FileSearch, LockKeyhole, RefreshCw, Send } from 'lucide-react';
 import { formatNumber, tr, useLocale } from '../shared/i18n';
 import { workspacePreviewFresh } from './AiWorkspaceState';
 import AiWorkspaceEvidenceLines, { AiWorkspaceEvents } from './AiWorkspaceEvidenceLines';
@@ -17,7 +17,7 @@ export function AiWorkspaceUsage({ usage, cached, theme }) {
   })}</p>;
 }
 
-export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze, theme, readOnly = false, highlight, onCitation }) {
+export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze, onRetry, retryRequested = false, retryLabel, compact = false, hideAction = false, theme, readOnly = false, highlight, onCitation }) {
   useLocale();
   const [expiredId, setExpiredId] = useState('');
   useEffect(() => {
@@ -27,19 +27,21 @@ export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze
     return () => clearTimeout(timer);
   }, [preview.id, preview.expiresAt]);
   const fresh = expiredId !== preview.id && workspacePreviewFresh(preview);
-  return <section aria-label={tr('发送内容预览')} className={`rounded-xl border ${theme.card}`}>
-    <div className="flex items-start gap-3 border-b border-slate-400/15 p-4">
+  const recovering = retryRequested || !fresh;
+  const action = recovering ? onRetry : onAnalyze;
+  return <section aria-label={tr('发送内容预览')} className={compact ? 'space-y-3' : `rounded-xl border ${theme.card}`}>
+    {!compact && <div className="flex items-start gap-3 border-b border-slate-400/15 p-4">
       <FileSearch size={19} className="mt-0.5 shrink-0 text-emerald-500" />
       <div className="min-w-0 flex-1"><h3 className="text-sm font-semibold">{readOnly ? tr('报告中的冻结证据') : tr('发送内容预览')}</h3>
         <p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{readOnly ? tr('以下内容属于已完成报告，仅供核验，不恢复发送授权。') : tr('仅以下问题和脱敏证据会发送给内置 AI；采集本身不会上传。')}</p>
       </div>
       <span className={`shrink-0 text-xs ${theme.textMuted}`}>{tr('{0} 份证据 · {1} KiB', { 0: formatNumber(preview.entries.length), 1: formatNumber((preview.bytes || 0) / 1024, { maximumFractionDigits: 1 }) })}</span>
-    </div>
-    <div className="space-y-3 p-4">
-      {!readOnly && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('本地证据已准备。完整消息只在最终发送确认中展示；未明确发送前不会联网。')}</p>}
+    </div>}
+    <div className={compact ? 'space-y-3' : 'space-y-3 p-4'}>
+      {!readOnly && !compact && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('本地证据已准备。完整消息只在最终发送确认中展示；未明确发送前不会联网。')}</p>}
       {preview.entries.some(entry => entry.source === 'serial' || entry.source === 'ip-control') && <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">{tr('完整 HEX 可能包含编码后的敏感信息；可读文本脱敏不代表 HEX 已脱敏，请在最终发送前核对。')}</p>}
       {preview.truncated && <p className="flex items-start gap-2 text-xs leading-5 text-amber-600 dark:text-amber-400"><AlertTriangle size={15} className="mt-0.5 shrink-0" />{tr('部分证据已达到大小限制，AI 只能分析预览中保留的内容。')}</p>}
-      <details open={readOnly} className="rounded-lg border border-slate-400/15 p-3"><summary className="cursor-pointer text-xs font-medium">{readOnly ? tr('报告中的冻结证据') : tr('查看本地证据（不会发送）')}</summary><div className="mt-3 space-y-3">
+      <details data-ai-preview-details open={readOnly} className="rounded-lg border border-slate-400/15 p-3"><summary className="cursor-pointer text-xs font-medium">{readOnly ? tr('报告中的冻结证据') : tr('查看本地证据（不会发送）')}{compact && <span className={`ml-2 font-normal ${theme.textMuted}`}>{tr('{0} 份证据 · {1} KiB', { 0: formatNumber(preview.entries.length), 1: formatNumber((preview.bytes || 0) / 1024, { maximumFractionDigits: 1 }) })}</span>}</summary><div className="mt-3 space-y-3">
       <div className={`rounded-lg border p-3 ${theme.input}`}><p className={`mb-1 text-xs ${theme.textMuted}`}>{tr('本次问题')}</p><p className="whitespace-pre-wrap break-words text-sm">{preview.question}</p></div>
       <AiWorkspaceContext context={preview.context} theme={theme} />
       {preview.handoff && <AiWorkspaceHandoff handoff={preview.handoff} theme={theme} />}
@@ -55,9 +57,9 @@ export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze
       </div>
       <AiWorkspaceEvents entries={preview.entries} onCitation={onCitation} theme={theme} />
       </div></details>
-      {!readOnly && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-400/15 pt-3">
-        <p className={`flex max-w-md items-start gap-1.5 text-xs leading-5 ${fresh ? theme.textMuted : 'text-amber-600'}`}><LockKeyhole size={14} className="mt-0.5 shrink-0" />{fresh ? tr('继续后将显示最终发送预览；确认前不会联网。') : tr('预览已过期，请重新采集后再分析。')}</p>
-        <button type="button" onClick={onAnalyze} disabled={Boolean(busy) || !entitled || !fresh} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.primary}`}><Send size={15} />{tr('查看并确认发送')}</button>
+      {!readOnly && !hideAction && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-400/15 pt-3">
+        <p className={`flex max-w-md items-start gap-1.5 text-xs leading-5 ${fresh ? theme.textMuted : 'text-amber-600'}`}><LockKeyhole size={14} className="mt-0.5 shrink-0" />{fresh ? tr('继续后将显示最终发送预览；确认前不会联网。') : tr('预览已过期，可用原材料重新核对，无需再次读取设备。')}</p>
+        <button type="button" onClick={action} disabled={Boolean(busy) || !entitled || !action} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.primary}`}>{recovering ? <RefreshCw size={15} /> : <Send size={15} />}{recovering ? retryLabel || tr('用原材料重新核对') : tr('查看并确认发送')}</button>
       </div>}
     </div>
   </section>;

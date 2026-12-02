@@ -1,10 +1,9 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
 // H5: 导入 memo 用于 LogRow 性能优化
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useDeferredValue, useRef, memo } from 'react';
-import { Copy, Terminal, Radio, X, Sparkles, Loader2, Maximize2, Minimize2, FileDown, Brain, ChevronDown, BookmarkPlus } from "lucide-react";
+import { Copy, Terminal, Radio, X, Sparkles, Loader2, Maximize2, Minimize2, FileDown, Brain, ChevronDown, BookmarkPlus, Pause } from "lucide-react";
 import { isDarkTheme } from '../shared/theme';
 import { fingerprintLogLines, logEvidenceScopeKey, nearbyHiddenLogEvidence, normalizeLogBuffers, normalizeLogFilter, resolveLogEvidenceRow, restoreLogEvidenceFromSession, sameLogEvidenceRow } from '../shared/logWorkspace';
-import LogFilterPresets from './LogFilterPresets';
 import LogSessionManager from './LogSessionManager';
 import LogMarkers from './LogMarkers';
 import AiOutboundPreviewHost from './AiOutboundPreviewHost';
@@ -33,7 +32,6 @@ import { advanceLogAiRevision, buildLogClipboardText, freezeLogSessionSnapshot, 
 import { confirmAppMessage, showAppMessage } from '../shared/appMessageDialog.js';
 import { applyLogRowFilter, logEntryTimestamp } from '../shared/logWorkbenchModel.js';
 import useLogCloseProtection from '../shared/useLogCloseProtection.js';
-import SelectMenu from './SelectMenu.jsx';
 import { isLogAnalysisAnswer, isLogAnalysisTerminal, logAnalysisAttemptMatches, logAnalysisPhase, retireLogAnalysisRequest, LOG_ANALYSIS_PROMPT_LIMIT } from '../shared/logAnalysisState.js';
 import LogAnalysisStatus from './LogAnalysisStatus.jsx';
 import LogAnalysisComposer from './LogAnalysisComposer.jsx';
@@ -41,6 +39,8 @@ import LogDisplayInfo from './LogDisplayInfo.jsx';
 import LogFocusToolbar from './LogFocusToolbar.jsx';
 import { shouldExitLogFocus } from '../shared/logFocus.js';
 import LanguageLoadNotice from './LanguageLoadNotice.jsx';
+import LogWorkbenchFilters from './LogWorkbenchFilters.jsx';
+import './LogAnalyzerLayout.css';
 
 const emptyFilter = {};
 const LOG_ROW_HEIGHT = 28;
@@ -155,7 +155,7 @@ export default function LogAnalyzer({ theme }) {
   const flushViewPreferences = viewPreferences.retry;
   const [paused, setPaused] = useState(false), [timeRange, setTimeRange] = useState({ kind: 'all' });
   const [documentId, setDocumentId] = useState(() => crypto.randomUUID());
-  const [issueOpen, setIssueOpen] = useState(false), [selectedIssue, setSelectedIssue] = useState(null), [detailEntry, setDetailEntry] = useState(null);
+  const [sidePanel, setSidePanel] = useState(''), [selectedIssue, setSelectedIssue] = useState(null), [detailEntry, setDetailEntry] = useState(null);
   const [archiveState, setArchiveState] = useState(null), [importState, setImportState] = useState(null), [diagnosticError, setDiagnosticError] = useState('');
   const [enabledRules, setEnabledRules] = useState([]), [exportOpen, setExportOpen] = useState(false), [analysisScope, setAnalysisScope] = useState(null);
   const [savedDocumentKey, setSavedDocumentKey] = useState(''), [initialLogStateLoaded, setInitialLogStateLoaded] = useState(false), [hydrateError, setHydrateError] = useState('');
@@ -201,7 +201,6 @@ export default function LogAnalyzer({ theme }) {
     return () => { active = false; };
   }, [vipStatus]);
   // AI 分析状态
-  const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [usageTarget, setUsageTarget] = useState(null);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const aiAnalyzingRef = useRef(false);
@@ -220,9 +219,12 @@ export default function LogAnalyzer({ theme }) {
   const [aiCustomPrompt, setAiCustomPrompt] = useState('');
   const [aiFullscreen, setAiFullscreen] = useState(false);
   const hasAnalysisAnswer = useMemo(() => aiTurns.some(turn => isLogAnalysisAnswer(turn.content)), [aiTurns]);
-  const aiPanelHeight = viewPreferences.view.aiPanelHeight;
-  const setAiPanelHeight = useCallback(value => setViewField('aiPanelHeight', value), [setViewField]);
+  // Keep the stored panel size compatible with existing view preferences.
+  const analysisWidth = Math.max(340, viewPreferences.view.aiPanelHeight);
   const focusMode = viewPreferences.view.focusMode;
+  const visiblePanel = focusMode ? '' : sidePanel;
+  const aiPanelOpen = visiblePanel === 'analysis';
+  const columnHeaderRef = useRef(null);
   useEffect(() => {
     if (!focusMode) return;
     const onKey = event => { if (!membershipOriginRef.current && shouldExitLogFocus(event)) { event.preventDefault(); setViewField('focusMode', false); } };
@@ -477,7 +479,7 @@ export default function LogAnalyzer({ theme }) {
     setRunning(false);
     setAiHistoryReadOnly(session.aiTurns.length > 0);
     setRestoredSessionName(session.name);
-    setAiPanelOpen(session.aiTurns.length > 0);
+    setSidePanel(previous => session.aiTurns.length > 0 ? 'analysis' : previous === 'analysis' ? '' : previous);
     conversationEpoch.current++; conversationBound.current = false; setConversationReady(true);
     setDocumentId(restoredId);
     setSavedDocumentKey(logDocumentKey({ ...session, documentId: restoredId, aiRevision: aiContentVersionRef.current.revision, timeRange: session.timeRange || { kind: 'all' } }));
@@ -596,7 +598,13 @@ export default function LogAnalyzer({ theme }) {
     if (index < 0) return tr("原日志不在当前视图中，可能被过滤或已超过显示上限。下方仍保留标记时的上下文；可关闭窗口调整过滤条件后再定位。");
     if (!scrollToLogRow(index)) return tr("日志视图尚未就绪，请稍后再试。");
     setLocatedMarkerIdentity(identity);
+    revealLocatedLog();
     return true;
+  }
+
+  function revealLocatedLog() {
+    if (window.matchMedia?.('(max-width: 1080px)').matches) closeSidePanel(false);
+    requestAnimationFrame(() => logScrollRef.current?.focus?.({ preventScroll: true }));
   }
 
   function scrollToLogRow(index) {
@@ -635,6 +643,7 @@ export default function LogAnalyzer({ theme }) {
           const realigned = resolveLogEvidenceRow(entry, { ...latest, scopeKey });
           if (realigned.status !== 'visible' || !scrollToLogRow(realigned.index)) return;
         }
+        if (window.matchMedia?.('(max-width: 1080px)').matches) closeSidePanel(false);
         logScrollRef.current?.focus?.({ preventScroll: true });
       }
     });
@@ -733,7 +742,7 @@ export default function LogAnalyzer({ theme }) {
       setSmartSearchProgress(null); setMapReduceProgress(null); setAnalysisScope(null);
       aiContentRef.current = ''; aiReasoningRef.current = ''; aiLastLogHashRef.current = ''; setAiTurns([]);
       analysisAttemptRef.current = null; setAnalysisStates([]);
-      setEvidence([]); setMarkers([]); setMarkerDraft(null); setAiError(''); setAiPanelOpen(false);
+      setEvidence([]); setMarkers([]); setMarkerDraft(null); setAiError(''); setSidePanel(previous => previous === 'analysis' ? '' : previous);
       aiHistoryReadOnlyRef.current = false; setAiHistoryReadOnly(false); setRestoredSessionName('');
       conversationEpoch.current++; conversationBound.current = false; setConversationReady(true);
     }
@@ -1132,6 +1141,23 @@ export default function LogAnalyzer({ theme }) {
     setMarkerDraft({ id: crypto.randomUUID(), note: '', createdAt: Date.now(), entry: { ...group.representative, deviceId: group.representative.deviceId || captureDeviceId },
       context: group.context.map(entry => ({ ...entry, deviceId: entry.deviceId || captureDeviceId })) });
   }
+  function locateIssue(group, expectedDocumentId) {
+    const doc = latestDocument.current;
+    if (!doc || doc.documentId !== expectedDocumentId) {
+      setNoteType('error'); setNote(tr('日志来源已变化，无法在当前列表中定位。')); return;
+    }
+    const identity = logEntryIdentity(group.representative, doc.deviceId);
+    const matches = entry => entry.id === group.representative.id && logEntryIdentity(entry, doc.deviceId) === identity;
+    const index = doc.filtered.findIndex(matches);
+    if (index !== -1) {
+      if (!scrollToLogRow(index)) { setNoteType('error'); setNote(tr('日志视图尚未就绪，请稍后再试。')); return; }
+      setSelectedIssue({ ...group, documentId: doc.documentId });
+      if (runningRef.current) setPaused(true);
+      revealLocatedLog();
+    } else if (doc.windowRows.some(matches)) {
+      setDetailEntry({ entry: group.representative, context: group.context, label: sourceLabel, documentId: doc.documentId, sourceIdentity: doc.sourceIdentity, temporary: true });
+    } else { setNoteType('error'); setNote(tr('原始日志已不在当前保留范围内。')); }
+  }
   function latest() {
     setPaused(false); autoScrollRef.current = true; scrollIntentUntil.current = 0; scrollPointerActive.current = false;
     requestAnimationFrame(() => {
@@ -1265,26 +1291,29 @@ export default function LogAnalyzer({ theme }) {
       const response = await window.electronAPI?.aiClearConversation?.();
       if (!response?.ok) throw new Error(response?.error || tr('分析上下文未能重置，请重试；未开始新的 AI 请求。'));
       if (mountedRef.current && ticket === conversationEpoch.current) { setConversationReady(true); return true; }
-    } catch (failure) { if (mountedRef.current && ticket === conversationEpoch.current) { setAiError(failure.message); setAiPanelOpen(true); } }
+    } catch (failure) { if (mountedRef.current && ticket === conversationEpoch.current) { setAiError(failure.message); setSidePanel('analysis'); } }
     return false;
   }
   // One explicit local selection, the existing built-in IPC and its unchanged final outbound consent.
-  async function onAiAnalyze(promptOverride, selectedRows, expectedDocumentId) {
+  async function onAiAnalyze(promptOverride, selectedRows, expectedDocumentId, priorScope) {
     if (!isVip) { showVipBlock(tr('AI 深度分析')); return; }
     if (aiAnalyzingRef.current || aiPreparing.current || aiStopFlightRef.current || latestDocument.current?.queryBlocked || !conversationReady) return;
     if (expectedDocumentId && expectedDocumentId !== latestDocument.current?.documentId) { setNote(tr('日志来源已变化，操作已取消，请重新核对。')); return; }
-    if (aiHistoryReadOnly) { setAiPanelOpen(true); setNote(tr('恢复的 AI 对话为只读；请先选择“开始新的分析”')); return; }
+    if (aiHistoryReadOnly) { setSidePanel('analysis'); setNote(tr('恢复的 AI 对话为只读；请先选择“开始新的分析”')); return; }
     const rows = Array.isArray(selectedRows) ? selectedRows : filtered;
     if (!rows.length) { setNoteType('error'); setNote(tr('当前范围没有可分析的日志，请调整筛选条件。')); return; }
     const customPrompt = typeof promptOverride === 'string' ? promptOverride.trim() : aiCustomPrompt.trim();
+    const requestFilter = priorScope?.filter ?? { ...deferredFilter };
+    const thinkingMode = priorScope?.thinkingMode ?? aiThinkingMode;
     if (customPrompt.length > LOG_ANALYSIS_PROMPT_LIMIT) { setNoteType('error'); setNote(tr('补充要求最多 4,000 字，请缩短后再发送；未截断内容。')); return; }
     let prepared;
     try {
-      prepared = prepareInlineLogAnalysis(rows, { deviceId: captureDeviceId, previousEvidence: evidence, sourceTruncated: snapshotTruncated,
+      prepared = prepareInlineLogAnalysis(rows, { deviceId: captureDeviceId, previousEvidence: evidence, sourceTruncated: priorScope?.partial ?? snapshotTruncated,
         evidenceScopeKey: latestDocument.current?.sourceIdentity === captureSessionRef.current.sourceIdentity ? evidenceScopeKey : '',
         scopeLabel: sourceLabel || tr('当前显示范围') });
       if (!prepared.selectedEntries.length) throw new Error(tr('所选记录均超过单次分析范围，请查看原文或改用导出。'));
-      setAnalysisScope(prepared.scope); setAiPanelOpen(true);
+      setAnalysisScope({ ...prepared.scope, rows: prepared.selectedEntries, documentId, deviceId: captureDeviceId, prompt: customPrompt, filter: requestFilter, thinkingMode });
+      setSidePanel('analysis');
     } catch (failure) { setNoteType('error'); setNote(failure.message); return; }
     const attempt = { documentId: latestDocument.current.documentId, sourceIdentity: captureSessionRef.current.sourceIdentity || '',
       requestId: '', turnIndex: aiTurnsRef.current.length, status: 'preparing', sentRequests: 0, prompt: customPrompt,
@@ -1311,8 +1340,8 @@ export default function LogAnalyzer({ theme }) {
     operation.active = true; operation.documentId = attempt.documentId; operation.sourceIdentity = attempt.sourceIdentity;
     const epoch = aiStreamEpochRef.current;
     try {
-      const response = await window.electronAPI.aiAnalyzeLog({ lines: [...prepared.lines], filterContext: { ...deferredFilter },
-        customPrompt: customPrompt || undefined, logChanged: aiLastLogHashRef.current !== attempt.fingerprint, thinkingMode: aiThinkingMode });
+      const response = await window.electronAPI.aiAnalyzeLog({ lines: [...prepared.lines], filterContext: { ...requestFilter },
+        customPrompt: customPrompt || undefined, logChanged: aiLastLogHashRef.current !== attempt.fingerprint, thinkingMode });
       if (!isCurrentAnalysisAttempt(attempt) || epoch !== aiStreamEpochRef.current) return;
       if (!response?.ok && !['cancelled', 'stopped'].includes(attempt.status)) {
         finishAnalysisAttempt(attempt, response?.cancelled ? 'cancelled' : 'failed', response?.cancelled ? '' : response?.error || tr('启动分析失败'));
@@ -1321,6 +1350,10 @@ export default function LogAnalyzer({ theme }) {
     } catch (failure) {
       if (isCurrentAnalysisAttempt(attempt) && epoch === aiStreamEpochRef.current && !['cancelled', 'stopped'].includes(attempt.status)) finishAnalysisAttempt(attempt, 'failed', failure.message);
     }
+  }
+  function retryLogAnalysis() {
+    if (!analysisScope?.rows.length) return;
+    return onAiAnalyze(analysisScope.prompt, analysisScope.rows, analysisScope.documentId, analysisScope);
   }
   async function onAiStop() {
     if (aiStopFlightRef.current) return aiStopFlightRef.current;
@@ -1439,15 +1472,13 @@ export default function LogAnalyzer({ theme }) {
   function onResizeStart(e) {
     e.preventDefault();
     aiResizingRef.current = true;
-    const startY = e.clientY;
-    const startHeight = aiFullscreen ? window.innerHeight : aiPanelHeight;
+    const startX = e.clientX;
+    const initialWidth = analysisWidth;
 
     function onMouseMove(ev) {
       if (!aiResizingRef.current) return;
-      // 向上拖增大高度
-      const delta = startY - ev.clientY;
-    const newHeight = Math.round(Math.max(240, Math.min(800, window.innerHeight - 180, startHeight + delta)));
-      setAiPanelHeight(newHeight);
+      const width = Math.round(Math.max(340, Math.min(800, window.innerWidth - 340, initialWidth + startX - ev.clientX)));
+      setViewField('aiPanelHeight', width);
     }
 
     function onMouseUp() {
@@ -1466,86 +1497,118 @@ export default function LogAnalyzer({ theme }) {
     // H7: 存储监听器引用，组件卸载时可清理残留监听器
     resizeListenersRef.current = { onMouseMove, onMouseUp };
     document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'ns-resize';
+    document.body.style.cursor = 'ew-resize';
   }
 
   function onToggleFullscreen() {
     setAiFullscreen(!aiFullscreen);
   }
 
+  function closeSidePanel(restoreFocus = true) {
+    const opened = visiblePanel;
+    setSidePanel('');
+    setAiFullscreen(false);
+    if (restoreFocus && opened) requestAnimationFrame(() => document.querySelector(`[data-log-panel-trigger="${opened}"]:not([disabled])`)?.focus());
+  }
+
+  function toggleSidePanel(panel) {
+    if (visiblePanel === panel) { closeSidePanel(); return; }
+    setAiFullscreen(false);
+    setSidePanel(panel);
+    requestAnimationFrame(() => {
+      if (!document.querySelector('dialog[open]')) document.getElementById('log-workbench-side-panel')?.focus();
+    });
+  }
+
+  function closePanelOnEscape(event) {
+    if (!visiblePanel || !shouldExitLogFocus(event)) return;
+    event.preventDefault();
+    if (aiFullscreen) setAiFullscreen(false);
+    else closeSidePanel();
+  }
+
+  const returnToSessions = () => document.querySelector('[data-log-session-trigger]')?.focus();
+  const filterCount = Object.values(filter).filter(value => value !== undefined && value !== '').length + Number(timeRange.kind !== 'all');
+  const hasFilters = filterCount > 0;
+  const archiveActive = archiveState?.status === 'recording';
+  const archiveNotice = archiveState?.partial ? tr('归档未完整，后续日志仍可在当前显示窗口查看；请检查磁盘和配额。')
+    : archiveActive ? tr('原始日志正在本机归档') : !running && viewPreferences.archive.enabled ? tr('下次开始抓取将同时保存原始日志到本机') : '';
+  const compactButton = `inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${logTheme.button.secondary}`;
+  const columnMinimum = colWidths.ts + colWidths.level + colWidths.pkg + colWidths.tag + 252;
+  const filterDeviceId = captureDeviceId || deviceId;
+  const filterDevice = devices.find(device => device.id === filterDeviceId) || (filterDeviceId ? { id: filterDeviceId, status: 'offline' } : null);
+  const frozenScope = analysisScope?.documentId === documentId ? analysisScope : null;
+
   return (
-    <div className={`flex flex-col h-full ${isDark ? 'bg-[#202124]' : 'bg-slate-50'}`}>
+    <div className={`flex h-full min-w-0 flex-col overflow-hidden ${isDark ? 'bg-[#202124]' : 'bg-slate-50'}`} onKeyDown={closePanelOnEscape}>
       <LanguageLoadNotice />
       {focusMode && <LogFocusToolbar active onToggle={() => setViewField('focusMode', false)} theme={logTheme}
         sourceLabel={sourceLabel || captureDeviceId || tr('尚未加载日志')} deviceLabel={devices.find(device => device.id === (running ? captureDeviceId : deviceId))?.model || (running ? captureDeviceId : deviceId)}
         running={running} busy={loading || importState?.status === 'reading' || Boolean(close.request)} canStart={devices.some(device => device.id === deviceId && device.status === 'device') && !aiAnalyzing && !smartSearching}
         onStart={onStart} onStop={onStop} text={filterTextInput} onText={changeText} />}
       <div className="shrink-0" style={focusMode ? { display: 'none' } : undefined}>
-      <LogWorkbenchToolbar theme={logTheme} isDark={isDark} devices={devices} deviceId={deviceId} source={source}
-        focusControl={<LogFocusToolbar onToggle={() => setViewField('focusMode', true)} theme={logTheme} />}
-        filterDevice={devices.find(device => device.id === (captureDeviceId || deviceId)) || (captureDeviceId || deviceId ? { id: captureDeviceId || deviceId, status: 'offline' } : null)}
+      <LogWorkbenchToolbar theme={logTheme} isDark={isDark} devices={devices} deviceId={deviceId}
         onDeviceChange={configureDevice}
         onRefresh={refreshDevices} running={running} busy={loading || importState?.status === 'reading' || Boolean(close.request)} analyzing={aiAnalyzing}
         buffers={LOG_BUFFERS} selectedBuffers={selectedBuffers} onToggleBuffer={toggleBuffer}
-        filter={filter} onApplication={value => setFilter(previous => ({ ...previous, pkg: value || undefined }))}
         onStart={onStart} onStop={onStop} onOpenFile={onOpenFile}
         archive={viewPreferences.archive} archiveState={archiveState} onArchiveChange={viewPreferences.setArchive}
         onArchiveFolder={() => window.electronAPI?.logOpenArchiveDirectory?.().then(result => { if (!result?.ok) { setNote(result?.error || tr('无法打开归档目录。')); setNoteType('error'); } }).catch(failure => { setNote(failure.message); setNoteType('error'); })}
-        entriesCount={viewEngine.windowRows.length} shownCount={filtered.length} truncated={snapshotTruncated} onExport={onExport}
+        shownCount={filtered.length} onExport={onExport} onCopy={onCopyAll} copiedDisabled={copying || !filtered.length || queryBlocked}
         moreActions={[
-          { id: 'copy', label: copying ? tr('正在准备复制…') : tr('复制当前筛选'), disabled: copying || !filtered.length || queryBlocked, onSelect: onCopyAll },
           { id: 'clear-local', label: tr('清空本机显示'), disabled: !entries.length || aiAnalyzing || smartSearching, onSelect: onClear },
           { id: 'clear-device', label: tr('清理设备日志缓存'), danger: true, disabled: !captureDeviceId && !deviceId, onSelect: clearDeviceBuffers }
         ]}
-        sessionControls={<LogSessionManager isDark={isDark} disabled={!initialLogStateLoaded || sourceTransitionBusy || Boolean(close.request) || viewEngine.selectionPending} canRestore={!running && !aiAnalyzing && !smartSearching && importState?.status !== 'reading' && !loading && !close.request}
+        sessionControls={<LogSessionManager portalDialog returnFocus={returnToSessions} isDark={isDark} disabled={!initialLogStateLoaded || sourceTransitionBusy || Boolean(close.request) || viewEngine.selectionPending} canRestore={!running && !aiAnalyzing && !smartSearching && importState?.status !== 'reading' && !loading && !close.request}
           getSnapshot={getSnapshot} sourceIdentity={sourceIdentity} onRestore={restoreSession} onSaved={sessionSaved} onMessage={setNote} hasUnsaved={hasUnsaved}
           defaultName={restoredSessionName || tr('日志分析 {0}', { 0: new Date().toLocaleString(getLocale()) })}
           entryCount={viewEngine.windowRows.length} markerCount={markers.length} truncated={snapshotTruncated} />}
-        markerControls={<LogMarkers disabled={sourceTransitionBusy || Boolean(close.request)} markers={markers} onChange={setMarkers} draft={markerDraft} onDismissDraft={() => setMarkerDraft(null)} isDark={isDark} onLocate={locateMarker} />}
+        markerControls={<LogMarkers portalDialog returnFocus={returnToSessions} disabled={sourceTransitionBusy || Boolean(close.request)} markers={markers} onChange={setMarkers} draft={markerDraft} onDismissDraft={() => setMarkerDraft(null)} isDark={isDark} onLocate={locateMarker} />}
         text={filterTextInput} onText={changeText} smartQuery={smartSearchQuery} onSmartQuery={setSmartSearchQuery}
         onSmartSearch={onSmartSearch} onSmartStop={() => onSmartSearchStop().catch(failure => { setNote(failure.message); setNoteType('error'); })}
         smartSearching={smartSearching} smartResult={smartSearchResult} onSmartClear={onSmartSearchClear} isVip={isVip}
         onAnalyze={() => onAiAnalyze()} onStopAnalyze={() => onAiStop().catch(failure => setAiError(failure.message))}
-        analysisPending={analysisBlocked} historyReadOnly={aiHistoryReadOnly} hasAnalysis={aiTurns.length > 0 || Boolean(aiError) || Boolean(analysisScope)}
-        panelOpen={aiPanelOpen} onPanelToggle={() => setAiPanelOpen(previous => !previous)}
-        filterOpen={viewPreferences.view.sidebarOpen} onFilterToggle={() => viewPreferences.setField('sidebarOpen', value => !value)}
-        filterCount={Object.values(filter).filter(value => value !== undefined && value !== '').length}
-        issuesCount={viewEngine.issues.length} onIssuesToggle={() => setIssueOpen(value => !value)}
-        paused={paused} pendingCount={viewEngine.pendingCount} onPause={togglePause}
-        onLatest={latest} queryPending={queryBlocked}
+        analysisPending={analysisBlocked} historyReadOnly={aiHistoryReadOnly}
+        panelOpen={aiPanelOpen} onPanelToggle={() => toggleSidePanel('analysis')}
+        analysisStatus={analysisStates.at(-1)?.status === 'awaiting-confirmation' ? tr('等待发送确认') : ''}
+        filterOpen={visiblePanel === 'filters'} onFilterToggle={() => toggleSidePanel('filters')} filterCount={filterCount}
+        issuesOpen={visiblePanel === 'issues'} issuesCount={viewEngine.issues.length} onIssuesToggle={() => toggleSidePanel('issues')}
+        queryPending={queryBlocked}
         advancedControls={<>
           <button type="button" onClick={onToggleAutoDiagnose} className="rounded-lg border border-current/20 px-3 py-2">{tr('自动诊断: ')}{autoDiagnoseEnabled ? 'ON' : 'OFF'}</button>
-          <button type="button" onClick={() => setRuleLibraryOpen(true)} className="rounded-lg border border-current/20 px-3 py-2">{tr('规则库')}</button>
-          <button type="button" onClick={onToggleMcp} className="rounded-lg border border-current/20 px-3 py-2">{tr('MCP:')}{mcpRunning ? 'ON' : 'OFF'}</button>
-          {canUseMcp && <button type="button" onClick={() => setMcpHelpVisible(true)} className="rounded-lg border border-current/20 px-3 py-2">{tr('查看 MCP 使用说明')}</button>}
-          <LogFilterHandoff rows={filtered} deviceId={captureDeviceId} sourceTruncated={snapshotTruncated} isDark={isDark} label={tr('在完整 AI 工作区继续')} />
+          <button type="button" data-log-settings-dismiss="" onClick={() => setRuleLibraryOpen(true)} className="rounded-lg border border-current/20 px-3 py-2">{tr('规则库')}</button>
+          <button type="button" data-log-settings-dismiss={!mcpRunning && !canUseMcp ? '' : undefined} onClick={onToggleMcp} className="rounded-lg border border-current/20 px-3 py-2">{tr('MCP:')}{mcpRunning ? 'ON' : 'OFF'}</button>
+          {canUseMcp && <button type="button" data-log-settings-dismiss="" onClick={() => setMcpHelpVisible(true)} className="rounded-lg border border-current/20 px-3 py-2">{tr('查看 MCP 使用说明')}</button>}
         </>} />
       </div>
       <LogDisplayInfo expanded={!focusMode && viewPreferences.view.infoExpanded} onExpandedChange={() => focusMode ? setViewField('focusMode', false) : setViewField('infoExpanded', value => !value)} isDark={isDark}
-        sourceIdentity={source === 'file' ? sourceLabel || tr('尚未加载日志') : captureDeviceId || sourceLabel || tr('尚未加载日志')}
+        sourceIdentity={[restoredSessionName, source === 'file' ? sourceLabel : captureDeviceId || sourceLabel].filter(Boolean).join(' · ') || tr('尚未加载日志')}
         captureState={source === 'realtime' ? running ? 'running' : 'stopped' : undefined} paused={paused}
+        entriesCount={viewEngine.windowRows.length} shownCount={filtered.length} truncated={snapshotTruncated} hasUnsaved={hasUnsaved}
+        archiveNotice={archiveNotice} archiveWarning={Boolean(archiveState?.partial)}
         diagnosticIssue={Boolean(diagnosticError)} sourceMismatch={Boolean(captureDeviceId && deviceId && captureDeviceId !== deviceId)}
         notice={note && noteType !== 'error' && note !== tr('已停止抓取') ? note : undefined}
-        timeWarningCount={viewEngine.timeWarnings.length} filterCount={Object.values(filter).filter(value => value !== undefined && value !== '').length}
+        timeWarningCount={viewEngine.timeWarnings.length} filterCount={filterCount}
         title={smartSearching && smartSearchIncremental.length > 0
           ? <span className="flex min-w-0 items-center gap-2"><Loader2 size={14} className="shrink-0 animate-spin text-violet-500" />{tr('搜索中…已匹配 ')}{smartSearchIncremental.length}{tr(' 条')}</span>
           : smartSearchResult && !smartSearching
             ? <span className="flex min-w-0 items-center gap-2"><Brain size={14} className="shrink-0 text-violet-500" /><span className="truncate">{tr('搜索结果："')}{smartSearchResult.query}"（{smartSearchResult.matchedCount}{tr(' 条）')}</span></span>
-            : source === 'realtime' ? tr('实时日志') : tr('文件日志')}
-        controls={<>
-        <SelectMenu ariaLabel={tr('时间范围')} compact value={timeRange.kind === 'recent' ? String(timeRange.durationMs) : timeRange.kind} onChange={value => { if (value !== 'around') setTimeRange(value === 'all' ? { kind: 'all' } : { kind: 'recent', durationMs: Number(value), basis: timeRange.basis || 'source' }); }} isDark={isDark} className="w-36"
-          options={[{ value: 'all', label: tr('全部时间') }, { value: '30000', label: tr('最近30秒') }, { value: '300000', label: tr('最近5分钟') }, ...(timeRange.kind === 'around' ? [{ value: 'around', label: tr('所选日志前后30秒') }] : [])]} />
-        {timeRange.kind !== 'all' && <SelectMenu ariaLabel={tr('时间基准')} compact value={timeRange.basis || 'source'} onChange={basis => setTimeRange(previous => ({ ...previous, basis }))} isDark={isDark} className="w-40"
-          options={[{ value: 'source', label: tr('日志源时间') }, { value: 'received', label: tr('本机接收时间') }]} />}
-        {(Object.values(filter).some(value => value !== undefined && value !== '') || timeRange.kind !== 'all') && <button type="button" onClick={resetFilters} className="rounded px-2 py-1 underline">{tr('重置')}</button>}
+            : restoredSessionName ? tr('历史会话') : source === 'realtime' ? tr('实时日志') : tr('文件日志')}
+        controls={!focusMode && <>
+          <button type="button" className={compactButton} onClick={togglePause} aria-pressed={paused}><Pause size={13} />{tr('暂停查看')}</button>
+          <button type="button" className={compactButton} onClick={latest}>{viewEngine.pendingCount ? tr('回到最新（新增 {0} 条）', { 0: viewEngine.pendingCount }) : tr('跟随最新')}</button>
+          <LogFocusToolbar onToggle={() => setViewField('focusMode', true)} theme={logTheme} />
         </>}>
         <p className="break-all">{tr('当前显示来源：{0}', { 0: [sourceLabel || tr('尚未加载日志'), captureDeviceId].filter(Boolean).join(' · ') })}</p>
         {captureDeviceId && deviceId && captureDeviceId !== deviceId && <p className="text-amber-500">{tr('采集设备已更改，当前显示仍属于原来源；开始新抓取前会提示保存。')}</p>}
         {viewEngine.timeWarnings.map(code => <p key={code} role="status" className="text-amber-500">{logTimeWarningText(code)}</p>)}
         {diagnosticError && <p role="status" className="text-amber-500">{tr(diagnosticError)}</p>}
+        {restoredSessionName && aiHistoryReadOnly && <p>{tr('历史 AI 对话只读，未自动采集或请求 AI')}</p>}
         {note && noteType !== 'error' && <p role="status" className={`break-words ${logTheme.textMuted}`}>{note}</p>}
         <div className="flex flex-wrap items-center gap-2">{Object.entries(filter).filter(([, value]) => value !== undefined && value !== '').map(([field, value]) => <button key={field} type="button" title={String(value)} onClick={() => { setFilter(previous => { const next = { ...previous }; delete next[field]; return next; }); if (field === 'text') { clearTimeout(filterDebounceRef.current); setFilterTextInput(''); } }}
           className="max-w-56 truncate rounded-full border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1 text-emerald-600">{field}: {String(value)} ×</button>)}
+          {timeRange.kind !== 'all' && <button type="button" onClick={() => setTimeRange({ kind: 'all' })} className="rounded-full border border-emerald-500/25 px-2.5 py-1">{tr('时间范围')} ×</button>}
+          {hasFilters && <button type="button" onClick={resetFilters} className="underline">{tr('重置')}</button>}
         </div>
         <p className={logTheme.textMuted}>{tr('单击日志查看原文；点击包名或 Tag 快速筛选。')}</p>
       </LogDisplayInfo>
@@ -1562,39 +1625,11 @@ export default function LogAnalyzer({ theme }) {
       {/* Main Content */}
       {worksetMemory.error && <div role="alert" className={`flex flex-wrap items-center gap-3 border-b px-4 py-2 text-xs ${isDark ? 'border-red-500/25 bg-red-500/10 text-red-300' : 'border-red-200 bg-red-50 text-red-700'}`}><span className="min-w-0 flex-1 break-words">{tr(worksetMemory.error)}</span><button type="button" disabled={worksetMemory.saving} onClick={worksetMemory.retry} className="inline-flex items-center gap-2 rounded border border-current px-2 py-1 disabled:opacity-40">{worksetMemory.saving && <Loader2 size={12} className="animate-spin" />}{tr('重试保存日志配置')}</button></div>}
       {pendingLogContext && <div className={`flex flex-wrap items-center gap-3 border-b px-4 py-2 text-xs ${isDark ? 'border-[#3E4145] bg-amber-500/10 text-amber-300' : 'border-amber-200 bg-amber-50 text-amber-800'}`}><span className="flex-1">{tr('工作集配置等待应用；不会切换正在采集的设备。')}</span><button type="button" disabled={running || aiAnalyzing} onClick={() => applyContext(pendingLogContext)} className="rounded border border-current px-2 py-1 disabled:opacity-40">{tr('应用待恢复配置')}</button><button type="button" onClick={() => setPendingLogContext(null)} className="rounded px-2 py-1">{tr('取消')}</button></div>}
-      {restoredSessionName && <div className={`border-b px-4 py-2 text-xs ${isDark ? 'bg-amber-500/10 text-amber-300 border-[#3E4145]' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>{tr("已恢复：")}{restoredSessionName} · {entries.length.toLocaleString(getLocale())}{tr(" 条原始日志 · ")}{sourceLabel || tr("已保存来源")} · {aiHistoryReadOnly ? tr("历史 AI 对话只读，未自动采集或请求 AI") : tr("当前可手动开始新分析")}
-      </div>}
-      <div className="flex-1 flex overflow-hidden">
-        {(viewPreferences.view.sidebarOpen || issueOpen) && <aside style={focusMode ? { display: 'none' } : undefined} aria-label={tr('日志筛选与问题')} className={`w-[min(22rem,44vw)] shrink-0 space-y-3 overflow-y-auto border-r p-3 ${isDark ? 'border-slate-600 bg-[#202124]' : 'border-slate-200 bg-slate-50'}`}>
-          {issueOpen && <LogIssueInbox groups={viewEngine.issues} selectedId={selectedIssue?.id} busy={analysisBlocked || aiAnalyzing || aiHistoryReadOnly}
-            ungroupedIssueCount={viewEngine.ungroupedIssueCount} theme={logTheme}
-            onSelect={group => { setSelectedIssue({ ...group, documentId }); setDetailEntry({ entry: group.representative, context: group.context, label: sourceLabel, documentId }); }}
-            onMark={markIssue} onAnalyze={group => onAiAnalyze(tr('请核对所选问题的原始日志，区分事实、推测与验证步骤。'), group.context, documentId)} />}
-          {viewPreferences.view.sidebarOpen && <section className={`space-y-3 rounded-xl border p-3 ${logTheme.card}`}>
-            <header className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">{tr('高级过滤')}</h2><button type="button" onClick={resetFilters} className="text-xs underline">{tr('重置')}</button></header>
-            <LogFilterPresets filter={{ ...filter, text: filterTextInput || undefined }} buffers={buffers} onApply={applyFilterPreset} isDark={isDark} />
-            {[
-              ['excludeText', tr('排除'), tr('排除文本')],
-              ['regex', tr('正则'), tr('例如: (ActivityManager|WindowManager)')],
-              ['pkg', isHarmonyLog ? tr('应用 / 进程名') : tr('包名'), tr('例如: com.example.app')],
-              ['tag', tr('Tag'), tr('例如: ActivityTaskManager')],
-              ...(isHarmonyLog ? [['domain', tr('日志域（Domain）'), 'A03200']] : []),
-              ['pid', 'PID', tr('例如: 12345')]
-            ].map(([field, label, placeholder]) => <label key={field} className="block space-y-1 text-xs"><span>{label}</span>
-              <input aria-label={label} value={filter[field] ?? ''} maxLength={5000} placeholder={placeholder}
-                onChange={event => { const value = event.target.value; setFilter(previous => ({ ...previous, [field]: field === 'pid' ? value.trim() && /^[0-9]+$/.test(value.trim()) ? Number.isSafeInteger(Number(value)) && Number(value) <= 2147483647 ? Number(value) : undefined : undefined : value || undefined })); }}
-                className={`w-full min-w-0 rounded-lg border px-3 py-2 text-xs ${logTheme.input}`} /></label>)}
-            <div className="space-y-1"><span className="text-xs">{tr('最小级别')}</span><SelectMenu ariaLabel={tr('最小级别')} value={filter.minLevel || ''} onChange={value => setFilter(previous => ({ ...previous, minLevel: value || undefined }))} isDark={isDark} compact
-              options={[{ value: '', label: tr('不过滤') }, ...levels.map(level => ({ value: level.v, label: level.label }))]} /></div>
-            <div className="flex flex-wrap gap-1">{Object.entries(counts).map(([level, count]) => <span key={level} className={`rounded border px-2 py-1 text-xs ${levelBgColors[level]}`}><span className={levelColors[level]}>{level}</span> {count.toLocaleString(getLocale())}</span>)}</div>
-          </section>}
-        </aside>}
-
-        {/* Right Panel - Log Viewer */}
+      <div className="log-workbench-body relative flex min-h-0 flex-1 overflow-hidden">
         <div className={`min-w-0 min-h-0 flex-1 flex flex-col ${isDark ? 'bg-[#202124]' : 'bg-white'}`}>
-          <div
-            className={`flex items-center px-4 py-1.5 border-b text-xs font-bold ${isDark ? 'bg-[#2A2C2F] border-[#3E4145] text-[#9AA0A6]' : 'bg-slate-50 border-slate-200 text-slate-500'}`}
-            style={{ display: 'grid', gridTemplateColumns: `${colWidths.ts}px ${colWidths.level}px ${colWidths.pkg}px ${colWidths.tag}px 1fr`, gap: '8px' }}
+          <div ref={columnHeaderRef} className={`log-workbench-columns ${isDark ? 'bg-[#2A2C2F]' : 'bg-slate-50'}`}><div
+            className={`grid items-center gap-2 border-b px-4 py-1.5 text-xs font-bold ${isDark ? 'border-[#3E4145] text-[#9AA0A6]' : 'border-slate-200 text-slate-500'}`}
+            style={{ minWidth: columnMinimum, gridTemplateColumns: `${colWidths.ts}px ${colWidths.level}px ${colWidths.pkg}px ${colWidths.tag}px 1fr` }}
           >
             <span className="relative">{tr("时间")}<span
                 onMouseDown={(e) => onColResizeStart(e, 'ts')}
@@ -1616,12 +1651,12 @@ export default function LogAnalyzer({ theme }) {
               />
             </span>
             <span>{tr("消息")}</span>
-          </div>
+          </div></div>
 
           <div
             ref={logScrollRef}
             tabIndex={-1}
-            className="flex-1 overflow-y-auto font-mono text-xs"
+            className="log-workbench-rows flex-1 overflow-auto font-mono text-xs"
             onWheel={() => { scrollIntentUntil.current = performance.now() + 500; }}
             onTouchMove={() => { scrollIntentUntil.current = performance.now() + 500; }}
             onPointerDown={() => { scrollPointerActive.current = true; }}
@@ -1630,6 +1665,7 @@ export default function LogAnalyzer({ theme }) {
             // L1: 检测用户是否在底部，更新 autoScrollRef
             onScroll={(e) => {
               const el = e.currentTarget;
+              if (columnHeaderRef.current) columnHeaderRef.current.scrollLeft = el.scrollLeft;
               const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 50;
               if (!programmaticScroll.current && (scrollPointerActive.current || performance.now() < scrollIntentUntil.current)) {
                 autoScrollRef.current = atBottom; if (runningRef.current) setPaused(!atBottom);
@@ -1661,7 +1697,7 @@ export default function LogAnalyzer({ theme }) {
                 <p className="text-xs mt-1">{viewSource.length || smartSearchResult ? tr('可修改或重置筛选；原始日志没有被删除。') : tr('可点击"开始抓取"或"打开 .log"')}</p>
               </div>
             ) : (
-              <div className="relative" style={{ height: `${virtualLogRows.totalHeight}px`, transitionProperty: 'none' }}>
+              <div className="relative" style={{ minWidth: columnMinimum, height: `${virtualLogRows.totalHeight}px`, transitionProperty: 'none' }}>
                 <div
                   className="divide-y divide-slate-800/30"
                   style={{ transform: `translateY(${virtualLogRows.topOffset}px)`, transitionProperty: 'none' }}
@@ -1673,6 +1709,7 @@ export default function LogAnalyzer({ theme }) {
                       isDark={isDark}
                       colWidths={colWidths}
                       highlighted={smartSearchMatchedIds.has(entry.id) ||
+                        (selectedIssue?.documentId === documentId && selectedIssue.representative?.id === entry.id && selectedIssue.representative.raw === entry.raw) ||
                         (locatedMarkerIdentity && markerEntryIds.has(entry.id) && locatedMarkerIdentity === logEntryIdentity(entry, captureDeviceId)) ||
                         (locatedEvidence && locatedEvidence.evidenceScopeKey === evidenceScopeKey && sameLogEvidenceRow(entry, locatedEvidence, captureDeviceId))}
                       marked={markerEntryIds.has(entry.id) && markerIdentities.has(logEntryIdentity(entry, captureDeviceId))}
@@ -1687,28 +1724,26 @@ export default function LogAnalyzer({ theme }) {
             )}
           </div>
         </div>
-      </div>
-
-      {aiPanelOpen && (
-        <>
+        {visiblePanel && !aiFullscreen && <button type="button" tabIndex={-1} aria-label={tr('关闭')} className="log-workbench-panel-backdrop" onClick={() => closeSidePanel()} />}
+        <aside id="log-workbench-side-panel" tabIndex={-1} hidden={!visiblePanel}
+          aria-label={visiblePanel === 'filters' ? tr('过滤') : visiblePanel === 'issues' ? tr('问题列表') : tr('日志对话')}
+          className={`log-workbench-side-panel ${aiPanelOpen && aiFullscreen ? 'log-workbench-side-fullscreen' : ''} ${isDark ? 'border-[#3E4145] bg-[#202124]' : 'border-slate-200 bg-white'}`}
+          style={aiPanelOpen ? { '--log-side-width': `${analysisWidth}px` } : undefined}>
+          {visiblePanel && !aiPanelOpen && <header className="flex items-center justify-between gap-3 border-b border-current/15 px-4 py-2.5">
+            <h2 className="text-sm font-semibold">{visiblePanel === 'filters' ? tr('过滤') : tr('问题列表')}</h2><button type="button" aria-label={tr('关闭')} className={compactButton} onClick={() => closeSidePanel()}><X size={14} /></button>
+          </header>}
+          {visiblePanel === 'issues' && <div className="min-h-0 flex-1 overflow-y-auto p-3"><LogIssueInbox groups={viewEngine.issues} selectedId={selectedIssue?.id} busy={analysisBlocked || aiAnalyzing || aiHistoryReadOnly}
+            ungroupedIssueCount={viewEngine.ungroupedIssueCount} theme={logTheme}
+            onSelect={group => { setSelectedIssue({ ...group, documentId }); setDetailEntry({ entry: group.representative, context: group.context, label: sourceLabel, documentId }); }}
+            onLocate={group => locateIssue(group, documentId)} onMark={markIssue} onAnalyze={group => onAiAnalyze(tr('请核对所选问题的原始日志，区分事实、推测与验证步骤。'), group.context, documentId)} />
+          </div>}
+          {visiblePanel === 'filters' && <div className="min-h-0 flex-1 overflow-y-auto p-3"><LogWorkbenchFilters filter={filter} onFilter={setFilter} filterText={filterTextInput} source={source} filterDevice={filterDevice}
+            timeRange={timeRange} onTimeRange={setTimeRange} onReset={resetFilters} buffers={buffers} onApplyPreset={applyFilterPreset} levels={levels} harmony={isHarmonyLog} theme={logTheme} isDark={isDark}>
+            <div className="flex flex-wrap gap-1">{Object.entries(counts).map(([level, count]) => <span key={level} className={`rounded border px-2 py-1 text-xs ${levelBgColors[level]}`}><span className={levelColors[level]}>{level}</span> {count.toLocaleString(getLocale())}</span>)}</div>
+          </LogWorkbenchFilters></div>}
+          <div hidden={!aiPanelOpen} className="log-workbench-analysis min-h-0 flex-1 [container-type:size]">
           {/* 全屏遮罩 */}
-          {aiFullscreen && (
-            <div style={focusMode ? { display: 'none' } : undefined} className="fixed inset-0 z-40 bg-black/30" onClick={() => setAiFullscreen(false)} />
-          )}
-
-          <div
-            className={`${aiFullscreen ? 'fixed inset-0 z-50' : 'relative'} flex min-h-0 flex-col [container-type:size] ${aiFullscreen ? '' : 'border-t'} ${isDark ? 'bg-[#202124]/95 border-[#3E4145]' : 'bg-white border-slate-200'}`}
-            style={{ ...(aiFullscreen ? {} : { height: `${aiPanelHeight}px` }), ...(focusMode ? { display: 'none' } : {}) }}
-          >
-            {/* 拖拽调整高度的把手 */}
-            {!aiFullscreen && (
-              <div
-                onMouseDown={onResizeStart}
-                className={`h-1.5 cursor-ns-resize flex items-center justify-center group ${isDark ? 'hover:bg-purple-500/20 bg-[#2D2F33]' : 'hover:bg-purple-200 bg-slate-100'}`}
-              >
-                <div className={`w-12 h-0.5 rounded-full ${isDark ? 'bg-slate-600 group-hover:bg-purple-400' : 'bg-slate-300 group-hover:bg-purple-500'}`} />
-              </div>
-            )}
+            {!aiFullscreen && <div onMouseDown={onResizeStart} className="log-analysis-resize" aria-hidden="true" />}
 
             {/* AI Panel Header */}
             <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2 border-b ${isDark ? 'border-[#3E4145] bg-[#2A2C2F]' : 'border-slate-200 bg-slate-50'}`}>
@@ -1731,7 +1766,6 @@ export default function LogAnalyzer({ theme }) {
                         : analysisStates.at(-1)?.status === 'sending' ? tr('已确认，等待 AI 回复') : tr('正在准备本次分析')}
                   </span>
                 )}
-                <span className={`text-xs shrink-0 ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>{tr("({0} 条日志)", { 0: filtered.length.toLocaleString(getLocale()) })}</span>
                 {(() => {
                   const usage = contextUsage || { usedTokens: 0, maxTokens: 524288, percent: 0, messageCount: 0 };
                   const pct = usage.percent;
@@ -1788,7 +1822,7 @@ export default function LogAnalyzer({ theme }) {
                   {aiFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 </button>
                 <button
-                  onClick={() => { setAiPanelOpen(false); setAiFullscreen(false); }}
+                  type="button" aria-label={tr('收起分析')} onClick={() => closeSidePanel()}
                   className={`p-1 rounded-lg transition-colors ${isDark ? 'hover:bg-[#3E4145] text-slate-400' : 'hover:bg-slate-100 text-slate-500'}`}
                 >
                   <X size={16} />
@@ -1818,7 +1852,8 @@ export default function LogAnalyzer({ theme }) {
                           {turn.header}
                         </div>
                         <LogAnalysisStatus state={analysisStates[idx]} busy={isLastTurn && aiAnalyzing} hasAnswer={isLogAnalysisAnswer(turn.content)} hasReasoning={Boolean(turn.reasoning)}
-                          readOnly={aiHistoryReadOnly} isDark={isDark} onRetry={() => onAiAnalyze()} retryDisabled={aiAnalyzing || analysisBlocked || !filtered.length} />
+                          readOnly={aiHistoryReadOnly} isDark={isDark} onRetry={isLastTurn && frozenScope ? retryLogAnalysis : undefined} retryDisabled={aiAnalyzing || analysisBlocked}
+                          retryLabel={tr('用原材料重新核对')} />
                         {/* 本轮思考面板 */}
                         {turn.reasoning && (
                           <div className={`mb-2 rounded-lg border overflow-hidden ${isDark ? 'border-[#3E4145] bg-[#1A1B1D]' : 'border-slate-200 bg-slate-50'}`}>
@@ -1868,7 +1903,6 @@ export default function LogAnalyzer({ theme }) {
                 <div className={`flex flex-col items-center justify-center h-full ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>
                   <Loader2 size={32} className="mb-3 animate-spin text-purple-400" />
                   <p className="text-sm">{tr("AI 正在分析日志，请稍候…")}</p>
-                  <p className="text-xs mt-1">{tr("正在向 Agent AI 发送 {0} 条日志", { 0: filtered.length.toLocaleString(getLocale()) })}</p>
                 </div>
               ) : (
                 <div className={`flex flex-col items-center justify-center h-full ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>
@@ -1883,14 +1917,21 @@ export default function LogAnalyzer({ theme }) {
             {/* AI Input Bar */}
             {aiHistoryReadOnly && <div className={`border-t px-4 py-3 text-xs ${isDark ? 'border-[#3E4145] bg-amber-500/10 text-amber-300' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{tr("历史对话仅供查阅，不会作为新请求的上下文。开始新分析会清空当前对话视图，不影响已保存会话。")}<button type="button" onClick={onAiClear} className="ml-3 rounded border border-current px-2 py-1">{tr("开始新的分析")}</button>
             </div>}
+            <details className="shrink-0 overflow-y-auto border-t border-current/15 px-4 max-h-[60%]">
+            <summary className="cursor-pointer py-2 text-xs font-medium">{tr('补充要求（可选）')}</summary>
             <LogAnalysisComposer value={aiCustomPrompt} onPromptChange={setAiCustomPrompt} thinking={aiThinkingMode} onThinkingChange={setAiThinkingMode}
               busy={aiAnalyzing} state={analysisStates.at(-1)} hasAnswer={hasAnalysisAnswer} disabled={!filtered.length || analysisBlocked}
               readOnly={aiHistoryReadOnly} onSubmit={() => onAiAnalyze()} onStop={() => onAiStop().catch(failure => setAiError(failure.message))}
               theme={logTheme} isDark={isDark} />
+            </details>
+            {aiPanelOpen && <div className="shrink-0 border-t border-current/15 px-4 py-2">
+              <LogFilterHandoff rows={frozenScope?.rows ?? filtered} deviceId={frozenScope?.deviceId ?? captureDeviceId} sourceTruncated={frozenScope?.partial ?? snapshotTruncated} isDark={isDark}
+                disabled={!frozenScope && queryBlocked} label={tr('带到 AI 中心')} />
+            </div>}
             <div ref={setUsageTarget} className="flex min-h-0 max-h-[40%] flex-col overflow-hidden px-4 pb-2 empty:hidden" />
           </div>
-        </>
-      )}
+        </aside>
+      </div>
 
       {mcpHelpVisible && (
         <div
@@ -2122,7 +2163,7 @@ url = "http://127.0.0.1:${mcpPort}/mcp"`}
         onRetry={refreshVipStatus} onReturn={returnFromMembership}
         showToast={message => { setNoteType('info'); setNote(message); }}
         onActivated={activateMembership} />}
-      <AiOutboundPreviewHost isDark={isDark} usageTarget={usageTarget} usagePlacement="inline" usageHidden={focusMode} usageExpanded={viewPreferences.view.usageExpanded} onUsageExpandedChange={value => setViewField('usageExpanded', value)} />
+      <AiOutboundPreviewHost isDark={isDark} usageTarget={usageTarget} usagePlacement="inline" usageHidden={!aiPanelOpen} usageExpanded={viewPreferences.view.usageExpanded} onUsageExpandedChange={value => setViewField('usageExpanded', value)} />
     </div>
   );
 }

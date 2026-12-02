@@ -21,14 +21,17 @@ test('clicking an explicit workspace targets the correct subpage even when seria
   const apply = callback('components/SerialPanel.jsx', 'CallExpression', node =>
     node.callee.name === 'useEffect' && node.arguments[1]?.elements?.some(dep => dep?.name === 'navigationRequest') && node.arguments[0]);
   for (const [page, previous, target] of [['serial','ip-control','rs232'], ['serial','rs232','ip-control'], ['devices','rs232','terminal']]) {
-    let tab = page, request = null, workspace = { mode:previous, draft:'preserved' }, terminalOpened = false;
+    let tab = page, request = null, workspace = { mode:previous, draft:'preserved' };
+    const opened = [];
     vm.runInNewContext('(' + navigate + ')', { setSerialNavigation: value => {request=value;}, setActiveTab: next => {tab=next;} })(target);
     assert.equal(tab,'serial'); assert.equal(request.mode,target);
     const changes=[];
     vm.runInNewContext('(' + apply + ')', { navigationRequest:request, updateSerialWorkspace: change=>changes.push(change.mode),
-      setWorkspace: update=>{workspace=update(workspace);}, setTerminalOpened: v=>{terminalOpened=v;}, onNavigationHandled: fn=>{request=fn(request);} })();
+      setWorkspace: update=>{workspace=update(workspace);}, setRs232Opened: v=>{if(v) opened.push('rs232');},
+      setTerminalOpened: v=>{if(v) opened.push('terminal');}, setIpControlOpened: v=>{if(v) opened.push('ip-control');},
+      onNavigationHandled: fn=>{request=fn(request);} })();
     assert.deepEqual(changes,[target]); assert.equal(workspace.mode,target); assert.equal(workspace.draft,'preserved');
-    assert.equal(request,null); assert.equal(terminalOpened,target==='terminal');
+    assert.equal(request,null); assert.deepEqual(opened,[target]);
   }
 });
 

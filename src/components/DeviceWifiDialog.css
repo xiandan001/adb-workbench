@@ -115,6 +115,17 @@
 .wifi-nearby-header { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-height: 34px; margin-bottom: 8px; }
 .wifi-nearby-header > div { flex: 1; min-width: max-content; }
 .wifi-nearby-header h3, .wifi-connect-heading h3 { font-size: 14px; font-weight: 700; }
+.wifi-network-search {
+  display: flex; align-items: center; gap: 8px; min-height: 36px; margin-bottom: 8px; padding: 0 5px 0 10px;
+  border: 1px solid var(--wifi-edge); border-radius: 8px; background: var(--wifi-surface);
+}
+.wifi-network-search:focus-within { border-color: var(--wifi-accent); }
+.wifi-network-search > svg { flex: none; color: var(--wifi-muted); }
+.wifi-network-search > input { flex: 1; width: 100%; min-width: 0; padding: 7px 0; background: transparent; color: inherit; font-size: 13px; }
+.device-wifi-dialog .wifi-network-search > input:focus-visible { outline: none; }
+.wifi-network-search > input::placeholder { color: var(--wifi-muted); }
+.wifi-network-search > input::-webkit-search-cancel-button { display: none; }
+.wifi-network-search > button { width: 27px; height: 27px; }
 .wifi-utility-button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 9px; border: 1px solid var(--wifi-edge); border-radius: 8px; color: var(--wifi-accent); font-size: 12px; font-weight: 600; }
 .wifi-utility-button:enabled:hover { background: var(--wifi-surface); border-color: var(--wifi-accent); }
 .wifi-network-box { border: 1px solid var(--wifi-edge); border-radius: 11px; overflow: hidden; }

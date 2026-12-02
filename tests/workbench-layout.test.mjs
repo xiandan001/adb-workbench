@@ -53,10 +53,44 @@ test('sidebar uses compact and rail widths while full labels may wrap and naviga
 });
 test('center layout retains the main landmark and scopes one panel to the selected tab', () => {
   const app = read('src/App.jsx');
-  assert.match(app, /<WorkbenchCenterTabs center=\{activeCenter\} activeTab=\{activeTab\} onChange=\{selectCenterLeaf\}/);
+  const names = ['aiCenterActive', 'centerTabs', 'currentCenterTab'];
+  const initializers = new Map();
+  let onChange;
+  traverse(parse(app, { sourceType: 'module', plugins: ['jsx'] }), {
+    VariableDeclarator({ node }) {
+      if (names.includes(node.id.name)) initializers.set(node.id.name, app.slice(node.init.start, node.init.end));
+    },
+    JSXOpeningElement({ node }) {
+      if (node.name.name !== 'WorkbenchCenterTabs') return;
+      const props = new Map(node.attributes.map(attribute => [attribute.name?.name, attribute.value?.expression]));
+      assert.equal(props.get('center')?.name, 'centerTabs');
+      assert.equal(props.get('activeTab')?.name, 'currentCenterTab');
+      const callback = props.get('onChange');
+      onChange = app.slice(callback.start, callback.end);
+    },
+  });
+  const initialize = names.map(name => `const ${name} = ${initializers.get(name)};`).join('\n');
+  const model = (activeCenter, activeTab, aiWorkspaceMode) => runInNewContext(initialize + '\n({centerTabs, currentCenterTab})',
+    { activeCenter, activeTab, aiWorkspaceMode, tr: label => label });
+  const testCenter = { id: 'test-center' }, aiCenter = { id: 'ai-center' };
+  assert.equal(model(testCenter, 'tasks').centerTabs, testCenter);
+  assert.equal(model(testCenter, 'tasks').currentCenterTab, 'tasks');
+  assert.equal(model(undefined, 'devices').centerTabs, undefined);
+  assert.deepEqual(Array.from(model(aiCenter, 'ai-workspace', 'analysis').centerTabs.pages, page => page.id), ['ai-analysis', 'ai-task', 'ai-tools']);
+  assert.equal(model(aiCenter, 'ai-workspace', 'analysis').currentCenterTab, 'ai-analysis');
+  assert.equal(model(aiCenter, 'ai-workspace', 'task').currentCenterTab, 'ai-task');
+  assert.equal(model(aiCenter, 'ai-tools', 'task').currentCenterTab, 'ai-tools');
+
+  const modes = [], modeRequests = [], routes = [];
+  const change = runInNewContext(`(${onChange})`, { setAiWorkspaceMode: mode => modes.push(mode),
+    setAiWorkspaceModeRequest: ({ mode }) => modeRequests.push(mode), selectCenterLeaf: page => routes.push(page) });
+  for (const page of ['ai-task', 'ai-analysis', 'ai-tools', 'tasks']) change(page);
+  assert.deepEqual(modes, ['task', 'analysis']);
+  assert.deepEqual(modeRequests, modes);
+  assert.deepEqual(routes, ['ai-workspace', 'ai-workspace', 'ai-tools', 'tasks']);
   assert.match(app, /<main ref=\{mainRef\}/);
   assert.match(app, /id=\{activeCenter \? 'workbench-center-panel' : undefined\} role=\{activeCenter \? 'tabpanel' : undefined\}/);
-  assert.match(app, /aria-labelledby=\{activeCenter \? `workbench-center-tab-\$\{activeTab\}` : undefined\}/);
+  assert.match(app, /aria-labelledby=\{activeCenter \? `workbench-center-tab-\$\{currentCenterTab\}` : undefined\}/);
 });
 test('sidebar modes share navigation geometry while retaining readable expanded labels', () => {
   const sidebar = 'src/styles/workbenchSidebar.css';

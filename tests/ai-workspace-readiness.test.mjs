@@ -49,7 +49,7 @@ test('analysis accepts each alternative material and separates stale selections 
   const initial = { ...newCase('analysis'), question: 'Analyze' };
   const available = new Set(['current-log']);
   assert.deepEqual(workspaceReadiness(initial, context).missing, ['source']);
-  for (const material of [{ sourceIds: ['current-log'] }, { text: 'local text' }, { contextRef: {} }, { handoffId: 'fixture' }, { basketItems: [{ id: 'fixture' }] }]) {
+  for (const material of [{ sourceIds: ['current-log'] }, { text: 'local text' }, { contextRef: {} }, { handoffId: 'fixture' }, { basketItems: [{ id: 'fixture' }], basketItemIds: ['fixture'] }]) {
     assert.deepEqual(workspaceReadiness({ ...initial, ...material }, context).missing, []);
     assert.equal(workspaceHasAlternateEvidence({ ...initial, ...material }, available), !material.text);
   }

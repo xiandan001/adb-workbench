@@ -1,14 +1,15 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, Copy, Pause, Play, Save, Trash2, X } from 'lucide-react';
+import { ChevronDown, Copy, Pause, Play, X } from 'lucide-react';
 import SelectMenu from './SelectMenu';
 import { formatAscii, formatHex } from '../shared/serialFormat';
 import { SERIAL_VIEW_LIMIT } from '../shared/serialWorkspace';
 import { SUPPORTED_LOCALES } from '../shared/localeStore';
 import SerialTransactionsView from './SerialTransactionsView.jsx';
-import { serialTransactionRecord } from '../shared/serialTransactions.js';
-import useRs232ProtocolMemory from '../shared/useRs232ProtocolMemory.js';
-import { getRs232MemoryScope, setRs232MemoryViewMode } from '../shared/rs232ProtocolMemory.js';
+import SerialRecordTabs from './SerialRecordTabs.jsx';
+import ResultActionsMenu from './ResultActionsMenu.jsx';
+import { serialTransactionRecord, serialTxTimeoutLabel } from '../shared/serialTransactions.js';
+import useSerialRecordView from '../shared/useSerialRecordView.js';
 
 const ROW_HEIGHT = 56;
 const VIEW_HEIGHT = 308;
@@ -24,6 +25,19 @@ const preview = value => [...String(value || '').slice(0, 240)].map(character =>
   const code = character.charCodeAt(0);
   return (code < 32 && ![9, 10, 13].includes(code)) || code === 127 ? `\\x${code.toString(16).padStart(2, '0')}` : character;
 }).join('');
+
+function resolveSerialRecord(entries, id, sessionId) {
+  const entry = serialTransactionRecord(entries, id);
+  return entry && (!sessionId || entry.sessionId === sessionId) ? entry : undefined;
+}
+
+function focusSerialRecord(node, id, top) {
+  if (!node) return false;
+  node.scrollTop = top;
+  const row = node.querySelector(`[data-serial-entry-id="${id}"]`);
+  row?.focus({ preventScroll: true });
+  return Boolean(row);
+}
 
 function SerialEntryDetail({ entry, mode, theme, onClose, onCopy }) {
   useLocale();
@@ -45,44 +59,96 @@ function SerialEntryDetail({ entry, mode, theme, onClose, onCopy }) {
   </dialog>;
 }
 
-export default function SerialDataView({ theme, isDark, snapshot, receiveMode, onMode, following, onFollowing, onSave, onClear, saving, busy, showToast, memoryScope = { workspace: 'rs232', schemeId: '' } }) {
+export default function SerialDataView({ theme, isDark, snapshot, receiveMode, onMode, following, onFollowing, onSave, onClear, saving, busy, showToast, extraActions, active = true }) {
   useLocale();
   const id = useId();
   const scrollRef = useRef(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [detailId, setDetailId] = useState(null);
-  const [highlightedId, setHighlightedId] = useState(null);
-  const pendingJump = useRef(null);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const memory = useRs232ProtocolMemory(), viewMode = getRs232MemoryScope(memory.value, memoryScope).viewMode;
+  const [detailRef, setDetailRef] = useState(null);
+  const [highlighted, setHighlighted] = useState(null);
+  const pendingJump = useRef(null), live = useRef(null), clearAnchor = useRef(null);
+  const [confirmClear, setConfirmClear] = useState(null);
+  const { container, viewMode, wide, setViewMode } = useSerialRecordView();
+  if (!active && detailRef) setDetailRef(null);
+  if (!active && confirmClear) setConfirmClear(null);
   const transactions = snapshot.transactions || [];
   const entries = snapshot.entries;
-  const detail = detailId === null ? null : entries.find(entry => entry.id === detailId);
-  const focused = highlightedId === null ? undefined : serialTransactionRecord(entries, highlightedId);
-  const showRaw = viewMode !== 'transactions' || Boolean(focused);
+  const owner = snapshot.sessionId;
+  const detail = detailRef && detailRef.owner === owner ? resolveSerialRecord(entries, detailRef.id, detailRef.sessionId) : undefined;
+  const focused = highlighted && highlighted.owner === owner ? resolveSerialRecord(entries, highlighted.id, highlighted.sessionId) : undefined;
+  const highlightedId = focused?.id;
+  const showRaw = viewMode !== 'transactions';
   const showReply = viewMode !== 'raw';
+  const rxVerdicts = new Map(), rxAcknowledged = new Set(), txTimeouts = new Map();
+  if (showRaw) for (const item of transactions) {
+    const { sessionId, txRecordId, rxRecordId, ackRecordId, protocol, status, writeState, replyCheck } = item;
+    if (!sessionId || writeState !== 'written') continue;
+    if (Number.isSafeInteger(txRecordId) && txRecordId > 0) {
+      const timeout = serialTxTimeoutLabel(item);
+      if (timeout) txTimeouts.set(`${sessionId}:${txRecordId}`, timeout);
+    }
+    if (protocol === 'tcl' && Number.isSafeInteger(ackRecordId) && ackRecordId > 0 && status !== 'ambiguous') {
+      rxAcknowledged.add(`${sessionId}:${ackRecordId}`);
+    }
+    if (Number.isSafeInteger(rxRecordId) && rxRecordId > 0 && (status === 'matched' || protocol === 'tcl' && status === 'result')
+      && (replyCheck?.status === 'pass' || replyCheck?.status === 'fail')) {
+      rxVerdicts.set(`${sessionId}:${rxRecordId}`, replyCheck.status);
+    }
+  }
   const maximumScroll = Math.max(0, entries.length * ROW_HEIGHT - VIEW_HEIGHT);
   const visibleTop = following ? maximumScroll : Math.min(scrollTop, maximumScroll);
   const start = Math.max(0, Math.floor(visibleTop / ROW_HEIGHT) - 3);
   const rows = entries.slice(start, start + Math.ceil(VIEW_HEIGHT / ROW_HEIGHT) + 7);
   const button = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
+  const clearCurrent = confirmClear && confirmClear.owner === owner && resolveSerialRecord(entries, confirmClear.id, confirmClear.sessionId);
+
+  useLayoutEffect(() => {
+    live.current = active ? snapshot : null;
+    if (!active) clearAnchor.current = null;
+    return () => { live.current = null; };
+  }, [active, snapshot]);
 
   useLayoutEffect(() => {
     const node = scrollRef.current;
-    if (!node) return;
-    if (pendingJump.current !== null) { node.scrollTop = pendingJump.current; pendingJump.current = null; }
+    if (!active || !node) return;
+    if (pendingJump.current !== null) {
+      const target = pendingJump.current;
+      pendingJump.current = null;
+      if (target.owner === owner && resolveSerialRecord(entries, target.id, target.sessionId)) focusSerialRecord(node, target.id, target.top);
+    }
     else if (following) node.scrollTop = node.scrollHeight;
-  }, [entries, following, showRaw, scrollTop]);
+  }, [active, entries, following, showRaw, scrollTop, owner, highlightedId]);
 
-  const locateRecord = recordId => {
-    const entry = serialTransactionRecord(entries, recordId);
+  const locateRecord = (recordId, sessionId) => {
+    const current = live.current;
+    if (!current || current.sessionId !== owner) return;
+    const entry = resolveSerialRecord(current.entries, recordId, sessionId);
     if (!entry) return;
-    const targetTop = Math.max(0, Math.min(entries.indexOf(entry) * ROW_HEIGHT - ROW_HEIGHT, maximumScroll));
-    if (scrollRef.current) scrollRef.current.scrollTop = targetTop;
-    else pendingJump.current = targetTop;
+    const maxScroll = Math.max(0, current.entries.length * ROW_HEIGHT - VIEW_HEIGHT);
+    const targetTop = Math.max(0, Math.min(current.entries.indexOf(entry) * ROW_HEIGHT - ROW_HEIGHT, maxScroll));
+    const target = { id: recordId, sessionId: entry.sessionId, owner };
+    pendingJump.current = focusSerialRecord(scrollRef.current, recordId, targetTop) ? null : { ...target, top: targetTop };
     setScrollTop(targetTop);
-    setHighlightedId(recordId);
+    setHighlighted(target);
+    if (viewMode === 'transactions') setViewMode('raw');
     if (following) onFollowing(false);
+  };
+
+  const openClear = () => {
+    const current = live.current;
+    if (!current || current.sessionId !== owner || busy) return;
+    const entry = current.entries.at(-1);
+    if (!entry) return;
+    const anchor = { id: entry.id, sessionId: entry.sessionId, owner };
+    clearAnchor.current = anchor;
+    setConfirmClear(anchor);
+  };
+  const closeClear = () => { clearAnchor.current = null; setConfirmClear(null); };
+  const submitClear = () => {
+    const current = live.current;
+    if (busy || !current || !confirmClear || clearAnchor.current !== confirmClear || current.sessionId !== confirmClear.owner
+      || !resolveSerialRecord(current.entries, confirmClear.id, confirmClear.sessionId)) return;
+    closeClear(); onClear();
   };
 
   const copy = async value => {
@@ -90,29 +156,51 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
     catch { showToast?.(tr("复制失败，请选择内容后手动复制")); }
   };
 
-  return <div className="serial-records space-y-3">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium">{tr("收发记录")}</h3><label className="sr-only" htmlFor={`${id}-receive`}>{tr("接收显示格式")}</label><SelectMenu id={`${id}-receive`} isDark={isDark} compact value={receiveMode} onChange={onMode} options={[{ value: 'text', label: tr("文本 UTF-8") }, { value: 'hex', label: 'HEX' }, { value: 'ascii', label: 'ASCII（7-bit）' }]} className="w-36" /></div>
-      <div className="flex flex-wrap gap-1.5"><button type="button" onClick={() => onFollowing(!following)} className={button} aria-pressed={!following}>{following ? <Pause size={13} /> : <Play size={13} />}{following ? tr("暂停滚动") : tr("恢复跟随")}</button><button type="button" onClick={onSave} disabled={!entries.length || busy} className={button}><Save size={13} />{saving ? tr("保存中…") : tr("保存当前记录")}</button><button type="button" onClick={() => setConfirmClear(true)} disabled={!entries.length || busy} className={button}><Trash2 size={13} />{tr("清空记录")}</button></div>
+  return <section ref={container} className="serial-records min-w-0 space-y-2" aria-label={tr('收发记录')}>
+    <div className="serial-record-toolbar flex min-w-0 flex-wrap items-center gap-2">
+      <SerialRecordTabs label={tr('串口记录视图')} viewMode={viewMode} wide={wide} responseCount={transactions.length} theme={theme} isDark={isDark}
+        onViewMode={value => { setHighlighted(null); pendingJump.current = null; setViewMode(value); }} />
+      {showRaw && <div className="ml-auto flex min-w-0 items-center"><label className="sr-only" htmlFor={`${id}-receive`}>{tr("接收显示格式")}</label><SelectMenu id={`${id}-receive`} isDark={isDark} compact value={receiveMode} onChange={onMode} options={[{ value: 'text', label: tr("文本 UTF-8") }, { value: 'hex', label: 'HEX' }, { value: 'ascii', label: 'ASCII（7-bit）' }]} className="w-32" /></div>}
+      {entries.length > 0 && extraActions}
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <button type="button" onClick={() => onFollowing(!following)} className={button} aria-pressed={!following}>{following ? <Pause size={13} /> : <Play size={13} />}{following ? tr("暂停滚动") : tr("恢复跟随")}</button>
+        <ResultActionsMenu isDark={isDark} disabled={!active} actions={[
+          { id: 'save', label: tr('保存当前记录'), disabled: !entries.length || busy || Boolean(clearCurrent), onSelect: () => { if (live.current?.sessionId === owner && live.current?.entries.length) return onSave(); } },
+          { id: 'clear', label: tr('清空记录'), disabled: !entries.length || busy || Boolean(clearCurrent), danger: true, onSelect: openClear },
+        ]} />
+      </div>
     </div>
-    <div className="flex flex-wrap items-center gap-2 text-xs"><div role="group" aria-label={tr('串口记录视图')} className="inline-flex flex-wrap rounded-lg border border-slate-400/20 p-0.5">{[['desk', tr('协议应答台')], ['raw', tr('原始收发')], ['transactions', tr('命令响应')]].map(([value, label]) => <button key={value} type="button" aria-pressed={viewMode === value} onClick={() => { setHighlightedId(null); pendingJump.current = null; memory.update(current => setRs232MemoryViewMode(current, memoryScope, value)); }} className={`rounded-md px-2.5 py-1 ${viewMode === value ? 'bg-emerald-500/15 text-emerald-500' : theme.textMuted}`}>{label}{value === 'transactions' && transactions.length ? ` ${transactions.length}` : ''}</button>)}</div></div>
-    {memory.error && <p role="alert" className="text-xs text-amber-500">{memory.error}</p>}
-    {confirmClear && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs"><span className="flex-1 basis-64">{tr("清空后无法恢复，请先保存。只清理当前记录和统计，不发送命令或清理硬件缓冲。")}</span><button type="button" disabled={busy} onClick={() => { setConfirmClear(false); onClear(); }} className="rounded bg-amber-600 px-3 py-1.5 text-white disabled:opacity-40">{tr("确认清空")}</button><button type="button" onClick={() => setConfirmClear(false)} className={button}>{tr("取消")}</button></div>}
+    {saving && <p role="status" className="text-xs">{tr('保存中…')}</p>}
+    {active && confirmClear && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs"><span className="flex-1 basis-64">{clearCurrent ? tr("清空后无法恢复，请先保存。只清理当前记录和统计，不发送命令或清理硬件缓冲。") : tr('收发记录已变化，请核对当前会话后重试。')}</span>{clearCurrent && <button type="button" disabled={busy} onClick={submitClear} className="rounded bg-amber-600 px-3 py-1.5 text-white disabled:opacity-40">{tr("确认清空")}</button>}<button type="button" onClick={closeClear} className={button}>{tr("取消")}</button></div>}
     <div className="serial-record-panes" data-split={showRaw && showReply}>
-    {showRaw && <section aria-label={tr('原始收发')} className="min-w-0 space-y-2"><h4 className="text-xs font-medium">{tr('原始收发')}</h4><div ref={scrollRef} role="region" aria-label={tr("串口收发记录")} tabIndex={0} style={{ height: VIEW_HEIGHT }} onScroll={event => { const element = event.currentTarget; setScrollTop(element.scrollTop); if (following && element.scrollHeight - element.scrollTop - element.clientHeight > ROW_HEIGHT) onFollowing(false); }} className={`overflow-auto rounded-lg border ${theme.input}`}>
+    {showRaw && <section aria-label={tr('原始收发')} className="min-w-0 space-y-2">{showReply && <h4 className="text-xs font-medium">{tr('原始收发')}</h4>}<div ref={scrollRef} role="region" aria-label={tr("串口收发记录")} tabIndex={0} style={{ height: VIEW_HEIGHT }} onScroll={event => { if (!active) return; const element = event.currentTarget; setScrollTop(element.scrollTop); if (following && element.scrollHeight - element.scrollTop - element.clientHeight > ROW_HEIGHT) onFollowing(false); }} className={`serial-record-viewport overflow-auto rounded-lg border ${theme.input}`}>
       {!entries.length ? <div className={`flex h-full items-center justify-center px-5 text-center text-xs ${theme.textMuted}`}>{tr("暂无收发数据。连接串口后开始接收；发送操作不会自动执行。")}</div> : <div style={{ height: entries.length * ROW_HEIGHT, position: 'relative' }}>
-        {rows.map((entry, index) => <button type="button" key={entry.id} data-serial-entry-id={entry.id} data-serial-entry-kind={entry.kind || 'raw'} data-serial-entry-protocol={entry.protocol || ''} onClick={() => setDetailId(entry.id)} style={{ height: ROW_HEIGHT, top: (start + index) * ROW_HEIGHT, position: 'absolute' }} className={`left-0 w-full min-w-0 border-b border-slate-400/15 px-3 py-2 text-left hover:bg-slate-400/10 ${entry.id === highlightedId ? 'bg-emerald-500/15 ring-1 ring-inset ring-emerald-500/70' : ''}`} aria-current={entry.id === highlightedId ? 'true' : undefined} aria-label={tr("查看 {0} 记录 {1}", { 0: directionLabel(entry.direction), 1: entry.id })}>
-          <span className={`flex items-center gap-2 text-[11px] ${theme.textMuted}`}><span className={`shrink-0 font-semibold ${entry.direction === 'RX' ? 'text-emerald-500' : 'text-sky-500'}`}>{directionLabel(entry.direction)}</span><span className="shrink-0">{timeFormat.format(entry.time)}</span><span className="truncate">{entry.path}</span><span className="shrink-0">{entry.bytes} B</span>{recordLabel(entry) && <span className={`shrink-0 ${entry.kind === 'frame' ? 'text-emerald-500' : entry.kind === 'pending' ? 'text-amber-500' : ''}`}>{recordLabel(entry)}</span>}<ChevronDown size={12} className="ml-auto shrink-0 -rotate-90" /></span>
-          <span className="mt-1 block truncate font-mono text-xs">{preview(entryContent(entry, entry.id === highlightedId ? 'hex' : receiveMode, true)) || tr("（无完整文本，切换 HEX 查看）")}</span>
-        </button>)}
+        {rows.map((entry, index) => {
+          const recordKey = entry.sessionId ? `${entry.sessionId}:${entry.id}` : '';
+          const rxKey = entry.direction === 'RX' ? recordKey : '';
+          const timeout = entry.direction === 'TX' ? txTimeouts.get(recordKey) : undefined;
+          const acknowledged = rxAcknowledged.has(rxKey);
+          const verdict = acknowledged ? undefined : rxVerdicts.get(rxKey);
+          const label = acknowledged ? tr('已接收') : verdict?.toUpperCase();
+          return <button type="button" key={entry.id} data-serial-entry-id={entry.id} data-serial-entry-kind={entry.kind || 'raw'} data-serial-entry-protocol={entry.protocol || ''} onClick={() => setDetailRef({ id: entry.id, sessionId: entry.sessionId, owner })} style={{ height: ROW_HEIGHT, top: (start + index) * ROW_HEIGHT, position: 'absolute' }} className={`left-0 w-full min-w-0 border-b border-slate-400/15 px-3 text-left hover:bg-slate-400/10 ${timeout ? 'py-1.5' : 'py-2'} ${entry.id === highlightedId ? 'bg-emerald-500/15 ring-1 ring-inset ring-emerald-500/70' : ''}`} aria-current={entry.id === highlightedId ? 'true' : undefined} aria-label={tr("查看 {0} 记录 {1}", { 0: directionLabel(entry.direction), 1: entry.id }) + (label || timeout ? ` · ${label || timeout}` : '')}>
+            <span className={`flex items-center gap-2 text-[11px] ${timeout ? 'leading-[14px]' : ''} ${theme.textMuted}`}><span className={`shrink-0 font-semibold ${entry.direction === 'RX' ? 'text-emerald-500' : 'text-sky-500'}`}>{directionLabel(entry.direction)}</span><span className="shrink-0">{timeFormat.format(entry.time)}</span><span className="truncate">{entry.path}</span><span className="shrink-0">{entry.bytes} B</span>{recordLabel(entry) && <span className={`shrink-0 ${entry.kind === 'frame' ? 'text-emerald-500' : entry.kind === 'pending' ? 'text-amber-500' : ''}`}>{recordLabel(entry)}</span>}
+              {label && <span data-serial-rx-acknowledged={acknowledged ? 'true' : undefined} data-serial-rx-check-status={verdict} className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-white ${acknowledged ? 'bg-slate-600' : verdict === 'pass' ? 'bg-emerald-700' : 'bg-red-700'}`}>{label}</span>}
+              <ChevronDown size={12} className="ml-auto shrink-0 -rotate-90" />
+            </span>
+            <span className={`block truncate font-mono text-xs ${timeout ? 'leading-[14px]' : 'mt-1'}`}>{preview(entryContent(entry, entry.id === highlightedId ? 'hex' : receiveMode, true)) || tr("（无完整文本，切换 HEX 查看）")}</span>
+            {timeout && <span data-serial-tx-timeout="true" className={`block truncate text-[11px] font-medium leading-[14px] ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>{timeout}</span>}
+          </button>;
+        })}
       </div>}
     </div>{focused && <p role="status" className="text-xs text-emerald-500">{tr('已定位到原始记录 {0}（HEX）', { 0: focused.id })}</p>}</section>}
-    {showReply && <section aria-label={tr('命令响应')} className="min-w-0 space-y-2"><h4 className="text-xs font-medium">{tr('命令响应')}</h4><SerialTransactionsView transactions={transactions} entries={entries} following={following} theme={theme} onRecord={locateRecord} onFollowing={onFollowing} /></section>}
+    {showReply && <section aria-label={tr('命令响应')} className="min-w-0 space-y-2">{showRaw && <h4 className="text-xs font-medium">{tr('命令响应')}</h4>}<SerialTransactionsView transactions={transactions} entries={entries} following={following} theme={theme} onRecord={locateRecord} onFollowing={onFollowing} active={active} resolveRecord={(recordId, sessionId) => resolveSerialRecord(entries, recordId, sessionId)} /></section>}
     </div>
     <div className={`flex flex-wrap justify-between gap-1 text-[11px] ${theme.textMuted}`}><span>{tr("接收 ")}{snapshot.rxBytes.toLocaleString(getLocale())}{tr(" B · 发送 ")}{snapshot.txBytes.toLocaleString(getLocale())}{tr(" B · 缓存 ")}{entries.length}{tr(" 条")}{snapshot.unsaved ? tr(" · 有未保存记录") : ''}</span><span>{following ? tr("跟随最新") : tr("已暂停滚动，仍持续接收")}{tr(" · 点击记录查看完整内容")}</span></div>
     {snapshot.evicted > 0 && <p role="status" className="text-xs text-amber-500">{tr("仅保留最近记录，较早的 {0} 条记录已移出缓存；保存仅包含当前缓存。", { 0: snapshot.evicted })}</p>}
-    <p className={`text-[11px] ${theme.textMuted}`}>{tr("收发记录上限：{0} 条 / {1} MiB 原始字节；超限后保留最近记录。", { 0: SERIAL_VIEW_LIMIT.toLocaleString(getLocale()), 1: 64 })}</p>
-    <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr("AB 响应按长度与 CRC 校验分行，FE / XBHCMD 按长度、固定标识与包尾校验分行；未识别数据保留原样。")}{receiveMode === 'ascii' ? tr("ASCII 将不可见或高位字节显示为转义，原始数据保持不变。") : tr("文本不可读时可切换 HEX 查看原始字节。")}</p>
-    {detail && <SerialEntryDetail entry={detail} mode={detail.id === highlightedId ? 'hex' : receiveMode} theme={theme} onClose={() => setDetailId(null)} onCopy={copy} />}
-  </div>;
+    <details className={`text-[11px] leading-5 ${theme.textMuted}`}><summary className="cursor-pointer">{tr('记录说明')}</summary>
+      <p>{tr("收发记录上限：{0} 条 / {1} MiB 原始字节；超限后保留最近记录。", { 0: SERIAL_VIEW_LIMIT.toLocaleString(getLocale()), 1: 64 })}</p>
+      <p>{tr("AB 响应按长度与 CRC 校验分行，FE / XBHCMD 按长度、固定标识与包尾校验分行；未识别数据保留原样。")}{receiveMode === 'ascii' ? tr("ASCII 将不可见或高位字节显示为转义，原始数据保持不变。") : tr("文本不可读时可切换 HEX 查看原始字节。")}</p>
+    </details>
+    {active && detail && <SerialEntryDetail entry={detail} mode={detail.id === highlightedId ? 'hex' : receiveMode} theme={theme} onClose={() => setDetailRef(null)} onCopy={copy} />}
+  </section>;
 }

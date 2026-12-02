@@ -37,14 +37,17 @@ test('clipboard builds original raw records in yielding batches and rejects over
   await assert.rejects(buildLogClipboardText([{ raw: '超'.repeat(100) }], { maxBytes: 200 }), /8 MiB/); assert.equal(rows[0].raw, 'raw 0\r\n原文');
 });
 test('the actual advanced PID input callback accepts decimal digits and rejects malformed/out-of-range values', () => {
-  const source = fs.readFileSync(new URL('../src/components/LogAnalyzer.jsx', import.meta.url), 'utf8'); let handler;
-  traverseModule.default(parse(source, { sourceType: 'module', plugins: ['jsx'] }), { JSXAttribute(path) {
+  const source = fs.readFileSync(new URL('../src/components/LogWorkbenchFilters.jsx', import.meta.url), 'utf8'); let handler, parseValue, updateField;
+  traverseModule.default(parse(source, { sourceType: 'module', plugins: ['jsx'] }), {
+    FunctionDeclaration({ node }) { if (node.id?.name === 'filterValue') parseValue = source.slice(node.start, node.end); },
+    VariableDeclarator({ node }) { if (node.id.name === 'update') updateField = source.slice(node.init.start, node.init.end); },
+    JSXAttribute(path) {
     if (path.node.name.name !== 'onChange' || path.node.value?.type !== 'JSXExpressionContainer') return;
     const expression = path.node.value.expression, text = source.slice(expression.start, expression.end);
-    if (text.includes("field === 'pid'")) handler = text;
+    if (text.includes('update(field, event.target.value)')) handler = text;
   } });
-  assert.ok(handler); let filter = { pkg: 'com.existing' };
-  const input = new Function('field', 'setFilter', `return (${handler})`)('pid', update => { filter = update(filter); });
+  assert.ok(handler && parseValue && updateField); let filter = { pkg: 'com.existing' };
+  const input = new Function('field', 'onFilter', `${parseValue}\nconst update = ${updateField};\nreturn (${handler});`)('pid', update => { filter = update(filter); });
   input({ target: { value: '123' } }); assert.equal(filter.pid, 123); assert.equal(filter.pkg, 'com.existing');
   for (const value of ['', '12x', '-1', '2147483648', '999999999999999999999999']) { input({ target: { value } }); assert.equal(filter.pid, undefined); }
 });

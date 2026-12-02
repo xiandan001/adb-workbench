@@ -1,12 +1,13 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
 import { useMemo, useRef, useEffect, useLayoutEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { History, Save, Search, Pencil, Trash2, X } from 'lucide-react';
 import SelectMenu from './SelectMenu';
 import { filterLogSessions } from '../shared/logMarkers';
 import { freezeLogSnapshot, saveBeforeRestore } from '../shared/logSessionWorkflow';
 import LogSessionComparison from './LogSessionComparison';
 
-export default function LogSessionManager({ isDark, disabled = false, canRestore = !disabled, sourceIdentity, getSnapshot, onRestore, onSaved, onMessage, entryCount, truncated, markerCount = 0, hasUnsaved = false, defaultName = '' }) {
+export default function LogSessionManager({ isDark, disabled = false, canRestore = !disabled, sourceIdentity, getSnapshot, onRestore, onSaved, onMessage, entryCount, truncated, markerCount = 0, hasUnsaved = false, defaultName = '', portalDialog = false, returnFocus }) {
   const locale = useLocale();
   const [mode, setMode] = useState('');
   const [name, setName] = useState('');
@@ -26,12 +27,16 @@ export default function LogSessionManager({ isDark, disabled = false, canRestore
   const visibleSessions = useMemo(() => { void locale; return filterLogSessions(sessions, query, period); }, [sessions, query, period, locale]);
   const panel = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-300 text-slate-800';
   const button = `rounded-lg border px-2.5 py-1.5 text-xs disabled:opacity-40 ${panel}`;
+  const trigger = portalDialog ? 'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-slate-400/10 disabled:opacity-40' : `${button} flex items-center gap-1`;
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (mode && !dialog?.open) dialog?.showModal();
-    if (!mode && dialog?.open) dialog.close();
-  }, [mode]);
+    if (!mode && dialog?.open) {
+      dialog.close();
+      if (portalDialog) returnFocus?.();
+    }
+  }, [mode, portalDialog, returnFocus]);
   useEffect(() => {
     alive.current = true;
     const lifetime = epoch;
@@ -109,13 +114,8 @@ export default function LogSessionManager({ isDark, disabled = false, canRestore
     finally { if (ticket === epoch.current) { flight.current = false; activeRequest.current = ''; if (alive.current) setBusy(false); } }
   }
 
-  return (
+  const dialogs = (
     <>
-      <button type="button" className={`${button} flex items-center gap-1`} disabled={disabled || (!entryCount && !markerCount)} onClick={() => {
-        epoch.current++; setMode('save'); setName(suggestedName()); setError('');
-      }} title={tr("保存已加载的原始日志、问题标记、过滤条件和 AI 对话")}><Save size={13} />{tr("保存会话")}</button>
-      <button type="button" className={`${button} flex items-center gap-1`} disabled={disabled} onClick={openHistory}><History size={13} />{tr("历史会话")}</button>
-      {hasUnsaved && <span className="text-xs text-amber-500" role="status">{tr('有未保存更改')}</span>}
       <dialog ref={dialogRef} onCancel={event => { event.preventDefault(); close(); }}
         aria-label={mode === 'save' ? tr("保存分析会话") : tr("恢复分析会话")} className={`m-auto w-[min(42rem,94vw)] max-h-[85vh] overflow-y-auto rounded-xl border p-5 shadow-2xl backdrop:bg-black/50 ${panel}`}>
         <div className="mb-4 flex items-center justify-between">
@@ -173,4 +173,13 @@ export default function LogSessionManager({ isDark, disabled = false, canRestore
       {comparison && <LogSessionComparison isDark={isDark} request={comparison} onClose={() => setComparison(null)} />}
     </>
   );
+
+  return <>
+    <button type="button" className={trigger} disabled={disabled || (!entryCount && !markerCount)} onClick={() => {
+      epoch.current++; setMode('save'); setName(suggestedName()); setError('');
+    }} title={tr("保存已加载的原始日志、问题标记、过滤条件和 AI 对话")}><Save size={13} />{tr("保存会话")}</button>
+    <button type="button" className={trigger} disabled={disabled} onClick={openHistory}><History size={13} />{tr("历史会话")}</button>
+    {hasUnsaved && !portalDialog && <span className="text-xs text-amber-500" role="status">{tr('有未保存更改')}</span>}
+    {portalDialog ? createPortal(dialogs, document.body) : dialogs}
+  </>;
 }

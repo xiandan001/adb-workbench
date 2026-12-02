@@ -2,6 +2,7 @@ import { useCallback, useState, useEffect, useRef, useMemo, lazy, Suspense } fro
 import { RefreshCw, Smartphone, Settings, Camera, RotateCcw, Wifi, Loader2, FolderOpen, Download, Folder, Package, Copy, X, Trash2, Palette, History, Video, DownloadCloud, CheckCircle2, AlertCircle, Lock, ClipboardCheck, Gauge, ClipboardList, ShieldCheck, ArrowLeft, Search, Star, MessageSquare } from 'lucide-react';
 import './index.css';
 import './styles/workbenchLayout.css';
+import './styles/mainWindowDivider.css';
 import './styles/preferences.css';
 import brandIcon from '../assets/brand/icon-128.png';
 import themes from './data/themes';
@@ -109,6 +110,15 @@ function App() {
   const [navigation, setNavigation] = useState(readInitialNavigation);
   const { activeTab, sshVisited, aiToolsVisited, aiVisited } = navigation;
   const activeCenter = getWorkbenchCenter(activeTab);
+  const [aiWorkspaceMode, setAiWorkspaceMode] = useState('analysis');
+  const [aiWorkspaceModeRequest, setAiWorkspaceModeRequest] = useState(null);
+  const aiCenterActive = activeCenter?.id === 'ai-center';
+  const centerTabs = aiCenterActive ? { ...activeCenter, pages: [
+    { id: 'ai-analysis', label: tr('分析问题') },
+    { id: 'ai-task', label: tr('生成测试') },
+    { id: 'ai-tools', label: tr('工具管理') },
+  ] } : activeCenter;
+  const currentCenterTab = aiCenterActive && activeTab === 'ai-workspace' ? (aiWorkspaceMode === 'task' ? 'ai-task' : 'ai-analysis') : activeTab;
   const rememberedCenterPages = useRef(null);
   useEffect(() => {
     const previous = rememberedCenterPages.current ?? readWorkbenchCenterPages();
@@ -1558,7 +1568,8 @@ function App() {
       type: connected ? 'info' : 'error',
       title: connected ? tr('网络 ADB 连接成功') : tr('网络 ADB 连接失败'),
       message: connected ? tr('网络 ADB 已连接。') : tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。'),
-      detail: tr('目标地址：{0}', { 0: address })
+      detail: tr('目标地址：{0}', { 0: address }),
+      ...(connected && { autoDismissMs: 2000 })
     }).then(() => requestAnimationFrame(() => {
       if (opener?.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
     }));
@@ -1690,7 +1701,7 @@ function App() {
   return (
     <>
     <MainWindowTitleBar theme={t} ready={customThemesLoaded || Object.hasOwn(themes, currentTheme)} />
-    <div className={`workbench-shell ${mainTitleBar ? 'workbench-window-chrome' : ''} flex h-screen select-none ${isDarkTheme(t) ? 'bg-[#202124] text-[#E8EAED]' : 'bg-slate-50 text-slate-900'}`}>
+    <div data-workbench-tone={isDark ? 'dark' : 'light'} className={`workbench-shell ${mainTitleBar ? 'workbench-window-chrome' : ''} flex h-screen select-none ${isDarkTheme(t) ? 'bg-[#202124] text-[#E8EAED]' : 'bg-slate-50 text-slate-900'}`}>
       <AppMessageDialogHost theme={t} isDark={isDark} />
       <AiOutboundPreviewHost isDark={isDark} usageTarget={activeTab === 'ai-workspace' ? aiUsageTarget : null}
         usageHidden={activeTab === 'ai-workspace' && !aiUsageTarget} />
@@ -1954,16 +1965,23 @@ function App() {
             </div>
           )}
           <LanguageLoadNotice />
-          {['devices', 'troubleshoot', 'quality', 'tasks', 'performance', 'ai-workspace', 'artifacts'].includes(activeTab) &&
+          {['devices', 'troubleshoot', 'quality', 'tasks', 'performance', 'artifacts'].includes(activeTab) &&
             <WorkbenchContextBar devices={deviceCards} activeDevice={activeDevice} deviceNames={deviceNames} onDeviceChange={chooseDevice}
               packageName={selectedApplication} onApplicationChange={chooseApplication} theme={t} onEnvironment={() => setEnvironmentCheckModalOpen(true)} />}
-          {activeCenter && <div className="w-full min-w-0"><WorkbenchCenterTabs center={activeCenter} activeTab={activeTab} onChange={selectCenterLeaf} theme={t} /></div>}
+          {centerTabs && <div className="w-full min-w-0"><WorkbenchCenterTabs center={centerTabs} activeTab={currentCenterTab} onChange={page => {
+            if (page === 'ai-analysis' || page === 'ai-task') {
+              const mode = page === 'ai-task' ? 'task' : 'analysis';
+              setAiWorkspaceMode(mode);
+              setAiWorkspaceModeRequest({ mode });
+              selectCenterLeaf('ai-workspace');
+            } else selectCenterLeaf(page);
+          }} theme={t} /></div>}
         </header>
 
         {/* Content Area */}
         <main ref={mainRef} className="flex-1 overflow-y-auto p-4 lg:p-6 xl:p-8">
           <div id={activeCenter ? 'workbench-center-panel' : undefined} role={activeCenter ? 'tabpanel' : undefined}
-            aria-labelledby={activeCenter ? `workbench-center-tab-${activeTab}` : undefined} tabIndex={activeCenter ? 0 : undefined}>
+            aria-labelledby={activeCenter ? `workbench-center-tab-${currentCenterTab}` : undefined} tabIndex={activeCenter ? 0 : undefined}>
           {activeTab === 'devices' && mirrorStateError && <p role="status" className="mb-3 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-amber-600">{tr(mirrorStateError)}</p>}
           {workspaceSaveError && <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 p-3 text-xs ${t.textMuted}`}><span className="min-w-0 flex-1 break-words">{tr(workspaceSaveError)}</span><button type="button" onClick={retryWorkspaceSave} className="text-emerald-500 underline">{tr('重试保存界面设置')}</button></div>}
           {applicationSaveError && <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 p-3 text-xs ${t.textMuted}`}><span className="min-w-0 flex-1 break-words">{tr(applicationSaveError)}</span><button type="button" onClick={retryApplicationSave} className="text-emerald-500 underline">{tr('重试保存应用选择')}</button></div>}
@@ -2185,6 +2203,7 @@ function App() {
           {aiVisited && <div hidden={activeTab !== 'ai-workspace'}>
             <Suspense fallback={<div className={`p-6 ${t.textMuted}`}><Loader2 className="animate-spin" /></div>}>
               <AiWorkspace active={activeTab === 'ai-workspace'} theme={t} devices={devices} activeDeviceId={activeDeviceId} applicationContext={applicationContext} incomingHandoffId={incomingHandoffId} usageTargetRef={setAiUsageTarget}
+                modeRequest={aiWorkspaceModeRequest} onModeChange={setAiWorkspaceMode}
                 incomingReportRef={incomingReportRef}
                 onOpenRelatedTask={({ runId, scriptId }) => { if (runId) openTaskRun(runId); else if (scriptId) { setActivityTaskId(''); setAiTaskId(scriptId); setActiveTab('tasks'); } }}
                 showToast={showToast} onOpenMembership={openMembership} membershipActive={canUseMembershipFeature(vipStatus, 'ai-workspace')}

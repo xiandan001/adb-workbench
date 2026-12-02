@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { tr, useLocale } from '../shared/i18n';
-import { AI_WORKSPACE_MODES, appendWorkspaceBasket, completeWorkspaceTurn, createWorkspaceCase, editWorkspaceCase, prepareWorkspaceContext, prepareWorkspaceHandoff, workspaceReportRef, workspaceRequestCurrent } from './AiWorkspaceState';
+import { AI_WORKSPACE_MODES, appendWorkspaceBasket, completeWorkspaceTurn, createWorkspaceCase, editWorkspaceCase, prepareWorkspaceContext, prepareWorkspaceHandoff, selectedWorkspaceBasketItems, toggleWorkspaceSelection, workspaceReportRef, workspaceRequestCurrent } from './AiWorkspaceState';
 import { adoptWorkspaceDefaults, normalizeWorkspaceReportRequest, prepareWorkspaceVerification, aiSelectionDraft, readAiSelectionDraft, saveAiSelectionDraft, restoreAiSelectionDraft, collectedPreviewCanReview } from './AiWorkspaceFlow';
 import { editableTask } from './AiWorkspaceTaskEditing';
 import { validateMaterialPlan } from '../shared/aiMaterialBudget.js';
@@ -8,15 +8,15 @@ import { validateMaterialPlan } from '../shared/aiMaterialBudget.js';
 const newCase = (mode, deviceId = '') => createWorkspaceCase(mode, deviceId, crypto.randomUUID());
 const api = () => window.electronAPI;
 
-export default function useAiWorkspace({ active, devices = [], activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, onOpenTasks, showToast }) {
+export default function useAiWorkspace({ active, devices = [], activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, modeRequest, onModeChange, onOpenTasks, showToast }) {
   const locale = useLocale();
   const [restoration] = useState(() => {
     try { return { ...restoreAiSelectionDraft(readAiSelectionDraft(window.localStorage), newCase), error: '' }; }
     catch (error) { return { error: error.message }; }
   });
-  const [mode, setSelectedMode] = useState(restoration.mode || 'diagnose');
+  const [mode, setSelectedMode] = useState(restoration.mode || 'analysis');
   const modeRef = useRef(mode), activeRef = useRef(active);
-  const setMode = value => { if (AI_WORKSPACE_MODES.includes(value)) { modeRef.current = value; setSelectedMode(value); } };
+  const setMode = useCallback(value => { if (AI_WORKSPACE_MODES.includes(value)) { modeRef.current = value; setSelectedMode(value); } }, []);
   const [cases, setCases] = useState(() => restoration.cases || Object.fromEntries(AI_WORKSPACE_MODES.map(item => [item, newCase(item, activeDeviceId)])));
   const [draftPersistenceError, setDraftPersistenceError] = useState(restoration.error);
   const [draftNotice, setDraftNotice] = useState(Boolean(restoration.cases && Object.values(restoration.cases).some(value => value.restoredSelection)));
@@ -42,6 +42,8 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
   }, []);
 
   useEffect(() => { activeRef.current = active; }, [active]);
+  useEffect(() => { if (modeRequest) setMode(modeRequest.mode); }, [modeRequest, setMode]);
+  useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   useEffect(() => api()?.onAiWorkspaceMaterialBudget?.(payload => {
     const plan = validateMaterialPlan(payload);
     if (!plan || !alive.current || !activeRef.current) return;
@@ -91,7 +93,7 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
       }
     } catch (error) { if (alive.current) setReportError(error.message); }
     finally { reportLock.current = false; if (alive.current) setReportBusy(''); }
-  }, [update]);
+  }, [setMode, update]);
   useEffect(() => {
     if (!incomingReportRef?.requestId || reportRequestHandled.current === incomingReportRef.requestId) return;
     reportRequestHandled.current = incomingReportRef.requestId;
@@ -122,7 +124,7 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
     setPendingBasket(false);
     return true;
   }, [update]);
-  const sourceDeviceId = cases[mode].deviceId;
+  const sourceDeviceId = mode === 'analysis' ? '' : cases[mode].deviceId;
   const refresh = useCallback(async () => {
     const ticket = ++refreshTicket.current;
     setLoading(true); setSourceError('');
@@ -148,15 +150,19 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
   const acceptHandoff = useCallback(async (metadata, force = false) => {
     const ticket = ++handoffTicket.current;
     if (metadata.basketItem) {
-      if (casesRef.current.analysis.busy || reportLock.current) { setPendingHandoff(metadata); return; }
-      await refreshBasket(metadata);
+      const existing = casesRef.current.analysis;
+      const hasDraft = value => value.question.trim() || value.text.trim() || value.sourceIds.length || value.contextRef || value.preview || value.reportView;
+      if (existing.busy || reportLock.current || (!force && hasDraft(existing))) { setPendingHandoff(metadata); setMode('analysis'); return; }
+      const synced = await refreshBasket();
       if (!alive.current || ticket !== handoffTicket.current) return;
       const current = casesRef.current.analysis;
       if (!current.basketItems.some(item => item.id === metadata.id)) {
-        setPendingHandoff(previous => previous?.id === metadata.id ? null : previous); return;
+        setPendingHandoff(synced ? null : metadata);
+        if (synced) setSourceError(tr('所选上下文已过期，请重新带入。'));
+        setMode('analysis'); return;
       }
-      if (current.busy || reportLock.current) { setPendingHandoff(metadata); return; }
-      if (!current.question.trim()) update('analysis', value => ({ ...value, question: metadata.question || metadata.title || '' }));
+      if (current.busy || reportLock.current || (!force && hasDraft(current))) { setPendingHandoff(metadata); setMode('analysis'); return; }
+      update('analysis', value => ({ ...prepareWorkspaceHandoff(value, metadata), handoffId: '', handoff: null, basketItemIds: [metadata.id] }));
       setPendingHandoff(null); setMode('analysis'); return;
     }
     const targets = metadata.taskTargets || [];
@@ -165,7 +171,7 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
     if (current.busy || reportLock.current || (!force && (current.question.trim() || current.draft))) { setPendingHandoff(metadata); return; }
     update(key, value => prepareWorkspaceHandoff(value, metadata));
     setPendingHandoff(null); setMode(key);
-  }, [refreshBasket, update]);
+  }, [refreshBasket, setMode, update]);
   useEffect(() => {
     if (!incomingHandoffId || incomingHandled.current === incomingHandoffId) return;
     let valid = true;
@@ -182,22 +188,22 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
     const key = mode; const current = casesRef.current[key];
     if (current.busy || reportLock.current) return;
     const token = { caseId: current.caseId, revision: current.revision, operation };
-    update(key, value => ({ ...value, busy: operation, error: '',
-      ...(['collect', 'compare'].includes(operation) ? { preview: null, result: null, usage: null, reportView: null } : {}),
+    update(key, value => ({ ...value, busy: operation, error: '', errorCode: '',
       ...(operation === 'generate' ? { draft: null, draftEdits: null, savedTask: null, usage: null } : {}),
     }));
     const isCurrent = () => alive.current && workspaceRequestCurrent(casesRef.current[key], token);
     try {
       const response = await invoke(current);
       if (!isCurrent() || response?.cancelled || response?.code === 'CANCELLED') return;
-      if (!response?.ok) throw new Error(response?.error || tr('操作未完成，请重试。'));
+      if (!response?.ok) throw Object.assign(new Error(response?.error || tr('操作未完成，请重试。')), { code: response?.code });
       const local = response.materialBudget;
       if (response.preview?.id && local?.complete === true && Object.keys(local).length === 3 && local.limitBytes === 20971520
         && Number.isSafeInteger(local.localBytes) && local.localBytes >= 0 && local.localBytes <= local.limitBytes) {
         setMaterialBudgets(previous => ({ ...previous, [key]: { caseId: current.caseId, revision: current.revision, previewId: response.preview.id,
           local: { localBytes: local.localBytes, limitBytes: local.limitBytes, complete: true } } }));
       }
-      update(key, value => ({ ...accept(value, response), error: '',
+      update(key, value => ({ ...accept(value, response), error: '', errorCode: '',
+        ...(['collect', 'compare', 'refresh'].includes(operation) ? { reportView: null } : {}),
         ...(operation === 'save' && response.script?.id ? { savedTask: { id: response.script.id, name: response.script.name || '' } } : {}),
       }));
       if (operation === 'save' && response.script?.id) {
@@ -205,7 +211,8 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
       }
       return response;
     } catch (error) {
-      if (isCurrent()) update(key, value => ({ ...value, error: error.message || tr('操作未完成，请重试。') }));
+      if (isCurrent()) update(key, value => ({ ...value, error: error.message || tr('操作未完成，请重试。'),
+        errorCode: typeof error.code === 'string' ? error.code : '' }));
     } finally {
       if (isCurrent()) update(key, value => ({ ...value, busy: '' }));
     }
@@ -226,28 +233,16 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
       if (alive.current && casesRef.current[key].caseId === current.caseId) update(key, value => ({ ...value, busy: '' }));
     }
   };
-  const reset = async () => {
+  const reset = () => {
     if (casesRef.current[mode].busy || reportLock.current) return;
-    if (mode === 'analysis' && api()?.aiHandoffClear) {
-      basketRefreshTicket.current++; handoffTicket.current++;
-      reportLock.current = true; setReportBusy('basket');
-      try {
-        const response = await api().aiHandoffClear();
-        if (!response?.ok) throw new Error(response?.error || tr('无法读取本地证据篮。'));
-        if (!alive.current) return;
-        update(mode, current => ({ ...adoptWorkspaceDefaults(createWorkspaceCase(mode, current.deviceId, current.caseId), devices, activeDeviceId, applicationContext),
-          revision: current.revision + 1, turns: current.turns,
-          basketRevision: Math.max(current.basketRevision ?? 0, response.basket.revision),
-          basketItems: current.basketRevision > response.basket.revision ? current.basketItems : response.basket.items }));
-        return;
-      } catch (error) { update(mode, current => ({ ...current, error: error.message })); return; }
-      finally { reportLock.current = false; if (alive.current) setReportBusy(''); }
-    }
     update(mode, current => current.busy ? current : {
-    ...adoptWorkspaceDefaults(createWorkspaceCase(mode, current.deviceId, current.caseId), devices, activeDeviceId, applicationContext), revision: current.revision + 1,
-    turns: current.turns,
+      ...adoptWorkspaceDefaults(createWorkspaceCase(mode, current.deviceId, current.caseId), devices, activeDeviceId, applicationContext),
+      revision: current.revision + 1, turns: current.turns,
+      ...(mode === 'analysis' ? { basketRevision: current.basketRevision, basketItems: current.basketItems, basketItemIds: [] } : {}),
     });
   };
+  const toggleBasketItem = id => update('analysis', current => current.basketItems.some(item => item.id === id)
+    ? editWorkspaceCase(current, { basketItemIds: toggleWorkspaceSelection(selectedWorkspaceBasketItems(current).map(item => item.id), id) }) : current);
   const changeBasket = async id => {
     if (casesRef.current.analysis.busy || reportLock.current) return;
     basketRefreshTicket.current++; handoffTicket.current++;
@@ -257,27 +252,48 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
       if (!response?.ok) throw new Error(response?.error || tr('无法读取本地证据篮。'));
       if (!alive.current) return;
       update('analysis', current => appendWorkspaceBasket(current, response.basket));
+      setPendingHandoff(current => current?.basketItem && !response.basket.items.some(item => item.id === current.id) ? null : current);
     } catch (error) { update('analysis', current => ({ ...current, error: error.message })); }
     finally { reportLock.current = false; if (alive.current) setReportBusy(''); }
   };
   const plan = () => run('plan', value => api().aiWorkspacePlan({ caseId: value.caseId, question: value.question, deviceId: value.deviceId, diagnostic: value.diagnostic }), (value, response) => ({
     ...value, plan: response.plan, checks: response.plan.checks, preview: null, result: null, planUsage: response.usage, usage: null, cached: false,
   }));
-  const collect = () => run('collect', value => api().aiWorkspaceCollect({ caseId: value.caseId, mode, deviceId: mode === 'diagnose' ? value.deviceId : '',
-    checks: mode === 'diagnose' ? value.checks : [], sourceIds: mode === 'analysis' ? value.sourceIds : [], text: mode === 'analysis' ? value.text : '',
-    question: value.question, ...(!value.contextRef || value.selectionChanged ? { selection: value.selection } : {}),
-    ...(value.contextRef ? { contextRef: value.contextRef } : {}),
-    ...(mode === 'diagnose' ? { diagnostic: value.diagnostic } : {}), ...(value.handoffId ? { handoffId: value.handoffId } : {}),
-    ...(mode === 'analysis' && value.basketRevision !== null ? { basketRevision: value.basketRevision } : {}),
-  }), (value, response) => ({ ...value, preparing: false, preview: response.preview, result: null, usage: null, cached: false }));
+  const collectRequest = value => {
+    const basketItemIds = mode === 'analysis' ? selectedWorkspaceBasketItems(value).map(item => item.id) : [];
+    return { caseId: value.caseId, mode, deviceId: mode === 'diagnose' ? value.deviceId : '',
+      checks: mode === 'diagnose' ? value.checks : [], sourceIds: mode === 'analysis' ? value.sourceIds : [], text: mode === 'analysis' ? value.text : '',
+      question: value.question, ...(!value.contextRef || value.selectionChanged ? { selection: value.selection } : {}),
+      ...(value.contextRef ? { contextRef: value.contextRef } : {}),
+      ...(mode === 'diagnose' ? { diagnostic: value.diagnostic } : {}), ...(value.handoffId ? { handoffId: value.handoffId } : {}),
+      ...(basketItemIds.length && value.basketRevision !== null ? { basketRevision: value.basketRevision, basketItemIds } : {}),
+    };
+  };
+  const acceptPreview = (value, response) => ({ ...value, preparing: false, preview: response.preview, result: null, usage: null, cached: false });
+  const collect = () => run('collect', value => api().aiWorkspaceCollect(collectRequest(value)), (value, response) => {
+    const request = collectRequest(value);
+    const basketOnly = request.basketItemIds?.length && !request.sourceIds.length && !request.text.trim() && !request.contextRef && !request.handoffId;
+    return { ...acceptPreview(value, response), frozenBasketRequest: basketOnly ? request : null };
+  });
   const analyze = () => run('analyze', value => api().aiWorkspaceAnalyze({ caseId: value.caseId, previewId: value.preview.id, consent: true }), completeWorkspaceTurn);
-  const collectAndReview = async () => {
+  const prepareAndReview = async prepare => {
     const key = mode, current = casesRef.current[key], token = { caseId: current.caseId, revision: current.revision };
-    const response = await collect();
+    const response = await prepare(token);
     // The existing outbound transport still requires its complete frozen-batch review and explicit send decision.
     if (response?.preview && sources.entitled === true && activeRef.current && modeRef.current === key
       && collectedPreviewCanReview(casesRef.current[key], token, response.preview.id)) return analyze();
   };
+  const collectAndReview = () => prepareAndReview(collect);
+  const retryOriginal = () => prepareAndReview(token => run('refresh', async value => {
+    if (!value.preview || !api()?.aiWorkspaceRefreshPreview) return { ok: false, code: 'AI_MATERIAL_UNAVAILABLE' };
+    const response = await api().aiWorkspaceRefreshPreview({ caseId: value.caseId, previewId: value.preview.id });
+    const request = value.frozenBasketRequest;
+    if (response?.code === 'AI_MATERIAL_UNAVAILABLE' && request && value.basketRevision === request.basketRevision
+      && workspaceRequestCurrent(casesRef.current[mode], { ...token, operation: 'refresh' })) {
+      return api().aiWorkspaceCollect(request);
+    }
+    return response;
+  }, acceptPreview));
   const generate = () => run('generate', value => api().aiWorkspaceGenerateTask({ caseId: value.caseId, deviceId: value.deviceId, goal: value.question, requirements: value.requirements,
     ...(value.contextRef ? { contextRef: value.contextRef } : {}), ...(Number.isInteger(value.findingIndex) ? { findingIndex: value.findingIndex } : {}),
     ...(value.targetSelection.tokens.length ? { targetSelection: value.targetSelection } : {}), ...(value.handoffId ? { handoffId: value.handoffId } : {}),
@@ -285,7 +301,7 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
   const save = editedDraft => run('save', value => api().aiWorkspaceSaveTask({ caseId: value.caseId, draftId: value.draft.id, editedDraft }), value => ({ ...value, draft: null, draftEdits: null }));
   const compare = () => run('compare', value => api().aiWorkspaceComparisonPreview({ caseId: value.caseId,
     beforeRef: workspaceReportRef(value.baseline), afterRef: value.reportView?.reportRef || { caseId: value.caseId, previewId: value.preview?.id },
-  }), (value, response) => ({ ...value, preparing: false, preview: response.preview, result: null, usage: null, cached: false }));
+  }), (value, response) => ({ ...acceptPreview(value, response), frozenBasketRequest: null }));
   const selectTurn = id => update(mode, current => {
     const report = current.turns.find(turn => turn.id === id);
     return report && !current.busy ? { ...current, preparing: false, reportView: { report, reportRef: { caseId: current.caseId, turnId: id } } } : current;
@@ -398,14 +414,14 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
   });
   const materialBudget = materialBudgets[mode];
   const currentBudget = materialBudget?.caseId === cases[mode].caseId && materialBudget.revision === cases[mode].revision && materialBudget.previewId === cases[mode].preview?.id ? materialBudget : null;
-  return { mode, setMode, cases, current: cases[mode], materialBudget: currentBudget, sources, loading, sourceError, refresh, edit, cancel, reset, plan, collect, collectAndReview, analyze, generate, save,
+  return { mode, setMode, cases, current: cases[mode], materialBudget: currentBudget, sources, loading, sourceError, refresh, edit, cancel, reset, plan, collect, collectAndReview, retryOriginal, analyze, generate, save,
     draftPersistenceError, draftNotice, retryDraftPersistence, dismissDraftNotice: () => setDraftNotice(false),
     openSavedTask: () => { const task = casesRef.current[mode].savedTask; if (task?.id) onOpenTasks?.(task.id); },
     editDraft: draftEdits => update('task', value => value.busy || !value.draft ? value : { ...value, draftEdits }),
     history, reportBusy, reportError, selectTurn, loadHistory, saveReport, deleteHistory, exportReport, useContext, compare, prepareVerification,
     casebook, searchCasebook, similarCases, loadCase, saveCase, deleteCase, pendingHandoff,
     acceptPendingHandoff: () => pendingHandoff && acceptHandoff(pendingHandoff, true).catch(error => setSourceError(error.message)),
-    pendingBasket, refreshBasket: () => refreshBasket().catch(error => setSourceError(error.message)), removeBasketItem: changeBasket, clearBasket: () => changeBasket(),
+    pendingBasket, refreshBasket: () => refreshBasket().catch(error => setSourceError(error.message)), toggleBasketItem, removeBasketItem: changeBasket, clearBasket: () => changeBasket(),
     pendingReport, acceptPendingReport: () => pendingReport && openRequestedReport(pendingReport), openRequestedReport,
     setBaseline: baseline => update(mode, value => ({ ...value, baseline })),
     showPreview: () => update(mode, value => ({ ...value, reportView: null })),

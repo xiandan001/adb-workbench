@@ -15,7 +15,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   writeTimeoutMs = 10000, closeTimeoutMs = 5000, maxEntries, maxBytes, mergeReceive = true, terminalReplayBytes }) {
   if (typeof enumerate !== 'function' || typeof createPort !== 'function') throw new Error(tr("串口驱动未初始化"));
   let observedWrite = null;
-  const transactions = mergeReceive ? createSerialTransactions({ onChange: () => changed() }) : null;
+  const transactions = mergeReceive ? createSerialTransactions({ onChange: () => changed(), allowCustomReplyChecks: true }) : null;
   const buffer = createSerialBuffer({ now, maxEntries, maxBytes, mergeReceive, onEntry: entry => {
     if (entry.direction === 'RX') transactions?.receive(entry);
     else if (observedWrite) transactions?.written(observedWrite, entry);
@@ -373,14 +373,18 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       if (!session || state.status !== 'connected' || session.cancelled) throw new Error(tr("请先连接串口后再发送"));
       if (message?.sessionId !== session.id) throw new Error(tr("串口连接会话已变化，请确认当前连接后重新发送"));
       if (session.write || terminalPendingCount) throw new Error(tr("上一条数据仍在写入，请等待发送结果"));
-      return writeBytes(session, encodeMessage(message));
+      const bytes = encodeMessage(message);
+      const protocolCommandId = message.mode === 'hex' && typeof message.protocolCommandId === 'string' && /^(?:lango|tcl)-\d{3}$/.test(message.protocolCommandId)
+        ? message.protocolCommandId : undefined;
+      const customReplyCheck = message.mode === 'hex' ? message.customReplyCheck : undefined;
+      return writeBytes(session, bytes, { protocolCommandId, customReplyCheck });
     } catch (error) { return Promise.reject(error); }
   }
 
-  function writeBytes(session, bytes, { terminal = false } = {}) {
+  function writeBytes(session, bytes, { terminal = false, protocolCommandId, customReplyCheck } = {}) {
     if (terminal) buffer.sealRawReceive();
     else flushReceive();
-    const transactionId = terminal ? null : transactions?.begin({ sessionId: session.id, bytes, cursor: buffer.cursor(), time: now() });
+    const transactionId = terminal ? null : transactions?.begin({ sessionId: session.id, bytes, cursor: buffer.cursor(), time: now(), protocolCommandId, customReplyCheck });
     const action = deferred();
     let finished = false;
     const current = () => active === session && !session.cancelled && !session.released && state.status === 'connected';

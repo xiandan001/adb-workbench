@@ -1,7 +1,7 @@
 import { CheckCircle2, Clock3, Loader2, RotateCcw, TriangleAlert } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 
-export default function LogAnalysisStatus({ state, busy = false, hasAnswer = false, hasReasoning = false, readOnly = false, isDark = false, onRetry, retryDisabled = false }) {
+export default function LogAnalysisStatus({ state, busy = false, hasAnswer = false, hasReasoning = false, readOnly = false, isDark = false, onRetry, retryDisabled = false, retryLabel }) {
   useLocale();
   if (!state && hasAnswer) return null;
   const status = state?.status || (busy ? 'preparing' : 'historical-empty'), sent = (state?.sentRequests || 0) > 0;
@@ -25,6 +25,6 @@ export default function LogAnalysisStatus({ state, busy = false, hasAnswer = fal
   return <div role={status === 'failed' ? 'alert' : 'status'} className={`mb-2 space-y-1 rounded-lg border px-3 py-2 text-xs ${status === 'failed' ? 'border-red-500/30 text-red-500' : isDark ? 'border-slate-600/70 text-slate-300' : 'border-slate-200 text-slate-600'}`}>
     <p className="flex items-center gap-2 font-medium"><Icon size={13} aria-hidden="true" className={working ? 'animate-spin' : ''} />{labels[status] || labels.preparing}</p>
     {details[status] && <p className="break-words leading-5 opacity-80">{details[status]}</p>}
-    {retry && !readOnly && onRetry && <button type="button" onClick={onRetry} disabled={retryDisabled} className="inline-flex items-center gap-1 rounded border border-current/30 px-2 py-1 disabled:opacity-40"><RotateCcw size={12} aria-hidden="true" />{tr('再次分析当前筛选')}</button>}
+    {retry && !readOnly && onRetry && <button type="button" onClick={onRetry} disabled={retryDisabled} className="inline-flex items-center gap-1 rounded border border-current/30 px-2 py-1 disabled:opacity-40"><RotateCcw size={12} aria-hidden="true" />{retryLabel || tr('再次分析当前筛选')}</button>}
   </div>;
 }

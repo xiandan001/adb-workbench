@@ -15,6 +15,7 @@ function failure(code) {
     unavailable: () => tr('内置 AI 暂不可用，请稍后重试。'),
     timeout: () => tr('AI 请求超时，未自动重试。'),
     network: () => tr('无法连接内置 AI，未自动重试。'),
+    AI_SEND_EXPIRED: () => tr('AI 发送预览已过期，请重新准备。'),
     auth: () => tr('内置 AI 认证暂不可用，请稍后重试。'),
     rate_limit: () => tr('内置 AI 当前繁忙或额度不足，未自动重试。'),
     response: () => tr('内置 AI 返回无效结果，未自动重试。'),
@@ -102,7 +103,8 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
         resolve(result);
       };
       const onAbort = () => finish(failure('cancelled'), true);
-      const onError = error => finish(failure(signal?.aborted || error?.name === 'AbortError' || error?.code === 'AI_SEND_CANCELLED' ? 'cancelled' : 'network'), true);
+      const onError = error => finish(failure(signal?.aborted || error?.name === 'AbortError' || error?.code === 'AI_SEND_CANCELLED'
+        ? 'cancelled' : error?.code === 'AI_SEND_EXPIRED' ? 'AI_SEND_EXPIRED' : 'network'), true);
       const startTimer = () => { if (!settled && !timer) timer = setTimeout(() => finish(failure('timeout'), true), LIMITS.timeoutMs); };
       if (!deferTimeoutUntilAuthorized) startTimer();
       signal?.addEventListener('abort', onAbort, { once: true });

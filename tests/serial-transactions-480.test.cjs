@@ -56,6 +56,44 @@ class Port extends EventEmitter {
   drain(callback) { this.finishDrain = callback; }
   close(callback) { this.isOpen = false; queueMicrotask(() => { this.emit('close'); callback(); }); }
 }
+test('the serial service binds the protocol-panel rule only on explicit write and compares actual RX bytes', async t => {
+  const port = new Port(), service = createSerialService({ listPorts: async () => [], createPort: () => port });
+  t.after(() => service.dispose()); await service.connect({ path: 'COM_TEST_ONLY', config: DEFAULT_CONFIG });
+  const sessionId = service.snapshot().sessionId, content = 'FE 08 58 42 48 43 4D 44 01 12 CF';
+  const expectedHex = 'FE09584248434D44011201CF';
+  for (const [actualHex, status] of [[expectedHex, 'pass'], ['FE09584248434D44011200CF', 'fail']]) {
+    const sending = service.send({ sessionId, mode: 'hex', content, lineEnding: 'none', protocolCommandId: 'lango-076', expectedHex: actualHex });
+    port.emit('data', Buffer.from(actualHex, 'hex'));
+    assert.notEqual(service.snapshot().transactions.at(-1)?.replyCheck?.status, status, 'Do not judge before the write succeeds');
+    port.finishWrite(); port.finishDrain(); await sending;
+    const snapshot = service.snapshot(), current = snapshot.transactions.at(-1);
+    assert.equal(current?.replyCheck?.status, status);
+    assert.equal(current.replyCheck.expectedHex, expectedHex, 'Only the built-in rule defines the expectation');
+    assert.equal(current.replyCheck.actualHex, actualHex);
+    assert.equal(snapshot.entries.find(row => row.id === current.rxRecordId).hex.toUpperCase(), actualHex);
+    assert.equal(snapshot.entries.find(row => row.id === current.txRecordId).hex.toUpperCase(), content.replaceAll(' ', ''));
+  }
+  assert.equal(port.writes.length, 2, 'Checking outcomes must not retry either command');
+});
+
+test('the serial service checks timer time by payload shape rather than a fixed sampled value', async t => {
+  const port = new Port(), service = createSerialService({ listPorts: async () => [], createPort: () => port });
+  t.after(() => service.dispose()); await service.connect({ path: 'COM_TEST_ONLY', config: DEFAULT_CONFIG });
+  const sessionId = service.snapshot().sessionId, content = 'FE 08 58 42 48 43 4D 44 02 37 CF';
+  for (const [actualHex, bytes, status] of [['FE0B584248434D440237023134CF', 3, 'pass'], ['FE0B584248434D440237023132CF', 3, 'pass'], ['FE0A584248434D4402370231CF', 2, 'fail']]) {
+    const sending = service.send({ sessionId, mode: 'hex', content, lineEnding: 'none', protocolCommandId: 'lango-099' });
+    port.emit('data', Buffer.from(actualHex, 'hex'));
+    assert.notEqual(service.snapshot().transactions.at(-1)?.replyCheck?.status, status, 'Verdict must not appear before the write succeeds');
+    port.finishWrite(); port.finishDrain(); await sending;
+    const snapshot = service.snapshot(), current = snapshot.transactions.at(-1);
+    assert.equal(current?.replyCheck?.status, status);
+    assert.equal(current.replyCheck.kind, 'payload');
+    assert.equal(current.replyCheck.actualBytes, bytes);
+    assert.equal(snapshot.entries.find(row => row.id === current.rxRecordId).hex.toUpperCase(), actualHex);
+  }
+  assert.equal(port.writes.length, 3);
+});
+
 test('actual service receives a complete reply before TX drain, preserves raw bytes and never adds writes', async t => {
   const port = new Port(), service = createSerialService({ listPorts: async () => [], createPort: () => port });
   t.after(() => service.dispose()); await service.connect({ path: 'COM_TEST_ONLY', config: DEFAULT_CONFIG });

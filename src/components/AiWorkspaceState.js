@@ -6,17 +6,25 @@ export const workspaceCaseReview = () => ({ status: 'unverified', rootCause: '',
 
 export function createWorkspaceCase(mode, deviceId, caseId) {
   return { mode, caseId, revision: 0, pristine: true, preparing: true, question: '', deviceId: deviceId || '', checks: mode === 'diagnose' ? ['device_info', 'logcat_snapshot'] : [], sourceIds: [], text: '',
-    plan: null, planUsage: null, preview: null, result: null, draft: null, draftEdits: null, savedTask: null, usage: null, cached: false, error: '', busy: '',
+    plan: null, planUsage: null, preview: null, result: null, draft: null, draftEdits: null, savedTask: null, usage: null, cached: false, error: '', errorCode: '', busy: '',
     selection: workspaceSelection(), selectionChanged: false, requirements: workspaceRequirements(), turns: [], reportView: null,
     contextRef: null, context: null, findingIndex: null, baseline: '', diagnostic: { packageName: '', symptom: '' },
-    handoffId: '', handoff: null, basketRevision: null, basketItems: [], targetSelection: { tokens: [] }, targets: [] };
+    handoffId: '', handoff: null, basketRevision: null, basketItems: [], basketItemIds: [], frozenBasketRequest: null, targetSelection: { tokens: [] }, targets: [] };
+}
+
+export function selectedWorkspaceBasketItems(current) {
+  const items = current.basketItems || [];
+  return Array.isArray(current.basketItemIds) ? items.filter(item => current.basketItemIds.includes(item.id)) : items;
 }
 
 export function appendWorkspaceBasket(current, basket, metadata) {
   if (current.busy || current.basketRevision !== null && basket.revision <= current.basketRevision) return current;
+  const availableIds = new Set(basket.items.map(item => item.id));
+  const invalidatePreview = current.preview?.basketRevision !== undefined;
   return { ...current, basketRevision: basket.revision, basketItems: basket.items,
+    basketItemIds: Array.isArray(current.basketItemIds) ? current.basketItemIds.filter(id => availableIds.has(id)) : null,
     question: current.question.trim() ? current.question : metadata?.question || metadata?.title || '',
-    pristine: false, preparing: true, revision: current.revision + 1, preview: null, cached: false, error: '' };
+    ...(invalidatePreview || !current.preview ? { pristine: false, preparing: true, revision: current.revision + 1, preview: null, frozenBasketRequest: null, cached: false, error: '', errorCode: '' } : {}) };
 }
 
 export function completeWorkspaceTurn(current, response) {
@@ -35,14 +43,15 @@ export function prepareWorkspaceContext(current, reportView, kind, findingIndex 
       ...(kind === 'task' && report.preview?.deviceId ? { deviceId: report.preview.deviceId } : {}),
       ...(report.review ? { caseReview: report.review, caseName: report.name } : {}) },
     findingIndex: finding ? findingIndex : null, requirements: workspaceRequirements(),
-    handoffId: '', handoff: null, targetSelection: { tokens: [] }, targets: [],
+    handoffId: '', handoff: null, basketItemIds: [], targetSelection: { tokens: [] }, targets: [],
     reportView: kind === 'task' ? null : reportView });
 }
 
 export function prepareWorkspaceHandoff(current, metadata) {
   const targets = metadata.taskTargets || [];
   const prepared = editWorkspaceCase(current, { question: metadata.question || metadata.title || '', deviceId: metadata.deviceId || targets[0]?.deviceId || current.deviceId, contextRef: null, context: null, sourceIds: [], text: '',
-    preview: null, reportView: null, handoffId: metadata.id || metadata.handoffId, handoff: metadata,
+    preview: null, reportView: null, handoffId: metadata.id || metadata.handoffId, handoff: metadata, basketItemIds: [],
+    selection: workspaceSelection(), selectionChanged: false,
     targetSelection: { tokens: targets.map(target => target.token) }, targets, findingIndex: null });
   return current.busy ? current : { ...prepared, targetSelection: { tokens: targets.map(target => target.token) }, targets };
 }
@@ -81,7 +90,7 @@ export function editWorkspaceCase(current, changes) {
     && current.requirements.application === current.diagnostic.packageName;
   return { ...current, ...changes, pristine: false, preparing: true, ...(changedDevice ? { diagnostic: { packageName: '', symptom: '' }, targets: [], targetSelection: { tokens: [] } } : {}),
     ...(clearInheritedApp ? { requirements: { ...current.requirements, application: '' } } : {}), revision: current.revision + 1, preview: null, result: null, draft: null, draftEdits: null, savedTask: null, usage: null,
-    cached: false, error: '', ...(Object.hasOwn(changes, 'selection') ? { selectionChanged: changes.selectionChanged ?? true } : {}),
+    cached: false, error: '', errorCode: '', frozenBasketRequest: null, ...(Object.hasOwn(changes, 'selection') ? { selectionChanged: changes.selectionChanged ?? true } : {}),
     ...(Object.hasOwn(changes, 'question') || Object.hasOwn(changes, 'deviceId') ? { plan: null, planUsage: null } : {}) };
 }
 

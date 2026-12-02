@@ -1,6 +1,7 @@
 import { encodeMessage } from './serialSettings.js';
 import { getProtocolParameters } from './rs232Protocol.js';
 import { tr } from './i18n.js';
+import { normalizeCustomReplyRule, rs232ReplyTemplateIdentity } from '../../electron/lib/rs232-custom-reply-rule.mjs';
 
 const hexByte = value => value.toString(16).toUpperCase().padStart(2, '0');
 const editable = parameter => ({
@@ -10,13 +11,14 @@ const editable = parameter => ({
 const sameSettings = (left, right) => left.label === right.label && left.options.length === right.options.length
   && left.options.every((option, index) => option.label === right.options[index].label && option.hex === right.options[index].hex);
 
-export function createProtocolCommandDraft({ parameterOverrides = [], ...fields }) {
-  return { ...fields, parameterEdits: parameterOverrides.map(editable) };
+export function createProtocolCommandDraft({ parameterOverrides = [], replyCheck, ...fields }) {
+  return { ...fields, parameterEdits: parameterOverrides.map(editable), ...(replyCheck ? { replyCheck: { ...replyCheck } } : {}) };
 }
 
 export const protocolCommandDraftChanged = (initial, draft) =>
   ['id', 'name', 'category', 'template', 'note', 'reviewed'].some(key => initial[key] !== draft[key])
-  || JSON.stringify(initial.parameterEdits || []) !== JSON.stringify(draft.parameterEdits || []);
+  || JSON.stringify(initial.parameterEdits || []) !== JSON.stringify(draft.parameterEdits || [])
+  || JSON.stringify(initial.replyCheck ?? null) !== JSON.stringify(draft.replyCheck ?? null);
 
 export function protocolParameterEditorModel(draft) {
   if (!draft.template.trim()) return { parameters: [], defaults: [], valid: true };
@@ -61,7 +63,7 @@ function finalParameter(base, edited) {
   return sameSettings(base, editable(parameter)) ? null : parameter;
 }
 
-export function prepareProtocolCommandDraft({ parameterEdits = [], ...fields }) {
+export function prepareProtocolCommandDraft({ parameterEdits = [], replyCheck, ...fields }) {
   const defaults = getProtocolParameters(fields).map(editable);
   const parameterOverrides = defaults.filter(base => base.type === 'byte')
     .flatMap(base => {
@@ -69,7 +71,9 @@ export function prepareProtocolCommandDraft({ parameterEdits = [], ...fields }) 
       const parameter = edit && finalParameter(base, edit);
       return parameter ? [parameter] : [];
     });
-  return { ...fields, ...(parameterOverrides.length ? { parameterOverrides } : {}) };
+  const rule = replyCheck == null ? null : normalizeCustomReplyRule(replyCheck, rs232ReplyTemplateIdentity(fields.template));
+  if (replyCheck != null && !rule) throw Error(tr('回包校验规则无效，请核对发送模板和校验条件。'));
+  return { ...fields, ...(parameterOverrides.length ? { parameterOverrides } : {}), ...(rule ? { replyCheck: rule } : {}) };
 }
 
 export async function fillProtocolDraft(frame, { onPreferences, onDraft, previous, isCurrent = () => true }) {

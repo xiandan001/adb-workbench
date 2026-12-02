@@ -14,17 +14,18 @@ function commandError(error) {
     default: return tr('常用命令或发送历史未能保存，原记录已保留。');
   }
 }
-export default function IpControlSavedCommands({ theme, draft, revision, onFill, desk = false }) {
+export default function IpControlSavedCommands({ theme, draft, revision, onFill, desk = false, expanded }) {
   const [open, setOpen] = useState(false), [changes, setChanges] = useState(0);
   const [name, setName] = useState(''), [editing, setEditing] = useState(null), [error, setError] = useState('');
   const id = useId(), locale = useLocale(), mounted = useRef(null);
+  const visible = expanded ?? open;
   useEffect(() => { mounted.current = {}; return () => { mounted.current = null; }; }, []);
   const store = useMemo(() => {
     // Successful writes and edits invalidate this bounded, local-only view.
     void revision; void changes;
-    if (open) { try { return readIpCommands(); } catch { return { favorites: [], history: [], failed: true }; } }
+    if (visible) { try { return readIpCommands(); } catch { return { favorites: [], history: [], failed: true }; } }
     return { favorites: [], history: [] };
-  }, [open, revision, changes]);
+  }, [visible, revision, changes]);
   const button = `inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
   function change(fn) {
     try { fn(); setChanges(v => v + 1); setError(''); return true; } catch (failure) { setError(commandError(failure)); return false; }
@@ -33,8 +34,8 @@ export default function IpControlSavedCommands({ theme, draft, revision, onFill,
     const owner = mounted.current;
     if (await confirmAppMessage({ type: 'warning', title: tr('清空发送历史'), message: tr('只清空 IP Control 的发送历史，不影响串口、常用命令或收发记录。'), confirmLabel: tr('清空') }) && owner && mounted.current === owner) change(clearIpSendHistory);
   }
-  return <div className="min-w-0"><button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(v => !v)} className={`inline-flex items-center gap-1.5 rounded py-1 text-xs ${theme.textMuted}`}><ChevronDown size={13} className={open ? '' : '-rotate-90'} /><Star size={13}/>{tr('常用命令 / 发送历史')}</button>
-    {open && <div id={id} className="mt-1 space-y-3 rounded-lg border border-slate-400/20 p-3">
+  return <div className="min-w-0">{expanded === undefined && <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(v => !v)} className={`inline-flex items-center gap-1.5 rounded py-1 text-xs ${theme.textMuted}`}><ChevronDown size={13} className={open ? '' : '-rotate-90'} /><Star size={13}/>{tr('常用命令 / 发送历史')}</button>}
+    {visible && <div id={id} className={expanded ? 'space-y-3' : 'mt-1 space-y-3 rounded-lg border border-slate-400/20 p-3'}>
       <p className={`text-xs ${theme.textMuted}`}>{tr('常用命令与发送历史仅用于 IP Control。')}{tr('仅填入发送区，不会自动发送。')}</p>
       <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (change(() => saveIpFavorite({ ...(editing ? {id:editing.id} : {}), name, hex: editing ? editing.hex : draft }))) { setName(''); setEditing(null); } }}>
         <input value={name} onChange={e=>setName(e.target.value)} maxLength={80} aria-label={tr('常用命令名称')} placeholder={editing ? tr('编辑常用命令名称') : tr('给当前发送内容起个名字')} className={`min-w-0 flex-1 basis-44 rounded-lg border px-3 py-2 text-xs ${theme.input}`}/>

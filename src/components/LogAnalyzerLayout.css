@@ -1,0 +1,74 @@
+.log-workbench-columns {
+  flex-shrink: 0;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+.log-workbench-rows {
+  scrollbar-gutter: stable;
+}
+
+.log-workbench-side-panel {
+  position: relative;
+  display: flex;
+  width: min(var(--log-side-width, 23rem), 60%);
+  min-width: 0;
+  flex: none;
+  flex-direction: column;
+  border-inline-start-width: 1px;
+}
+
+.log-workbench-side-panel[hidden],
+.log-workbench-analysis[hidden],
+.log-workbench-panel-backdrop {
+  display: none;
+}
+
+.log-workbench-analysis {
+  display: flex;
+  flex-direction: column;
+}
+
+.log-workbench-side-panel.log-workbench-side-fullscreen {
+  position: fixed;
+  z-index: 45;
+  inset: 0;
+  width: auto;
+  border: 0;
+}
+
+.log-analysis-resize {
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 4px;
+  cursor: ew-resize;
+}
+
+.log-analysis-resize:hover {
+  background-color: rgb(16 185 129 / 35%);
+}
+
+@media (max-width: 1080px) {
+  .log-workbench-side-panel:not(.log-workbench-side-fullscreen) {
+    position: absolute;
+    z-index: 32;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(var(--log-side-width, 23rem), calc(100% - 1.5rem));
+    box-shadow: -12px 0 24px rgb(0 0 0 / 15%);
+  }
+
+  .log-workbench-panel-backdrop {
+    position: absolute;
+    z-index: 31;
+    inset: 0;
+    display: block;
+    background: rgb(0 0 0 / 22%);
+  }
+
+  .log-analysis-resize {
+    display: none;
+  }
+}

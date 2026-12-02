@@ -4,7 +4,7 @@ import { nextWorkbenchCenterPage } from '../shared/workbenchCenters.js';
 
 const icons = {
   quality: ShieldCheck, tasks: ClipboardList, artifacts: FolderOpen,
-  troubleshoot: ClipboardCheck, performance: Gauge, 'ai-workspace': Sparkles, 'ai-tools': SlidersHorizontal,
+  troubleshoot: ClipboardCheck, performance: Gauge, 'ai-workspace': Sparkles, 'ai-analysis': Sparkles, 'ai-task': ClipboardCheck, 'ai-tools': SlidersHorizontal,
 };
 const tabId = page => `workbench-center-tab-${page}`;
 

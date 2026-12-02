@@ -1,4 +1,5 @@
 const { randomUUID, createHash } = require('node:crypto');
+const { stripVTControlCharacters } = require('node:util');
 const { tr, getLocale } = require('./localization.cjs');
 const { selectSerialEvidenceInput } = require('./serial-ai-evidence.cjs');
 const { runWorkspaceJob } = require('./ai-workspace-processor.cjs');
@@ -13,6 +14,15 @@ function field(value, maximum, optional = false) {
   if (optional && value == null) return '';
   if (typeof value !== 'string' || value.length > maximum || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) throw fail(tr('AI 上下文格式无效或超过大小限制。'));
   return value;
+}
+function workingText(value) {
+  if (value == null) return '';
+  if (typeof value !== 'string') throw fail(tr('AI 上下文格式无效或超过大小限制。'));
+  // Bound the original before allocating a cleaned copy; formatting must not
+  // let an oversized source bypass the evidence budget. Never mutate its owner.
+  if (value.length > LIMITS.sourceBytes || Buffer.byteLength(value) > LIMITS.sourceBytes) throw fail(tr('完整 AI 上下文（含来源元数据）超过 20 MiB，请缩小范围；未发送或截断。'));
+  // Only display controls, not LF/CR/tab or printable evidence.
+  return field(stripVTControlCharacters(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''), LIMITS.sourceBytes);
 }
 function contextReference(value) {
   if (value == null) return undefined;
@@ -64,8 +74,7 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
     purge();
     if (contexts.size + preparing >= LIMITS.contexts) throw fail(tr('AI 上下文暂存已满，请稍后重试。'));
     const origin = field(input?.origin, 40), title = field(input?.title, 240), question = field(input?.question, 4000, true);
-    const text = field(input?.text, Number.MAX_SAFE_INTEGER, true), deviceId = field(input?.deviceId, 160, true);
-    if (Buffer.byteLength(text) > LIMITS.sourceBytes) throw fail(tr('完整 AI 上下文（含来源元数据）超过 20 MiB，请缩小范围；未发送或截断。'));
+    const text = workingText(input?.text), deviceId = field(input?.deviceId, 160, true);
     const contextRef = trust === 'server-snapshot' ? contextReference(input.contextRef) : undefined;
     const taskTargets = trust === 'server-snapshot' ? targetMetadata(input.taskTargets) : undefined;
     if (!text.trim() && !taskTargets?.length) throw fail(tr('没有可带入 AI 工作区的上下文。'));
@@ -155,7 +164,7 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
       for (const [id, entry] of contexts) if (entry.basketItem) discardEntry(id);
       return result;
     },
-    resolveBasket: revision => basket ? basket.resolve(revision) : { revision: 0, items: [], entries: [] },
+    resolveBasket: (revision, options) => basket ? basket.resolve(revision, options) : { revision: 0, items: [], entries: [] },
     async resolveForWorkspace(id) {
       const entry = resolve(id);
       return { ...metadata(entry), entries: entry.entries.map(item => ({ ...item, provenance: { ...item.provenance },
@@ -235,4 +244,4 @@ function register(ipcMain) {
   });
 }
 module.exports = { createHandoffBroker, publishHandoff, LIMITS, register, createInternal: input => runtime().createInternal(input),
-  resolveForWorkspace: id => runtime().resolveForWorkspace(id), resolveBasket: revision => runtime().resolveBasket(revision), cleanup: () => broker?.cleanup() };
+  resolveForWorkspace: id => runtime().resolveForWorkspace(id), resolveBasket: (revision, options) => runtime().resolveBasket(revision, options), cleanup: () => broker?.cleanup() };

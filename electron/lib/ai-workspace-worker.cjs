@@ -17,7 +17,7 @@ parentPort.on('message', request => {
         else if (method === 'append') result = await store.append(args.item, { flag });
         else if (method === 'remove') result = await store.remove(args.id, { flag });
         else if (method === 'clear') result = await store.clear({ flag });
-        else if (method === 'resolve') result = await store.resolve(args.revision, { flag });
+        else if (method === 'resolve') result = await store.resolve(args.revision, { flag, itemIds: args.itemIds });
         else throw Object.assign(new Error(tr('AI 后台操作无效。')), { code: 'AI_WORKER_OPERATION', safe: true });
       } else if (request.command.startsWith('history:') || request.command.startsWith('casebook:')) {
         const [kind, method] = request.command.split(':');

@@ -39,6 +39,23 @@ test('message DTO rejects invalid bounds and host uses modal focus, cancellation
   const ssh = fs.readFileSync(new URL('../src/components/ssh/SshSessionWorkspace.jsx', import.meta.url), 'utf8');
   assert.match(ssh, /await confirmAppMessage/); assert.match(ssh, /current\.draft !== document\.draft/); assert.doesNotMatch(ssh, /window\.confirm/);
 });
+
+test('only a bounded single-button informational prompt can opt into automatic dismissal', async () => {
+  const timed = { type: 'info', autoDismissMs: 2000 };
+  assert.equal(normalizeAppMessageOptions(timed).autoDismissMs, 2000);
+  for (const other of [{ type: 'error' }, { type: 'warning' }, { type: 'question' }, { checkboxLabel: 'Remember' },
+    { buttons: ['Cancel', 'Continue'] }, { autoDismissMs: 1 }, { autoDismissMs: 15000 }, { autoDismissMs: '2000' }]) {
+    assert.equal(normalizeAppMessageOptions({ ...timed, ...other }).autoDismissMs, undefined);
+  }
+  let prompt;
+  const unsubscribe = subscribeAppMessages(item => { if (item.type === 'show') prompt = item; });
+  try {
+    const result = confirmAppMessage({ ...timed, buttons: ['Continue'], confirmId: 0 });
+    assert.equal(prompt.options.autoDismissMs, undefined, 'explicit confirmations cannot auto-complete');
+    resolveAppMessage(prompt.requestId, { response: 0, checkboxChecked: false });
+    assert.equal(await result, true);
+  } finally { unsubscribe(); }
+});
 test('dialog-local Tab wrapping contains focus and excludes disabled, hidden and negative-tabindex controls', () => {
   let focused; let prevented = 0;
   const item = changes => ({ disabled: false, tabIndex: 0, getClientRects: () => [1], focus() { focused = this; }, ...changes });

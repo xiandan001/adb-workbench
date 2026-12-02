@@ -5,6 +5,15 @@ import SelectMenu from './SelectMenu';
 import { formatBytes } from '../shared/artifactWorkspace';
 import AiContextButton from './AiContextButton';
 
+function hasPreviewText(content) {
+  // This is the existing bounded preview, not another file read or a replacement
+  // for the main-process evidence. Ignore display-only OSC/CSI and control codes.
+  // eslint-disable-next-line no-control-regex -- Match terminal OSC framing.
+  return Boolean(content.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    // eslint-disable-next-line no-control-regex -- Match display CSI and non-printable controls only.
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim());
+}
+
 export default function ArtifactPreview({ item, isDark, onClose }) {
   useLocale();
   const dialog = useRef(null);
@@ -13,6 +22,7 @@ export default function ArtifactPreview({ item, isDark, onClose }) {
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const aiEmpty = preview?.kind === 'text' && !preview.truncated && typeof preview.content === 'string' && !hasPreviewText(preview.content);
   const chooseFile = value => {
     if (value === name) return;
     setLoading(true);
@@ -57,7 +67,7 @@ export default function ArtifactPreview({ item, isDark, onClose }) {
         {loading && <div className="py-12 flex gap-2 justify-center text-sm"><Loader2 className="animate-spin" size={18} />{tr("正在读取预览…")}</div>}
         {!loading && !error && !files.length && <p className="text-sm opacity-70 py-8 text-center">{tr("没有可预览的报告、数据或图片，请使用“打开目录”查看。")}</p>}
         {preview?.truncated && <p className="text-xs text-amber-500">{tr("文件较大，仅预览前 512 KB；原文件未修改。")}</p>}
-        {preview?.kind === 'text' && <AiContextButton disabled={loading || Boolean(error)} context={{ reference: { kind: 'artifact', artifactId: item.id, name } }} onCreated={onClose} />}
+        {preview?.kind === 'text' && <div className="flex flex-wrap items-center gap-2"><AiContextButton disabled={loading || Boolean(error) || aiEmpty} context={{ reference: { kind: 'artifact', artifactId: item.id, name } }} onCreated={onClose} />{aiEmpty && <span className="text-xs opacity-70">{tr('没有可带入 AI 工作区的上下文。')}</span>}</div>}
         {preview?.kind === 'image' ? <img alt={preview.name} src={preview.content} className="max-w-full max-h-[62vh] mx-auto object-contain" /> : preview && <pre className="text-xs leading-6 whitespace-pre-wrap break-words overflow-auto max-h-[62vh] p-3 rounded bg-slate-500/10">{preview.content}</pre>}
       </div>
     </dialog>

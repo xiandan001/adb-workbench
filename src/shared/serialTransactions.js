@@ -22,7 +22,7 @@ export function serialTransactionsComplete(rows, incoming) {
   const first = incoming.firstTransactionId, last = incoming.lastTransactionId;
   return first === 0 && last === 0 ? rows.length === 0 : rows.length === last - first + 1 && rows[0]?.id === first && rows.at(-1)?.id === last;
 }
-export const serialTransactionName = (item, locale) => commands.get(item.commandId)?.labels?.[locale] || item.commandId;
+export const serialTransactionName = (item, locale) => commands.get(item.commandId)?.labels?.[locale] || item.commandName || item.commandId;
 export function serialTransactionStatus(item) {
   if (item.protocol === 'tcl') return ({
     waiting: tr('已发送，等待接收回执'),
@@ -36,6 +36,14 @@ export function serialTransactionStatus(item) {
   })[item.status] || legacyStatus(item);
   return legacyStatus(item);
 }
+
+export function serialTxTimeoutLabel(item) {
+  if (item.status !== 'timeout' || item.writeState !== 'written') return '';
+  if (item.protocol !== 'tcl') return tr('回包超时');
+  if (!item.ackRecordId) return tr('等待接收回执超时');
+  return item.replyCheck || commands.get(item.commandId)?.ack2 ? tr('等待执行结果超时') : '';
+}
+
 function legacyStatus(item) {
   return ({ writing: tr('正在写入，等待回复'), waiting: tr('等待关联回复'), 'reply-before-write': tr('回复已到，写入结果待确认'), matched: tr('收到关联回复'), timeout: tr('5 秒内未收到唯一关联回复'), ambiguous: tr('同码请求无法唯一关联'), 'write-failed': tr('写入结果不确定'), 'session-ended': tr('会话已结束，回复未确认') })[item.status] || tr('状态未知');
 }

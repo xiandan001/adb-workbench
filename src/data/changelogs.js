@@ -3,6 +3,19 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.12': {
+    title: 'v5.0.12',
+    date: '2026-12-02',
+    items: [
+      { type: 'feature', get text() { return tr('RS232 内置命令支持按回包格式、回显和值域校验；原始收发可查看 PASS / FAIL 和对应 TX 的回包超时。'); } },
+      { type: 'feature', get text() { return tr('TCL 和 XBHCMD 自定义命令可配置回包校验；TCL 接收回执与最终结果分开显示。'); } },
+      { type: 'improve', get text() { return tr('优化 RS232 和 IP Control 的收发界面；协议面板保留搜索词，常用协议工具直接可用。'); } },
+      { type: 'improve', get text() { return tr('简化 AI 工作区和 AI 日志助手布局，优化从诊断证据进入分析、核对发送和失败重试的流程。'); } },
+      { type: 'improve', get text() { return tr('Windows 主窗口采用自定义窗口按钮，保留拖动操作和 Windows 11 悬停分屏菜单。'); } },
+      { type: 'improve', get text() { return tr('Wi-Fi 管理支持搜索网络；网络 ADB 连接成功提示自动消失，设备卡片移除单独的设备日志入口。'); } },
+      { type: 'improve', get text() { return tr('优化刷机初始化和格式化阶段的进度提示，刷机流程不变。'); } },
+    ],
+  },
   '5.0.11': {
     title: 'v5.0.11',
     date: '2026-11-30',

@@ -94,10 +94,16 @@ function createEvidenceBasketStore({ filename, io = fs }) {
       }, flag);
     },
     clear({ flag } = {}) { return mutate(current => ({ ...current, items: [] }), flag); },
-    async resolve(revision, { flag } = {}) {
+    async resolve(revision, { flag, itemIds } = {}) {
+      if (itemIds !== undefined && (!Array.isArray(itemIds) || itemIds.length > BASKET_LIMITS.items
+        || itemIds.some(id => typeof id !== 'string' || !UUID.test(id)) || new Set(itemIds).size !== itemIds.length)) {
+        throw fail('AI_BASKET_SELECTION', tr('证据材料选择无效，请重新选择并核对证据篮。'));
+      }
       await tail.catch(() => {}); const value = await read(flag);
       if (!Number.isSafeInteger(revision) || revision !== value.revision) throw fail('AI_BASKET_CHANGED', tr('证据篮已变化，请重新采集并核对预览。'));
-      return { ...publicBasket(value), entries: value.items.flatMap(item => item.entries) };
+      if (itemIds?.some(id => !value.items.some(item => item.id === id))) throw fail('AI_BASKET_SELECTION', tr('证据材料选择无效，请重新选择并核对证据篮。'));
+      const selected = itemIds === undefined ? value : { ...value, items: value.items.filter(item => itemIds.includes(item.id)) };
+      return { ...publicBasket(selected), entries: selected.items.flatMap(item => item.entries) };
     },
   };
 }

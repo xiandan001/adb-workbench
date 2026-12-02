@@ -37,6 +37,26 @@ test('optional verification cards preserve legacy analyses and reject executable
   }
 });
 
+test('analysis can ignore one bounded reasoning prefix and explicit null only for optional fields', () => {
+  const omitted = { ...analysis, findings: [{ ...analysis.findings[0], citations: null }], verificationChecks: null };
+  assert.deepEqual(parseAnalysis(json(omitted), ['E1']), analysis);
+  const reasoning = '<think>Private synthetic reasoning</think>\r\n';
+  assert.deepEqual(parseAnalysis(`${reasoning}\`\`\`json\n${json(omitted)}\n\`\`\``, ['E1']), analysis);
+  for (const source of [
+    `<think>${json(analysis)}`,
+    `${reasoning}${reasoning}${json(analysis)}`,
+    `${reasoning}Here is the JSON: ${json(analysis)}`,
+    `${reasoning}${json(analysis)} trailing notes`,
+    `${reasoning}${json({ ...analysis, limitations: null })}`,
+    `${reasoning}${json({ ...analysis, verificationChecks: [{ title: 'Unsafe', checkIds: ['shell'], expectedObservation: 'No' }] })}`,
+    `${reasoning}${json({ ...analysis, execute: true })}`,
+    `<think>${'x'.repeat(65536)}</think>${json(analysis)}`
+  ]) assert.throws(() => parseAnalysis(source, ['E1']), { code: 'invalid_output' });
+  assert.throws(() => parseAnalysis(`${reasoning}${json({ ...analysis, findings: [{ ...analysis.findings[0], evidenceIds: ['E2'], citations: null }] })}`, ['E1']), { code: 'invalid_evidence' });
+  assert.throws(() => parsePlan(`${reasoning}${json({ checks: ['device_info'], reason: 'Safe only as plain JSON.' })}`), { code: 'invalid_output' });
+  assert.throws(() => parseTask(`${reasoning}${json(task([{ type: 'screenshot', label: 'Capture' }]))}`), { code: 'invalid_output' });
+});
+
 test('task drafts map exactly to existing executor field names with no arbitrary commands', () => {
   const steps = [
     { type: 'delay', label: 'Wait', durationMs: 500 },

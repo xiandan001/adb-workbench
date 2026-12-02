@@ -14,10 +14,18 @@ const { residentBudget } = require('./ai-context-budget.cjs');
 const { PLAN_REQUESTS, REDUCE_LEVELS, validatePlannedCitations } = require('./ai-workspace-request-plan.cjs');
 
 const TTL = 15 * 60 * 1000;
+const RECOVERY_TTL = 15 * 60 * 1000;
 let activeAi = 0;
 const fail = (code, message) => Object.assign(new Error(message), { code, safe: true });
 const clone = value => structuredClone(value);
 const deviceKey = value => createHash('sha256').update(`device:${value}`).digest('hex').slice(0, 24);
+const materialUnavailable = () => fail('AI_MATERIAL_UNAVAILABLE', tr('本次材料已不在可恢复范围内，请重新选择材料或采集。'));
+function selectedBasketIds(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 8 || value.some(id => typeof id !== 'string' || !UUID.test(id))
+    || new Set(value).size !== value.length) throw fail('AI_BASKET_SELECTION', tr('证据材料选择无效，请重新选择并核对证据篮。'));
+  return [...value];
+}
 function shortText(value, max = 4000) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw fail('AI_INPUT', tr('请输入问题或目标，最多 4000 字。'));
   return sanitize(value.trim());
@@ -41,12 +49,14 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     for (const [preview, release] of retained) if (!live.has(preview)) { release(); retained.delete(preview); }
   }
   const assertLive = () => { if (disposed) throw fail('CANCELLED', tr('操作已取消')); };
-  function getCase(id) {
+  function getCase(id, existingOnly = false) {
     assertLive();
     if (!UUID.test(id || '')) throw fail('AI_CASE', tr('分析会话无效，请重新打开 AI 工作区。'));
-    for (const [key, value] of cases) if (!value.operation && now() - value.touched > TTL) cases.delete(key);
+    for (const [key, value] of cases) if (!value.operation && now() - value.touched > TTL
+      && !(value.preview && now() < value.previewRecoveryUntil)) cases.delete(key);
     releaseUnused();
     if (!cases.has(id)) {
+      if (existingOnly) throw materialUnavailable();
       if (cases.size >= 12) throw fail('AI_CASE_LIMIT', tr('分析会话过多，请关闭不用的分析后重试。'));
       cases.set(id, { touched: now(), turns: [] });
     }
@@ -72,8 +82,8 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     const status = await membership();
     if (!canUseMembershipFeature(status, 'ai-workspace')) throw fail('AI_MEMBERSHIP', tr('此功能使用现有会员权益，请先在会员中心激活。'));
   }
-  async function operate(args, action) {
-    const state = getCase(args.caseId);
+  async function operate(args, action, { existingOnly = false, stage } = {}) {
+    const state = getCase(args.caseId, existingOnly);
     if (state.operation) throw fail('AI_BUSY', tr('当前会话仍在处理中，请等待或取消。'));
     const controller = new AbortController(); state.operation = controller;
     let activityId;
@@ -83,7 +93,7 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     };
     try {
       activityId = activity?.begin({ id: randomUUID(), kind: 'ai', title: tr('AI 工作区'), deviceId: args.deviceId || '',
-        stage: args.goal ? tr('正在生成测试任务草案…') : args.draftId ? tr('正在确认并保存任务…') : args.previewId ? tr('正在使用内置 AI 分析…') : tr('正在本机采集并脱敏…'),
+        stage: stage || (args.goal ? tr('正在生成测试任务草案…') : args.draftId ? tr('正在确认并保存任务…') : args.previewId ? tr('正在使用内置 AI 分析…') : tr('正在本机采集并脱敏…')),
         target: { page: 'ai-workspace', id: args.caseId }, cancel: () => controller.abort() });
       const result = await action(state, controller.signal, assertCurrent); if (activityId) activity.finish(activityId, { status: result?.cancelled ? 'cancelled' : 'completed' }); return result;
     }
@@ -104,15 +114,36 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
       return result;
     } finally { activeAi--; }
   }
-  async function freezePreview(state, value, signal) {
-    const frozen = await process('freeze-preview', { value: { ...value, id: randomUUID(), expiresAt: new Date(now() + TTL).toISOString() } }, signal);
-    assertLive();
-    if (signal?.aborted) throw fail('CANCELLED', tr('操作已取消'));
+  function installPreview(state, frozen, recoveryUntil) {
     releaseUnused();
     const preview = frozen.preview, release = residentBudget.reserve(frozen.bytes);
     retained.set(preview, release);
-    state.preview = preview; state.cache = null;
+    state.preview = preview; state.cache = null; state.previewRecoveryUntil = recoveryUntil;
     return { preview, materialBudget: { localBytes: frozen.bytes, limitBytes: limits.evidenceBytes, complete: true } };
+  }
+  async function freezePreview(state, value, signal) {
+    const expiresAt = now() + TTL;
+    const frozen = await process('freeze-preview', { value: { ...value, id: randomUUID(), expiresAt: new Date(expiresAt).toISOString() } }, signal);
+    assertLive();
+    if (signal?.aborted) throw fail('CANCELLED', tr('操作已取消'));
+    return installPreview(state, frozen, expiresAt + RECOVERY_TTL);
+  }
+  async function selectedBasket(revision, itemIds, signal) {
+    if (!resolveBasket || !Number.isSafeInteger(revision) || revision < 0) throw fail('AI_BASKET_SELECTION', tr('证据材料选择无效，请重新选择并核对证据篮。'));
+    const basket = await resolveBasket(revision, { ...(itemIds === undefined ? {} : { itemIds }), signal });
+    if (!basket || basket.revision !== revision) throw fail('AI_BASKET_CHANGED', tr('证据篮已变化，请重新采集并核对预览。'));
+    if (itemIds !== undefined && (!Array.isArray(basket.items) || basket.items.length !== itemIds.length
+      || basket.items.some(item => !itemIds.includes(item.id)) || new Set(basket.items.map(item => item.id)).size !== itemIds.length)) {
+      throw fail('AI_BASKET_SELECTION', tr('证据材料选择无效，请重新选择并核对证据篮。'));
+    }
+    return basket;
+  }
+  async function parseAnalysisReply(text, entries, comparison, signal) {
+    try { return await process('analysis', { text, entries, comparison }, signal); }
+    catch (error) {
+      if (error?.code !== 'invalid_output') throw error;
+      throw fail('invalid_output', tr('内置 AI 未返回符合格式的分析结果。本次材料已保留，可重新核对并确认发送。'));
+    }
   }
   async function inferPlanned(initial, prompt, payload, preview, validationEntries, signal, assertCurrent) {
     await entitled(); assertCurrent();
@@ -138,7 +169,7 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
               const answer = answers[index];
               if (!answer.ok) throw fail(answer.code === 'cancelled' || answer.cancelled ? 'CANCELLED' : answer.code || 'AI_REQUEST', answer.error || tr('AI 请求未完成，请稍后手动重试。'));
               if (usage && answer.usage) for (const key of Object.keys(usage)) usage[key] += answer.usage[key]; else usage = null;
-              const result = await process('analysis', { text: answer.text, entries: validationEntries, comparison: preview.comparison }, signal);
+              const result = await parseAnalysisReply(answer.text, validationEntries, preview.comparison, signal);
               validatePlannedCitations(result, requests[index].mapping);
               partialResults.push({ mapping: requests[index].mapping, result });
             }
@@ -172,15 +203,15 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     collect: args => operate(args, async (state, signal, assertCurrent) => {
       if (!['diagnose', 'analysis'].includes(args.mode)) throw fail('AI_MODE', tr('分析模式无效。'));
       const question = shortText(args.question), selection = normalizeSelection(args.selection), diagnostic = normalizeDiagnostic(args.diagnostic);
+      const basketItemIds = selectedBasketIds(args.basketItemIds);
+      if (basketItemIds !== undefined && args.basketRevision === undefined) throw fail('AI_BASKET_SELECTION', tr('证据材料选择无效，请重新选择并核对证据篮。'));
       const prior = args.contextRef ? await resolveReport(args.contextRef) : null;
       const handoff = args.handoffId && resolveHandoff ? await resolveHandoff(args.handoffId) : null;
-      const basket = args.basketRevision !== undefined && resolveBasket ? await resolveBasket(args.basketRevision) : null;
-      if (args.basketRevision !== undefined && !basket) throw fail('AI_CONTEXT', tr('证据篮已变化，请重新采集并核对预览。'));
+      const basket = args.basketRevision !== undefined ? await selectedBasket(args.basketRevision, basketItemIds, signal) : null;
       if (args.handoffId && !handoff) throw fail('AI_CONTEXT', tr('所选上下文已过期，请重新带入。'));
-      state.preview = null; state.cache = null;
       const hasNew = Boolean(args.checks?.length || args.sourceIds?.length || args.text?.trim());
       if (prior && args.deviceId && prior.preview.targetFingerprint && prior.preview.targetFingerprint !== deviceKey(args.deviceId)) throw fail('AI_SOURCE_CHANGED', tr('所选来源已变化，请刷新来源后重新选择。'));
-      const collected = hasNew || (!prior && !handoff && !basket?.entries.length) ? await evidence.collect({ deviceId: args.deviceId, selectedChecks: args.checks || [],
+      const collected = hasNew || (!prior && !handoff && !basket) ? await evidence.collect({ deviceId: args.deviceId, selectedChecks: args.checks || [],
         sourceIds: args.sourceIds || [], text: args.text || '', selection, diagnostic, signal }) : null;
       if (prior && args.deviceId && !args.checks?.length && evidence.verifyTarget) await evidence.verifyTarget(args.deviceId, signal);
       assertCurrent();
@@ -196,7 +227,7 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
         ...(isHarmonyDevice(args.deviceId) || data.entries.some(entry => entry.platform === 'harmony') ? { platform: data.entries.some(entry => entry.source === 'adb') ? 'mixed' : 'harmony' } : {}),
         ...(args.mode === 'diagnose' && args.deviceId ? { deviceId: args.deviceId } : {}),
         targetFingerprint: handoff || basket?.entries.length ? null : prior ? (prior.preview.targetFingerprint === fingerprint ? fingerprint : null) || null : fingerprint,
-        ...(basket ? { basketRevision: basket.revision } : {}),
+        ...(basket ? { basketRevision: basket.revision, ...(basketItemIds === undefined ? {} : { basketItemIds }) } : {}),
         ...(prior ? { context: { question: prior.preview.question, summary: prior.result.summary, ...(prior.review ? { caseReview: prior.review, caseName: prior.name } : {}) } } : {}),
         ...(handoff ? { handoff: { origin: handoff.origin, title: handoff.title, deviceId: handoff.deviceId, provenance: handoff.provenance, createdAt: handoff.createdAt, expiresAt: handoff.expiresAt } } : {}) }, signal);
     }),
@@ -220,16 +251,31 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
         ...(comparable && after.preview.deviceId ? { deviceId: after.preview.deviceId } : {}),
         comparison: { beforeName: before.name || before.preview.question, afterName: after.name || after.preview.question, comparable, warnings, beforeIds, afterIds, pairs } }, signal);
     }),
+    refreshPreview: args => operate(args, async (state, signal, assertCurrent) => {
+      const preview = state.preview, recoveryUntil = state.previewRecoveryUntil;
+      if (Object.keys(args).length !== 2 || !UUID.test(args.previewId || '') || !preview || preview.id !== args.previewId
+        || !Number.isFinite(recoveryUntil) || now() >= recoveryUntil) throw materialUnavailable();
+      const verifyBasket = async () => {
+        if (preview.basketRevision !== undefined) await selectedBasket(preview.basketRevision, preview.basketItemIds, signal);
+        assertCurrent();
+      };
+      await verifyBasket();
+      const frozen = await process('freeze-preview', { value: { ...preview, id: randomUUID(),
+        expiresAt: new Date(Math.min(now() + TTL, recoveryUntil)).toISOString() } }, signal);
+      await verifyBasket();
+      if (now() >= recoveryUntil) throw materialUnavailable();
+      return { ...installPreview(state, frozen, recoveryUntil), recovered: true };
+    }, { existingOnly: true, stage: tr('正在本地重新准备预览…') }),
     analyze: args => operate(args, async (state, signal, assertCurrent) => {
       const preview = state.preview;
       if (args.consent !== true || !preview || args.previewId !== preview.id || now() >= Date.parse(preview.expiresAt)) throw fail('AI_PREVIEW_EXPIRED', tr('请重新生成并确认证据预览后再分析。'));
-      if (preview.basketRevision !== undefined && resolveBasket) await resolveBasket(preview.basketRevision);
+      if (preview.basketRevision !== undefined) await selectedBasket(preview.basketRevision, preview.basketItemIds, signal);
       const unavailableChecks = new Set(preview.entries.filter(entry => entry.unavailable).map(entry => entry.evidenceKind?.split(':').at(-1)));
       const availableVerificationChecks = checks().map(check => check.id).filter(id => !unavailableChecks.has(id) && (preview.diagnostic?.packageName || !APP_CHECKS.includes(id)));
       const payload = { question: preview.question, evidence: preview.entries,
         ...(preview.context ? { context: preview.context } : {}), ...(preview.comparison ? { comparison: preview.comparison } : {}),
         ...(preview.diagnostic ? { diagnostic: preview.diagnostic } : {}), ...(preview.handoff ? { handoff: preview.handoff } : {}) };
-      const analysisPrompt = promptForPlatform('analysis', preview.platform === 'harmony' ? 'harmony' : 'android') + (preview.platform === 'mixed' ? ' Evidence contains multiple platforms; never assume Android and Harmony tools or metrics are interchangeable.' : '') + ' Entries marked unavailable document a missing check, not a healthy app or proven fault. A caseReview is a human review only for its stated package/version, never proof for this run. State applicability gaps explicitly. A chunkRange marks only the included original frozen lines: use original [Lnumber] citations, never renumber or cite outside supplied mappings. Partial results are unverified observations, not new source evidence. You may add optional verificationChecks (at most 6): each has exactly title (<=200 characters), checkIds (1-3 unique identifiers selected ONLY from the following host allowlist), expectedObservation (<=1000 characters). These are human-reviewed read-only checks, not actions or commands; no deviceId, package or command fields. Explain what observation would support or weaken a hypothesis, never promise a successful check proves a fix. If no relevant available check exists omit verificationChecks. Allowed check identifiers: ' + JSON.stringify(availableVerificationChecks);
+      const analysisPrompt = promptForPlatform('analysis', preview.platform === 'harmony' ? 'harmony' : 'android') + (preview.platform === 'mixed' ? ' Evidence contains multiple platforms; never assume Android and Harmony tools or metrics are interchangeable.' : '') + ' Entries marked unavailable document a missing check, not a healthy app or proven fault. A caseReview is a human review only for its stated package/version, never proof for this run. State applicability gaps explicitly. A chunkRange covers only part of the retained evidence: cite its frozen numeric startLine and endLine without renumbering, never outside the supplied range. Partial results are unverified observations, not new source evidence. You may add optional verificationChecks (at most 6): each has exactly title (<=200 characters), checkIds (1-3 unique identifiers selected ONLY from the following host allowlist), expectedObservation (<=1000 characters). These are human-reviewed read-only checks, not actions or commands; no deviceId, package or command fields. Explain what observation would support or weaken a hypothesis, never promise a successful check proves a fix. If no relevant available check exists omit verificationChecks. Allowed check identifiers: ' + JSON.stringify(availableVerificationChecks);
       const locale = getLocale(), prepared = await process('request-plan', { prompt: analysisPrompt, payload, locale }, signal), key = prepared.key;
       const validationEntries = preview.entries.map(entry => ({ id: entry.id, lineCount: entry.lineCount ?? entry.text.split('\n').length }));
       await entitled(); assertCurrent();
@@ -240,7 +286,7 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
       const answer = await withLocale(locale, () => prepared.kind === 'single'
         ? infer(analysisPrompt, payload, signal, assertCurrent, { content: prepared.requests[0].userContent, key })
         : inferPlanned(prepared, analysisPrompt, payload, preview, validationEntries, signal, assertCurrent));
-      const result = await process('analysis', { text: answer.text, entries: validationEntries, comparison: preview.comparison }, signal);
+      const result = await parseAnalysisReply(answer.text, validationEntries, preview.comparison, signal);
       if (result.verificationChecks) {
         const available = result.verificationChecks.filter(card => card.checkIds.every(id => availableVerificationChecks.includes(id)));
         if (available.length !== result.verificationChecks.length) result.limitations = [...result.limitations.slice(0, 11), tr('部分验证建议缺少应用目标，未提供准备操作。')];

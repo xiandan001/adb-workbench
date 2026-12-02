@@ -140,6 +140,7 @@ test('verification click prepares the original question and device without colle
 test('external report requests queue while collecting and require explicit opening afterwards', async () => {
   let release;
   const h = harness({ aiWorkspaceCollect: () => new Promise(resolve => { release = resolve; }) });
+  h.render().setMode('diagnose');
   let ui = h.render(); ui.edit({ question: 'Preserve this draft' }); const collecting = h.render().collect();
   const request = { requestId: 'request', historyId: '11111111-1111-4111-8111-111111111111' };
   await h.render().openRequestedReport(request); assert.equal(h.calls.filter(call => call.name === 'aiWorkspaceHistoryLoad').length, 0);
@@ -161,14 +162,16 @@ test('a late external report load cannot replace newly edited analysis input', a
   assert.equal(h.render().current.question, 'after'); assert.equal(h.render().current.reportView, null);
 });
 
-test('basket restore and removal preserve the question and completed report while revoking the current preview', async () => {
+test('basket changes preserve unrelated previews and completed reports, but revoke previews that depend on the basket', async () => {
   const item = { id: 'basket-item', title: 'Frozen logs' };
   const h = harness({ aiHandoffList: async () => ({ ok: true, basket: { revision: 1, items: [item] } }),
+    aiWorkspaceCollect: async args => ({ ok: true, preview: { ...h.preview, basketRevision: args.basketRevision } }),
     aiHandoffRemove: async () => ({ ok: true, basket: { revision: 2, items: [] } }) });
   await h.complete(); await h.render().refresh();
   let ui = h.render(); assert.equal(ui.current.question, 'synthetic question'); assert.equal(ui.current.basketItems[0].id, item.id);
-  assert.equal(ui.current.preview, null); assert.equal(ui.current.reportView.report.id, h.turn.id);
-  await ui.collect(); assert.equal(h.calls.at(-1).args.basketRevision, 1);
+  assert.equal(ui.current.preview.id, h.preview.id); assert.equal(ui.current.reportView.report.id, h.turn.id);
+  ui.toggleBasketItem(item.id);
+  await h.render().collect(); assert.equal(h.calls.at(-1).args.basketRevision, 1);
   await h.render().removeBasketItem(item.id); ui = h.render();
   assert.equal(ui.current.basketItems.length, 0); assert.equal(ui.current.question, 'synthetic question'); assert.equal(ui.current.preview, null);
   assert.equal(h.calls.filter(call => call.name === 'aiWorkspaceAnalyze').length, 1);
@@ -183,7 +186,7 @@ test('busy collection queues basket refresh and leaves the frozen operation unto
   assert.equal(h.render().pendingBasket, true); assert.equal(h.render().current.basketRevision, null);
   finish({ ok: true, preview: h.preview }); await pending;
   assert.equal(h.render().current.preview.id, h.preview.id);
-  await h.render().refreshBasket(); assert.equal(h.render().current.preview, null); assert.equal(h.render().current.question, 'Keep problem');
+  await h.render().refreshBasket(); assert.equal(h.render().current.preview.id, h.preview.id); assert.equal(h.render().current.question, 'Keep problem');
 });
 
 test('edited task parameters survive mode changes and failed saves without any new model call', async () => {
@@ -208,17 +211,27 @@ test('out-of-order basket lists cannot replace a newer revision or resurrect rem
   assert.equal(current.basketRevision, 2); assert.equal(current.basketItems[0].id, 'new-item'); assert.equal(current.question, 'Keep current problem');
 });
 
-for (const operation of ['remove', 'clear', 'reset']) test(`a late list crossing ${operation} cannot restore cleared basket metadata`, async () => {
+for (const operation of ['remove', 'clear']) test(`a late list crossing ${operation} cannot restore cleared basket metadata`, async () => {
   let finishList;
   const h = harness({ aiHandoffList: () => new Promise(resolve => { finishList = resolve; }),
     aiHandoffRemove: async () => ({ ok: true, basket: { revision: 3, items: [] } }),
     aiHandoffClear: async () => ({ ok: true, basket: { revision: 3, items: [] } }) });
   h.render().setMode('analysis'); h.render().edit({ question: 'Original problem' });
   const pending = h.render().refreshBasket();
-  await (operation === 'remove' ? h.render().removeBasketItem('old') : operation === 'clear' ? h.render().clearBasket() : h.render().reset());
+  await (operation === 'remove' ? h.render().removeBasketItem('old') : h.render().clearBasket());
   finishList({ ok: true, basket: { revision: 2, items: [{ id: 'removed' }] } }); await pending;
   assert.equal(h.render().current.basketRevision, 3); assert.equal(h.render().current.basketItems.length, 0);
-  assert.equal(h.render().current.question, operation === 'reset' ? '' : 'Original problem');
+  assert.equal(h.render().current.question, 'Original problem');
+});
+
+test('new analysis clears the draft and selection without removing anything from the evidence basket', async () => {
+  const h = harness({ aiHandoffList: async () => ({ ok: true, basket: { revision: 3, items: [{ id: 'saved' }] } }) });
+  await h.render().refreshBasket();
+  h.render().toggleBasketItem('saved'); h.render().edit({ question: 'Original problem' });
+  const calls = h.calls.length; h.render().reset();
+  const { current } = h.render();
+  assert.equal(h.calls.length, calls); assert.equal(current.question, '');
+  assert.deepEqual(Array.from(current.basketItemIds), []); assert.equal(current.basketItems[0].id, 'saved');
 });
 
 test('a later lower-revision list and stale errors cannot downgrade or overwrite the current basket', async () => {
@@ -249,11 +262,55 @@ test('clearing the basket while a handoff loads prevents late question or materi
   let finish;
   const h = harness({ aiHandoffList: () => new Promise(resolve => { finish = resolve; }),
     aiHandoffClear: async () => ({ ok: true, basket: { revision: 3, items: [] } }) });
-  h.render().setMode('analysis'); h.render().edit({ question: 'Keep existing problem' });
+  h.render().setMode('analysis'); h.render();
   const handoff = h.acceptHandoff({ id: 'removed', basketItem: true, question: 'Removed material question' });
   await h.render().clearBasket(); finish({ ok: true, basket: { revision: 2, items: [{ id: 'removed' }] } }); await handoff;
-  assert.equal(h.render().current.question, 'Keep existing problem'); assert.equal(h.render().current.basketRevision, 3);
+  assert.equal(h.render().current.question, ''); assert.equal(h.render().current.basketRevision, 3);
   assert.equal(h.render().current.basketItems.length, 0); assert.equal(h.render().pendingHandoff, null);
+});
+
+test('handoff queues a different item over an edited draft and sends only the explicitly selected frozen material', async () => {
+  const items = [{ id: 'prior-item' }, { id: 'new-item' }];
+  const h = harness({ aiHandoffList: async () => ({ ok: true, basket: { revision: 2, items } }) });
+  h.render().edit({ question: 'Keep draft', text: 'draft text' }); h.render();
+  await h.acceptHandoff({ id: 'new-item', basketItem: true, question: 'Read new item' });
+  assert.equal(h.render().current.question, 'Keep draft'); assert.equal(h.render().pendingHandoff.id, 'new-item'); assert.equal(h.calls.length, 0);
+  await h.render().acceptPendingHandoff();
+  assert.equal(h.render().current.question, 'Read new item'); assert.equal(h.render().current.text, '');
+  assert.deepEqual(Array.from(h.render().current.basketItemIds), ['new-item']);
+  assert.equal(h.render().current.basketItems.length, 2);
+  await h.render().collect();
+  assert.deepEqual(Array.from(h.calls.at(-1).args.basketItemIds), ['new-item']);
+  assert.equal(Object.hasOwn(h.calls.at(-1).args, 'handoffId'), false);
+});
+
+test('invalid AI output can reopen final review on a new preview without reading live sources again', async () => {
+  let first = true;
+  const h = harness({ aiWorkspaceRefreshPreview: async () => ({ ok: true, preview: { ...h.preview, id: 'renewed' } }),
+    aiWorkspaceAnalyze: async () => first ? (first = false, { ok: false, code: 'invalid_output', error: 'Invalid model reply' }) : { ok: true, cancelled: true } });
+  await h.render().refresh(); h.render().edit({ question: 'Keep question', sourceIds: ['live'] });
+  await h.render().collectAndReview();
+  assert.equal(h.render().current.errorCode, 'invalid_output');
+  const count = h.calls.length;
+  await h.render().retryOriginal();
+  assert.deepEqual(h.calls.slice(count).map(call => call.name), ['aiWorkspaceRefreshPreview', 'aiWorkspaceAnalyze']);
+  assert.deepEqual(Object.keys(h.calls[count].args).sort(), ['caseId', 'previewId']);
+  assert.equal(h.calls.at(-1).args.previewId, 'renewed');
+  assert.equal(h.render().current.question, 'Keep question'); assert.equal(h.render().current.turns.length, 0);
+});
+
+test('recovery outside the preview window can reselect the same stored basket items but never recollect live evidence', async () => {
+  const h = harness({ aiHandoffList: async () => ({ ok: true, basket: { revision: 2, items: [{ id: 'keep' }, { id: 'omit' }] } }),
+    aiWorkspaceRefreshPreview: async () => ({ ok: false, code: 'AI_MATERIAL_UNAVAILABLE', error: 'Missing preview' }),
+    aiWorkspaceAnalyze: async () => ({ ok: true, cancelled: true }) });
+  await h.render().refresh(); h.render().toggleBasketItem('keep'); h.render().edit({ question: 'Original' });
+  await h.render().collect(); const request = h.calls.at(-1).args;
+  await h.render().retryOriginal();
+  assert.deepEqual(h.calls.at(-2).args, request); assert.deepEqual(Array.from(request.basketItemIds), ['keep']);
+  h.render().edit({ sourceIds: ['live'] }); await h.render().collect(); const count = h.calls.length;
+  await h.render().retryOriginal();
+  assert.deepEqual(h.calls.slice(count).map(call => call.name), ['aiWorkspaceRefreshPreview']);
+  assert.equal(h.render().current.errorCode, 'AI_MATERIAL_UNAVAILABLE'); assert.equal(h.render().current.preview.id, h.preview.id);
 });
 
 test('superseded source or locale refresh cannot start a later stale basket request', async () => {

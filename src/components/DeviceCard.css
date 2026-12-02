@@ -74,8 +74,6 @@
 .device-control-toolbar { display: flex; align-items: flex-start; gap: 8px; }
 .device-control-toolbar > .device-control-heading { flex: 1; min-width: 0; }
 .device-more-tools { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-bottom: 9px; }
-.device-log-shortcut { display: inline-flex; align-items: center; gap: 5px; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-.device-log-shortcut > svg { flex-shrink: 0; }
 .device-control-heading {
   display: flex;
   align-items: center;

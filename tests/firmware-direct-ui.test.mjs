@@ -761,6 +761,42 @@ test('writing has progress, no cancel action, and no reads while the workspace i
   assert.equal(reads, 2);
 });
 
+test('MTK formatting without a reported percentage keeps the spinner but omits the progress bar', async () => {
+  let job = { id: 'job', phase: 'writing', progressStage: 'formatting' };
+  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job }) });
+  const meter = tree => nodes(tree).find(node => node.props.className === 'firmware-write-meter');
+  const progress = tree => nodes(tree).find(node => node.type === 'progress');
+  await flush();
+
+  const formatting = app.render().tree;
+  assert.equal(progress(formatting), undefined);
+  assert.equal(meter(formatting), undefined);
+  assert.ok(nodes(formatting).some(node => node.type === 'loading' && node.props.className.includes('animate-spin')));
+  assert.match(text(formatting), /正在格式化设备存储/);
+  assert.match(text(formatting), /工具暂未报告格式化进度。/);
+  assert.match(text(formatting), /格式化期间请保持 USB 连接和供电。/);
+  assert.doesNotMatch(text(formatting), /正在写入|写入期间|工具未报告准确总进度/);
+
+  job = { ...job, stagePercent: 0 };
+  app.tick();
+  await flush();
+  const reportedZero = app.render().tree;
+  assert.equal(progress(reportedZero).props.value, 0);
+  assert.equal(meter(reportedZero).props['data-indeterminate'], undefined);
+  assert.match(text(reportedZero), /当前阶段 0%/);
+  assert.match(text(reportedZero), /格式化期间请保持 USB 连接和供电。/);
+  assert.doesNotMatch(text(reportedZero), /工具暂未报告格式化进度/);
+
+  job = { id: 'job', phase: 'writing', progressStage: 'writing' };
+  app.tick();
+  await flush();
+  const writing = app.render().tree;
+  assert.equal(progress(writing).props.value, undefined);
+  assert.equal(meter(writing).props['data-indeterminate'], true);
+  assert.match(text(writing), /工具未报告准确总进度，正在写入/);
+  assert.match(text(writing), /写入期间请保持 USB 连接和供电。/);
+});
+
 test('MTK reports local progress honestly and keeps a full write bar while verifying', async () => {
   let job = { id: 'job', phase: 'writing', progressStage: 'formatting', stagePercent: 62.7 };
   const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job }) });

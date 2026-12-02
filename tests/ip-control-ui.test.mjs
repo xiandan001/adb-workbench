@@ -15,47 +15,63 @@ const walk = node => !node || typeof node !== 'object' ? [] : [node, ...(node.pr
 const text = node => typeof node === 'string' ? node : node && typeof node === 'object' ? node.props.children.flat(Infinity).map(text).join('') : '';
 const theme = { input: '', card: '', textMuted: '', button: { primary: '', secondary: '' } };
 function mount(api, saved) {
-  let cursor = 0, timer; const slots = [], effects = [], cleanups = [], sentHistory = [];
+  let cursor = 0, timer, active = true; const slots = [], effects = [], cleanups = [], sentHistory = [];
   const runtime = { window: { electronAPI: api }, document: { hidden: false, addEventListener() {}, removeEventListener() {} }, ...model, formatHex,
     readEndpoint: (_, mode) => model.readEndpoint(saved, mode), saveEndpoint: (value, _, mode) => model.saveEndpoint(value, saved, mode), useLocale: () => 'zh-CN',
     tr: (str, args = []) => str.replace(/\{(\d+)\}/g, (all, key) => args[key] ?? all), jsx: (type, props, ...children) => ({ type, props: { ...props, children } }),
     lazy: () => 'ProtocolPanel', Suspense: 'Suspense', AiContextButton:'AiContextButton', IpControlHistory: 'IpControlHistory', IpControlTraffic:'IpControlTraffic', IpControlSavedCommands:'IpControlSavedCommands',
     appendIpSendHistory: value => sentHistory.push({...value}), requestAnimationFrame: () => 1,
     setInterval(fn) { timer = fn; return 1; }, clearInterval() {},
-    useEffect(fn) { const i = cursor++; if (!slots[i]) { slots[i] = {}; effects.push(fn); } },
+    useEffect(fn, deps = []) { const i = cursor++; if (!slots[i] || deps.some((value, index) => value !== slots[i][index])) { slots[i] = deps; effects.push(fn); } },
     useRef(initial) { const i = cursor++; return slots[i] ||= { current: initial }; },
+    useId() { return 'ip-tools-' + cursor++; }, Fragment: 'fragment',
     useMemo(fn) { return fn(); },
     useState(initial) { const i = cursor++; const slot = slots[i] ||= { value: typeof initial === 'function' ? initial() : initial };
       return [slot.value, value => { slot.value = typeof value === 'function' ? value(slot.value) : value; }]; },
   };
-  for (const name of ['ArrowDownLeft', 'ArrowUpRight', 'CircleAlert', 'Code2', 'Loader2', 'Network', 'Plug', 'Send', 'Unplug']) runtime[name] = 'icon';
+  for (const name of ['ArrowDownLeft', 'ArrowUpRight', 'ChevronDown', 'CircleAlert', 'Code2', 'Info', 'Loader2', 'Network', 'Plug', 'Send', 'Star', 'Unplug']) runtime[name] = 'icon';
   const compile = name => {
     const source = file('components/' + name + '.jsx').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
-    return vm.runInNewContext('(function(){' + transformSync(name+'.jsx',source,{jsx:{runtime:'classic',pragma:'jsx'}}).code+';return '+name+';})()',runtime);
+    return vm.runInNewContext('(function(){' + transformSync(name+'.jsx',source,{jsx:{runtime:'classic',pragma:'jsx',pragmaFrag:'Fragment'}}).code+';return '+name+';})()',runtime);
   };
   runtime.IpControlComposer = compile('IpControlComposer');
   const jsx = runtime.jsx; runtime.jsx = (type, props, ...children) => type === runtime.IpControlComposer ? type(props) : jsx(type, props, ...children);
   const fn = compile('IpControlPanel');
-  const tree = () => { cursor = 0; const root = fn({ theme, isDark: false }); while (effects.length) cleanups.push(effects.shift()()); return root; };
+  const tree = () => { cursor = 0; const root = fn({ theme, isDark: false, active }); while (effects.length) cleanups.push(effects.shift()()); return root; };
   const find = (type, predicate = () => true) => walk(tree()).find(node => node.type === type && predicate(node));
   const button = label => find('button', node => (node.props['aria-label'] || text(node)) === label);
   const submit = () => find('form').props.onSubmit({ preventDefault() {} });
   const drain = () => new Promise(resolve => setImmediate(resolve));
-  return { tree, find, button, submit, drain, sentHistory, poll: () => timer(), dispose() { cleanups.forEach(fn => fn()); } };
+  return { tree, find, button, submit, drain, sentHistory, poll: () => timer(), setActive(value) { active = value; tree(); },
+    dispose() { cleanups.forEach(fn => { if (typeof fn === 'function') fn(); }); } };
 }
+
+test('an inactive IP view stops polling and retains its editor; returning refreshes without sending', async () => {
+  let reads = 0, sends = 0;
+  const ui = mount({ ipControlRead: async () => { reads++; return view('connected', 'retained', {mode:'tcp-client',host:'192.0.2.10',port:8192}); },
+    ipControlSend: async () => { sends++; return { ok: true }; } }, storage());
+  ui.tree(); await ui.drain();
+  ui.find('textarea').props.onChange({ target: { value: '00 FF' } });
+  ui.setActive(false); const before = reads;
+  await ui.poll(); assert.equal(reads, before); assert.equal(ui.button('发送').props.disabled, true);
+  ui.setActive(true); await ui.drain();
+  assert.equal(reads, before + 1); assert.equal(ui.find('textarea').props.value, '00 FF'); assert.equal(sends, 0);
+  ui.dispose();
+});
 
 test('AI preparation references only the displayed IP session, never the COM session or editable endpoint', async () => {
   let state = view();
   const ui = mount({ ipControlRead: async () => state }, storage());
+  const actionNode = () => ui.find('IpControlTraffic').props.extraActions;
   ui.tree(); await ui.drain();
-  assert.equal(ui.find('AiContextButton').props.disabled, true);
+  assert.equal(actionNode().props.disabled, true);
   state = view('idle', 'captured-session', { entries: [{ id: 1, hex: '00FF', direction: 'RX', at: 1 }], nextAfter: 1 });
   await ui.poll(); await ui.drain();
-  const action = ui.find('AiContextButton').props;
+  const action = actionNode().props;
   assert.equal(action.disabled, false);
   assert.deepEqual(JSON.parse(JSON.stringify(action.context)), { reference: { kind:'ip-control', sessionId:'captured-session' } });
   ui.button('UDP').props.onClick();
-  assert.equal(ui.find('AiContextButton').props.disabled, true); ui.dispose();
+  assert.equal(actionNode().props.disabled, true); ui.dispose();
 });
 
 test('numeric endpoints, byte count and endpoint-only persistence preserve input boundaries', () => {
@@ -70,6 +86,38 @@ test('numeric endpoints, byte count and endpoint-only persistence preserve input
   assert.equal(model.inspectHex('ab'.repeat(65536)).bytes, 65536); assert.equal(model.inspectHex('ab'.repeat(65537)).code, 'SEND_TOO_LARGE');
 });
 
+test('the IP protocol shortcut stays visible outside the command fold and only fills the draft', async () => {
+  const calls = [];
+  const ui = mount({ ipControlRead: async () => view(),
+    ipControlConnect: async () => { calls.push('connect'); return { ok: true }; },
+    ipControlSend: async () => { calls.push('send'); return { ok: true }; },
+  }, storage());
+  const inspect = expanded => {
+    const nodes = walk(ui.tree());
+    const shortcuts = nodes.filter(node => node.type === 'button' && text(node) === 'RS232 协议面板');
+    assert.equal(shortcuts.length, 1);
+    const fold = nodes.find(node => node.props.id && Object.hasOwn(node.props, 'hidden') && walk(node).some(child => child.type === 'IpControlSavedCommands'));
+    const actions = nodes.find(node => Object.hasOwn(node.props, 'data-serial-send-actions'));
+    assert.ok(fold && actions);
+    assert.equal(fold.props.hidden, !expanded);
+    assert.equal(walk(fold).includes(shortcuts[0]), false);
+    assert.ok(nodes.indexOf(shortcuts[0]) < nodes.indexOf(actions));
+    assert.equal(ui.button('命令工具').props['aria-expanded'], expanded);
+  };
+  ui.tree(); await ui.drain();
+  inspect(false);
+  ui.button('RS232 协议面板').props.onClick();
+  assert.deepEqual(calls, []);
+  assert.equal(ui.find('ProtocolPanel').props.onUse({ hex: '00 FF 08' }), true);
+  assert.equal(ui.find('textarea').props.value, '00 FF 08');
+  assert.equal(ui.find('ProtocolPanel'), undefined);
+  assert.equal(ui.button('发送').props.disabled, true);
+  ui.button('命令工具').props.onClick(); inspect(true);
+  ui.button('命令工具').props.onClick(); inspect(false);
+  assert.deepEqual(calls, []);
+  ui.dispose();
+});
+
 test('actual controls: no auto-connect; validate, refuse, retry, fill without sending, explicit exact-session send', async () => {
   const saved = storage(), calls = []; let state = view(), fail = true;
   const ui = mount({ ipControlRead: async () => state, ipControlConnect: async ({ host, port }) => {
@@ -81,6 +129,7 @@ test('actual controls: no auto-connect; validate, refuse, retry, fill without se
   port().props.onChange({ target: { value: '8192' } }); ui.submit(); await ui.drain();
   assert.match(text(ui.find('p', n => n.props.role === 'alert')), /拒绝/); assert.equal(port().props.value, '8192'); assert.equal(port().props.disabled, false);
   fail = false; ui.submit(); await ui.drain(); assert.ok(ui.button('断开连接')); assert.equal(port().props.disabled, true);
+  assert.equal(ui.button('命令工具').props['aria-expanded'], false);
   ui.button('RS232 协议面板').props.onClick(); assert.equal(ui.find('ProtocolPanel').props.onUse({ hex: '00 FF 08' }), true);
   assert.equal(ui.find('textarea').props.value, '00 FF 08'); assert.equal(calls.length, 2);
   ui.button('发送').props.onClick(); await ui.drain(); assert.deepEqual(calls.at(-1), ['send', 'new', '00 FF 08']);
@@ -210,7 +259,9 @@ test('response desk puts sender before records for narrow screens; fill never se
   ui.tree();await ui.drain();const nodes=walk(ui.tree());assert.ok(nodes.findIndex(n=>n.type==='textarea')<nodes.findIndex(n=>n.type==='IpControlTraffic'));
   assert.ok(nodes.some(node=>node.props.className === 'serial-desk-layout'));
   ui.find('textarea').props.onChange({target:{value:'00ff0a'}});ui.button('整理 HEX').props.onClick();assert.equal(ui.find('textarea').props.value,'00 FF 0A');
+  assert.equal(ui.find('details', node => node.props['aria-label'] === '实际发送字节预览').props.open, undefined);
   ui.button('清空输入').props.onClick();assert.equal(ui.find('textarea').props.value,'');ui.find('IpControlSavedCommands').props.onFill('0DFF');
   assert.equal(ui.find('textarea').props.value,'0D FF');assert.deepEqual(calls,[]);
+  ui.find('textarea').props.onKeyDown({ctrlKey:true,key:'Enter',isComposing:true});assert.deepEqual(calls,[]);
   ui.button('发送').props.onClick();await ui.drain();assert.equal(calls.length,1);assert.deepEqual(ui.sentHistory,[]);ui.dispose();
 });

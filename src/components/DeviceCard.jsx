@@ -378,8 +378,6 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
         <DeviceNavigationControls deviceId={device.id} isOnline={isOnline} showToast={showToast} theme={t} onOpenApps={onApkManager} />
         <section className="device-control-section" aria-label={tr("常用工具")}>
           <div className="device-control-toolbar"><h4 className={`device-control-heading ${t.textMuted}`}>{tr("常用工具")}</h4>
-            {!harmony && showSecondaryTools && <button type="button" disabled={!isOnline} onClick={() => onViewApplicationLogs({ deviceId: device.id })}
-              className={`device-log-shortcut ${t.textMuted}`}><ScrollText size={13} aria-hidden="true" />{tr('设备日志')}</button>}
             {compact && <button type="button" aria-expanded={moreToolsOpen} onClick={() => working.set('moreToolsOpen', !moreToolsOpen)}
               className={`device-more-tools rounded border px-2 py-1 text-xs ${t.button.secondary}`}>{moreToolsOpen ? tr('收起更多工具') : tr('更多工具')}<ChevronDown size={12} className={moreToolsOpen ? 'rotate-180' : ''} /></button>}
           </div>

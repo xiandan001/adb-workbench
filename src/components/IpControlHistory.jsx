@@ -3,17 +3,17 @@ import { ArrowRight, History, Trash2, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { confirmAppMessage, trapAppMessageFocus } from '../shared/appMessageDialog.js';
 
-export default function IpControlHistory({ theme, locked, revision, onConnect, modeName, displayAddress }) {
+export default function IpControlHistory({ theme, locked, revision, onConnect, modeName, displayAddress, compact = false, active = true }) {
   const locale = useLocale(), listId = useId(), [open, setOpen] = useState(false), [entries, setEntries] = useState([]);
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [nonce, setNonce] = useState(0);
   const epoch = useRef(null), pending = useRef(false), sequence = useRef(0), toggle = useRef(null), dialog = useRef(null), opened = useRef(null);
   useEffect(() => { epoch.current = {}; return () => { epoch.current = null; }; }, []);
   useEffect(() => {
-    if (!open) return;
+    if (!open || !active) return;
     const node = dialog.current, trigger = toggle.current;
     node?.showModal();
     return () => { node?.close(); if (trigger?.isConnected) trigger.focus({ preventScroll: true }); };
-  }, [open]);
+  }, [open, active]);
   useEffect(() => {
     if (pending.current) return;
     const id = ++sequence.current; let stopped = false;
@@ -56,7 +56,7 @@ export default function IpControlHistory({ theme, locked, revision, onConnect, m
   }
   const retry = notice && <p role="status" className="mt-2 flex flex-wrap items-baseline gap-2 text-xs text-amber-600">{notice === 'read' ? tr('无法读取连接历史，请重试。') : notice === 'save' ? tr('连接历史未能保存，本次网络会话不受影响。') : tr('未能更新连接历史，原记录已保留。')}
     <button type="button" disabled={busy} className="underline" onClick={() => setNonce(value => value + 1)}>{tr('重试')}</button></p>;
-  return <div className="mt-3 border-t border-slate-400/15 pt-2">
+  return <div className={compact ? 'min-w-0' : 'mt-3 border-t border-slate-400/15 pt-2'}>
     <button ref={toggle} type="button" aria-label={tr('连接历史')} aria-haspopup="dialog" aria-expanded={Boolean(open)} aria-controls={open ? listId : undefined}
       onClick={() => { if (opened.current) return; const token = {}; opened.current = token; setOpen(token); setNonce(value => value + 1); }}
       className={`inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs ${theme.button.secondary}`}><History size={14}/>{tr('连接历史')}<span className="rounded-full bg-slate-400/15 px-1.5 tabular-nums">{entries.length}</span></button>

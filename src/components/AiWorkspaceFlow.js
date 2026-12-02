@@ -1,4 +1,4 @@
-import { editWorkspaceCase, workspaceDeviceOnline, workspacePreviewFresh } from './AiWorkspaceState.js';
+import { editWorkspaceCase, selectedWorkspaceBasketItems, workspaceDeviceOnline, workspacePreviewFresh } from './AiWorkspaceState.js';
 import { validAiDiagnosticPackage } from '../shared/aiSelectionDraft.js';
 export { aiSelectionDraft, readAiSelectionDraft, saveAiSelectionDraft, restoreAiSelectionDraft } from '../shared/aiSelectionDraft.js';
 
@@ -51,7 +51,7 @@ export function workspaceTaskTarget(current) {
 }
 
 export function workspaceHasAlternateEvidence(current, availableIds) {
-  return Boolean(current.sourceIds.some(id => availableIds.has(id)) || current.contextRef || current.handoffId || current.basketItems?.length);
+  return Boolean(current.sourceIds.some(id => availableIds.has(id)) || current.contextRef || current.handoffId || selectedWorkspaceBasketItems(current).length);
 }
 
 export function workspaceReadiness(current, { devices = [], sources = [], loading, entitled, reportBusy } = {}) {
