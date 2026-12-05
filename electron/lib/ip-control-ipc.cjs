@@ -3,6 +3,13 @@ const { pathToFileURL } = require('node:url');
 let analysisSource;
 function readAnalysisSnapshot(sessionId) { return analysisSource?.()?.snapshotForAnalysis(sessionId) ?? null; }
 function isAnalysisSessionCurrent(sessionId) { return !!sessionId && analysisSource?.()?.currentSessionId() === sessionId; }
+function readStationConnectionStatus() { return analysisSource?.()?.connectionStatus() ?? null; }
+function protocolTaskTarget() { return analysisSource?.()?.taskTarget() ?? null; }
+function reserveProtocolTask(target, commands) {
+  const service = analysisSource?.();
+  if (!service) throw require('./task-ip-control.cjs').changed();
+  return service.reserveTask(target, commands);
+}
 
 // The socket and its byte history belong to the current main-window document,
 // not to a React route, a log window, or an iframe.
@@ -73,6 +80,13 @@ function registerIpControl(ipc, { getOwner, appRoot, isDev, createService, histo
         release();
         const navigate = details => { if (details.isMainFrame && !details.isSameDocument) release(); };
         active = { contents, frame, navigate, service: createService({
+          onViewChange() {
+            if (!active?.wakeOnChange || active.frame !== frame) return;
+            active.wakeOnChange = false;
+            try {
+              if (!contents.isDestroyed() && contents.mainFrame === frame && getOwner() === owner && !owner.isDestroyed() && owner.isVisible() && !owner.isMinimized()) contents.send('ip-control:view-changed');
+            } catch { /* Disappearing view; leave the socket alone. */ }
+          },
           onStatusChange(status) {
             if (active?.subscribed && active.contents === contents && active.frame === frame && !contents.isDestroyed() &&
               contents.mainFrame === frame && getOwner() === owner && owner.isVisible() && !owner.isMinimized()) contents.send('ip-control:connection-status', status);
@@ -97,7 +111,9 @@ function registerIpControl(ipc, { getOwner, appRoot, isDev, createService, histo
       } else if (action === 'remove-history') result = await changeHistory(() => history.remove(args));
       else if (action === 'clear-history') result = await changeHistory(() => history.clear());
       else {
+        if (action === 'read' && typeof args?.wakeOnChange === 'boolean') current.wakeOnChange = args.wakeOnChange;
         result = await current.service[action](args);
+        if (action === 'read' && args?.wakeOnChange && result.ok && (result.entries?.length || result.transactions !== undefined)) current.wakeOnChange = false;
         if (action === 'read' && result.ok) result = { ...result, historyRevision };
       }
       return current === active ? result : denied();
@@ -105,4 +121,4 @@ function registerIpControl(ipc, { getOwner, appRoot, isDev, createService, histo
   }
   return () => { disposed = true; if (analysisSource === ownedService) analysisSource = undefined; release(); return history?.flush(); };
 }
-module.exports = { registerIpControl, readAnalysisSnapshot, isAnalysisSessionCurrent };
+module.exports = { registerIpControl, readAnalysisSnapshot, isAnalysisSessionCurrent, readStationConnectionStatus, protocolTaskTarget, reserveProtocolTask };

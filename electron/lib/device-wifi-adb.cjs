@@ -1,6 +1,7 @@
 const { runAdb, spawnAdb } = require('./adb-runtime.cjs');
 const { assertDeviceDiscoveryConfirmed } = require('./device-registry.cjs');
 const { isHarmonyDevice } = require('./device-platform.cjs');
+const { parseWifiPasswordState } = require('./device-wifi-password.cjs');
 
 const TIMEOUT = 3500;
 const LIMIT = 128 * 1024;
@@ -64,6 +65,14 @@ function makeWifiAdbAdapter({ run = runAdb, spawn = spawnAdb, assertConfirmed = 
     return { ok: result.ok, stdout: result.ok ? result.stdout : '' };
   }
 
+  async function readWifiPasswordState(target, ssid, security) {
+    if (!target.canWrite || !isConfirmed(target.id)) return null;
+    const result = await run(['-t', target.transportId, 'shell', 'dumpsys', '-t', '2', 'wifi'], {
+      deviceId: target.id, timeoutMs: 2500, maxBuffer: 1024 * 1024
+    });
+    return result.ok && isConfirmed(target.id) ? parseWifiPasswordState(result.stdout, ssid, security) : null;
+  }
+
   async function runPrivateWifi(target, args) {
     if (args[0] !== 'connect-network' || !await canMutate(target)) return failed();
     const stdin = `exec cmd wifi ${args.map(shellQuote).join(' ')}\n`;
@@ -102,7 +111,7 @@ function makeWifiAdbAdapter({ run = runAdb, spawn = spawnAdb, assertConfirmed = 
     return { ok: result.ok && !/^(?:Error|Exception)/mi.test(`${result.stdout || ''}\n${result.stderr || ''}`) };
   }
 
-  return { resolveTarget, runWifi, readWifiConnectivity, runPrivateWifi, runSavedWifi, openWifiSettings };
+  return { resolveTarget, runWifi, readWifiConnectivity, readWifiPasswordState, runPrivateWifi, runSavedWifi, openWifiSettings };
 }
 
 const shellQuote = value => `'${String(value).replace(/'/g, "'\\''")}'`;

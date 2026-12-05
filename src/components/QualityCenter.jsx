@@ -1,4 +1,5 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
+import { subscribeTaskState } from '../shared/taskStateFeed.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isDarkTheme } from '../shared/theme';
 import { getMatchingBaseline, getAcceptanceErrors, qualityErrorMessage, getTaskStatusLabel } from '../shared/taskCenterWorkspace';
@@ -80,14 +81,6 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
       rounds, launchWaitMs, threshold, guardIntervalMs, qualityTab, lastTaskId: lastAcceptanceTask?.id || restoredTaskId.current });
   }, [selectedBaselinePath, baselineName, reportName, includePerformance, suiteId, apkPath, packageName, baselineImagePath,
     rounds, launchWaitMs, threshold, guardIntervalMs, qualityTab, lastAcceptanceTask?.id, onDraftChange]);
-  useEffect(() => {
-    let alive = true;
-    if (restoredTaskId.current) void window.electronAPI?.taskState?.().then(state => {
-      const task = [...(state?.activeTasks || []), ...(state?.history || [])].find(item => item.id === restoredTaskId.current);
-      if (alive && task?.deviceRuns?.some(run => run.deviceId === activeDeviceId)) setLastAcceptanceTask(task);
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [activeDeviceId]);
 
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
@@ -97,14 +90,17 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
   const primary = `${theme.button.primary.split(' ')[0]} ${theme.button.primary.split(' ')[1] || ''}`;
 
   useEffect(() => {
-    if (!window.electronAPI?.onTaskCenterUpdate || !lastAcceptanceTask?.id) return undefined;
-    return window.electronAPI.onTaskCenterUpdate((event) => {
-      const task = event?.task?.id === lastAcceptanceTask.id
+    const id = lastAcceptanceTask?.id || restoredTaskId.current;
+    if (!id) return undefined;
+    return subscribeTaskState(window.electronAPI, (event) => {
+      const task = event?.task?.id === id
         ? event.task
-        : (event?.activeTasks || []).find(item => item.id === lastAcceptanceTask.id);
-      if (task) setLastAcceptanceTask(previous => previous?.id === task.id ? task : previous);
+        : event.activeTasks.find(item => item.id === id) || event.history.find(item => item.id === id);
+      if (task && (lastAcceptanceTask?.id || task.deviceRuns?.some(run => run.deviceId === activeDeviceId))) {
+        setLastAcceptanceTask(previous => !previous || previous.id === id ? task : previous);
+      }
     });
-  }, [lastAcceptanceTask?.id]);
+  }, [lastAcceptanceTask?.id, activeDeviceId]);
 
   useEffect(() => {
     if (!window.electronAPI?.onDeviceGuardUpdate) return undefined;

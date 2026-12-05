@@ -4,6 +4,7 @@ import { Cable, Network, TerminalSquare } from 'lucide-react';
 import SerialConnectionSettings from './SerialConnectionSettings';
 import SerialDataView from './SerialDataView';
 import SerialSendPanel from './SerialSendPanel';
+import SerialSelfCheck, { SerialSelfCheckButton } from './SerialSelfCheck.jsx';
 import AiContextButton from './AiContextButton';
 import { appendSerialHistory, defaultSerialPreferences, normalizePreferences, readSerialHistory, readSerialPreferences, saveSerialPreferences } from '../shared/serialSettings';
 import { applySerialWorkspaceDelta, applySerialWorkspaceSnapshot, createSerialDiscovery, emptySerialWorkspaces, readSerialWorkspace, SERIAL_WORKSPACES, updateSerialWorkspace } from '../shared/serialWorkspace';
@@ -58,6 +59,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
   const [discoveryError, setDiscoveryError] = useState('');
   const [errors, setErrors] = useState({ rs232: '', terminal: '' });
   const [pending, setPending] = useState({ rs232: '', terminal: '' });
+  const [selfCheck, setSelfCheck] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedSchemes, setSelectedSchemes] = useState(settings.selectedSchemes);
   const [worksetNotice, setWorksetNotice] = useState('');
@@ -312,6 +314,13 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     }
     if (aliveRef.current) showToast?.(tr("RS232：已写入串口，不代表设备已执行或回应"));
   };
+  const checkSerial = async () => {
+    const { sessionId, status, sending, protocolTaskBusy } = snapshots.rs232;
+    if (status !== 'connected' || !sessionId || sending || protocolTaskBusy || actionRef.current.rs232) return;
+    setSelfCheck(null);
+    const result = await act('rs232', 'self-check', () => window.electronAPI.serialSelfCheck({ sessionId }));
+    if (aliveRef.current && result?.evidence?.transaction?.sessionId === sessionId) setSelfCheck({ sessionId, evidence: result.evidence });
+  };
   const save = async target => {
     const result = await act(target, 'save', () => window.electronAPI.serialSave({ workspace: target }));
     if (result?.success && !result.cancelled && aliveRef.current) { showToast?.(tr("{0}当前记录已保存", { 0: WORKSPACE_LABELS()[target] })); void snapshotRef.current?.(target); }
@@ -367,7 +376,11 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
         refreshing={refreshing} onRefresh={() => refreshRef.current?.(true)} onConnect={() => act(mode, 'connect', () => window.electronAPI.serialConnect({ workspace: mode, path: selectedPath, config }))}
         onDisconnect={() => act(mode, 'disconnect', () => window.electronAPI.serialDisconnect({ workspace: mode }))}
         advanced={mode === 'terminal' ? workspace.terminalAdvanced : workspace.advanced} onAdvanced={advanced => updateWorkspace({ [mode === 'terminal' ? 'terminalAdvanced' : 'advanced']: advanced })}
-        schemeControls={schemeControls} />
+        schemeControls={schemeControls} connectionActions={mode === 'rs232' && connected && <SerialSelfCheckButton config={snapshot.config}
+          disabled={Boolean(currentPending) || snapshot.sending || snapshot.protocolTaskBusy || !window.electronAPI?.serialSelfCheck}
+          running={currentPending === 'self-check'} onCheck={checkSerial} theme={theme} />} />
+      {mode === 'rs232' && <SerialSelfCheck running={currentPending === 'self-check'}
+        evidence={selfCheck?.sessionId === snapshot.sessionId ? selfCheck?.evidence : null} path={snapshot.path} theme={theme} onClose={() => setSelfCheck(null)} />}
       {schemeSelectionError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="break-words">{tr(schemeSelectionError)}</span><button type="button" onClick={retrySchemeSelection} className="underline">{tr('重试保存选择')}</button><button type="button" onClick={resetSchemeSelection} className="underline">{tr('重置连接方案选择')}</button></div>}
       {worksetNotice && <p role="status" className={`text-xs ${theme.textMuted}`}>{worksetNotice}</p>}
       {selectedOccupied && <p role="status" className="text-xs text-amber-500">{tr("{0} 正由{1}使用，请为当前界面选择另一个串口。", { 0: selectedPath, 1: WORKSPACE_LABELS()[otherMode] })}</p>}

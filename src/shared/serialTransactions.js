@@ -2,6 +2,7 @@ import { tr } from './i18n.js';
 import catalog from '../../electron/lib/rs232-protocol-catalog.json' with { type: 'json' };
 import tcl from '../../electron/lib/rs232-protocol-tcl.json' with { type: 'json' };
 import { formatHex } from './serialFormat.js';
+import { serialTimeoutKind } from '../../electron/lib/serial-response-observation.mjs';
 
 const commands = new Map([...catalog.commands, ...tcl.commands].map(command => [command.id, command]));
 export function serialTransactionRecord(entries, id) {
@@ -23,10 +24,17 @@ export function serialTransactionsComplete(rows, incoming) {
   return first === 0 && last === 0 ? rows.length === 0 : rows.length === last - first + 1 && rows[0]?.id === first && rows.at(-1)?.id === last;
 }
 export const serialTransactionName = (item, locale) => commands.get(item.commandId)?.labels?.[locale] || item.commandName || item.commandId;
-export function serialTransactionStatus(item) {
+export function serialTransactionStatus(item, diagnostics = false) {
+  if (diagnostics) {
+    if (item.status === 'timeout' && item.writeState === 'written') return serialTxTimeoutLabel(item);
+    if (item.status === 'write-failed') return tr('写入失败');
+    if (item.status === 'session-ended') return tr('连接已断开');
+    if (item.status === 'acknowledged') return tr('已接收（ACK）');
+  }
   if (item.protocol === 'tcl') return ({
     waiting: tr('已发送，等待接收回执'),
     accepted: tr('设备已接收，等待结果'),
+    acknowledged: tr('设备已接收，最终结果未验证。'),
     completed: tr('设备报告执行完成'),
     result: tr('设备已返回结果'),
     timeout: item.ackRecordId ? tr('等待执行结果超时') : tr('等待接收回执超时'),
@@ -39,9 +47,38 @@ export function serialTransactionStatus(item) {
 
 export function serialTxTimeoutLabel(item) {
   if (item.status !== 'timeout' || item.writeState !== 'written') return '';
-  if (item.protocol !== 'tcl') return tr('回包超时');
-  if (!item.ackRecordId) return tr('等待接收回执超时');
-  return item.replyCheck || commands.get(item.commandId)?.ack2 ? tr('等待执行结果超时') : '';
+  return ({
+    empty: tr('未收到数据（0 B）'),
+    unmatched: tr('收到数据，未匹配回包'),
+    final: tr('已接收（ACK），未收到最终回包'),
+    unknown: tr('回包超时 · 无接收统计'),
+  })[serialTimeoutKind(item)];
+}
+
+export function serialTxGuidance(item) {
+  if (item.status === 'write-failed') return { label: tr('写入失败'), hint: tr('可能已发送部分数据，请先核对设备状态。'), kind: 'failure' };
+  if (item.status === 'session-ended') return { label: tr('连接已断开'), hint: tr('请先核对串口连接，再发起新的查询。'), kind: 'failure' };
+  if (item.writeState !== 'written') return null;
+  if (item.status === 'unconfigured') return { label: tr('未配置回包校验'), hint: tr('写入不代表设备已执行。'), kind: 'info' };
+  if (item.status === 'ambiguous') return { label: tr('回包无法唯一关联'), hint: tr('可能收到迟到回包。请先断开并重新连接串口，再决定是否手动发送。'), kind: 'ambiguous' };
+  const label = serialTxTimeoutLabel(item);
+  if (label) return { label, hint: ({
+    empty: tr('请核对设备 TX 到转接器 RX 的回程；不能确定设备是否发出回包。'),
+    unmatched: tr('请查看原始 RX，并核对串口参数和协议。'),
+    final: tr('核对设备是否支持此命令的最终回包；收到 ACK 不代表已执行。'),
+    unknown: tr('先检查串口线、波特率和设备状态，再决定是否手动发送。'),
+  })[serialTimeoutKind(item)], kind: 'timeout' };
+  if (item.status === 'acknowledged' || item.status === 'accepted') {
+    return { label: tr('已接收（ACK）'), hint: tr('收到 ACK 不表示设备已执行。'), kind: 'info' };
+  }
+  if (['matched', 'result'].includes(item.status)) {
+    if (['pass', 'fail'].includes(item.replyCheck?.status)) {
+      return { label: item.replyCheck.status.toUpperCase(), hint: tr('查看回包校验详情'), kind: item.replyCheck.status };
+    }
+    return { label: tr('未配置回包校验'), hint: tr('收到关联回复'), kind: 'info' };
+  }
+  if (item.status === 'waiting') return { label: tr('已写入，等待回包'), hint: tr('写入不代表设备已执行。'), kind: 'info' };
+  return null;
 }
 
 function legacyStatus(item) {

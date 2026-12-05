@@ -105,4 +105,4 @@ function createIpControlHistory({ filename, io = fs, now = Date.now }) {
   };
 }
 
-module.exports = { createIpControlHistory };
+module.exports = { createIpControlHistory, normalizeEndpoint };

@@ -34,9 +34,11 @@ function createActivityRegistry({ broadcast = () => {}, now = Date.now, limit = 
   function update(id, patch = {}) {
     const item = records.get(id);
     if (!item || !ACTIVE.has(item.status)) return false;
+    const stage = item.stage, detail = item.detail, progress = item.progress;
     for (const key of ['stage', 'detail']) if (Object.hasOwn(patch, key)) item[key] = text(patch[key], key === 'detail' ? 1000 : 240);
     if (Number.isFinite(patch.progress) && patch.progress >= 0 && patch.progress <= 100) item.progress = patch.progress;
     else if (Object.hasOwn(patch, 'progress')) delete item.progress;
+    if (item.kind === 'task' && item.stage === stage && item.detail === detail && item.progress === progress) return true;
     item.updatedAt = now(); publish(); return true;
   }
   function finish(id, patch = {}) {

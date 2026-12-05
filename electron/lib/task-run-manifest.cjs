@@ -80,6 +80,7 @@ function writeRunManifest(record, { rerunSnapshot } = {}) {
     ...(rerunSnapshot ? { rerunSnapshot } : {}),
     mode: record.mode || 'replay',
     status: record.status,
+    ...(record.stressSummary ? { stressSummary: record.stressSummary } : {}),
     createdAt: record.createdAt,
     startedAt: record.startedAt,
     endedAt: record.endedAt,

@@ -4,7 +4,7 @@ import { tr, useLocale } from '../shared/i18n.js';
 import { trapAppMessageFocus } from '../shared/appMessageDialog.js';
 import { recentWorksets, restoreFreshWorkset } from '../shared/worksetQuickRestore.js';
 
-export default function WorkbenchRecentWorksets({ theme, onRestore, onManage, onClose, triggerRef }) {
+export default function WorkbenchRecentWorksets({ theme, onRestore, onManage, onStations, onClose, triggerRef }) {
   useLocale();
   const [items, setItems] = useState([]), [loading, setLoading] = useState(true), [busy, setBusy] = useState(''), [error, setError] = useState('');
   const dialog = useRef(null), alive = useRef(false), loadTicket = useRef(0), restoreLock = useRef(false);
@@ -49,6 +49,6 @@ export default function WorkbenchRecentWorksets({ theme, onRestore, onManage, on
       </button>)}
       {error && <p role="alert" className="break-words text-xs text-red-500">{tr(error)}</p>}
     </div>
-    <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-current/10 p-4"><button type="button" disabled={Boolean(busy)} onClick={() => { if (!restoreLock.current) onManage(); }} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}><Settings2 size={15} />{tr('管理工作集')}</button><button type="button" disabled={Boolean(busy) || loading} onClick={load} className={button}><RefreshCw size={14} />{error ? tr('重试') : tr('刷新')}</button></footer>
+    <footer className="flex flex-wrap items-center gap-2 border-t border-current/10 p-4"><button type="button" disabled={Boolean(busy)} onClick={() => { if (!restoreLock.current) onManage(); }} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}><Settings2 size={15} />{tr('管理工作集')}</button>{onStations && <button type="button" disabled={Boolean(busy)} onClick={() => { if (!restoreLock.current) onStations(); }} className={button}>{tr('测试工位')}</button>}<button type="button" disabled={Boolean(busy) || loading} onClick={load} className={`${button} ml-auto`}><RefreshCw size={14} />{error ? tr('重试') : tr('刷新')}</button></footer>
   </dialog>;
 }

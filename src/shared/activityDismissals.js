@@ -51,6 +51,20 @@ function identify(item) {
   const id = externalKind ? item.target?.id || item.id : item.id;
   return JSON.stringify([1, kind, String(id || '')]);
 }
+
+// Only these task fields are used by the activity strip. Log/step counters change far more often.
+const taskFields = ['id', 'scriptName', 'status', 'error', 'startedAt', 'createdAt', 'endedAt'];
+const compactTask = (row, active) => Object.assign(Object.fromEntries(taskFields.map(key => [key, row[key]])), { activityActive: active });
+export function createTaskActivityProjection() {
+  let lastHistory, activeRows = [], historyRows = [], result;
+  return ({ activeTasks = [], history = [] }) => {
+    const stable = activeRows.length === activeTasks.length && activeTasks.every((row, i) => taskFields.every(key => row[key] === activeRows[i][key]));
+    if (stable && history === lastHistory && result) return result;
+    if (!stable) activeRows = activeTasks.map(row => compactTask(row, true));
+    if (history !== lastHistory) { historyRows = history.map(row => compactTask(row, false)); lastHistory = history; }
+    return result = [...activeRows, ...historyRows];
+  };
+}
 export function buildActivityItems({ registry = { items: [] }, external = { tasks: [], guards: [], recordings: [] }, tasks = [] }) {
   const rows = registry.items.map(item => ({ ...item, target: item.target || { page: 'devices' }, active: activityRunning(item.status) || item.canCancel === true }));
   for (const task of external.tasks) rows.push({ id: `task:${task.id}`, activityKind: 'task', title: task.scriptName || tr('任务中心'), status: task.status === 'success' ? 'completed' : task.status, stage: task.error || '',
@@ -77,9 +91,15 @@ export async function prepareActivityItems(items, occurrences = new Map(), crypt
   return Promise.all(items.map(async item => {
     const previous = occurrences.get(item.identity);
     const generation = !item.through && item.active && previous && !previous.active ? cryptoApi.randomUUID() : previous?.generation || '';
-    occurrences.set(item.identity, { active: item.active, generation });
-    const bytes = new TextEncoder().encode(JSON.stringify([item.identity, generation]));
-    const digest = await cryptoApi.subtle.digest('SHA-256', bytes), key = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
+    const entry = { active: item.active, generation, key: previous?.generation === generation ? previous.key : null };
+    occurrences.set(item.identity, entry);
+    if (!entry.key) {
+      const bytes = new TextEncoder().encode(JSON.stringify([item.identity, generation]));
+      entry.key = cryptoApi.subtle.digest('SHA-256', bytes).then(digest => [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join(''));
+    }
+    let key;
+    try { key = await entry.key; }
+    catch (error) { if (occurrences.get(item.identity) === entry) entry.key = null; throw error; }
     return { ...item, key };
   }));
 }

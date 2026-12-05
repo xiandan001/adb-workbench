@@ -189,11 +189,11 @@ function createSerialBuffer({ now = Date.now, maxEntries = MAX_ENTRIES, maxBytes
     trim();
   }
 
-  function append({ sessionId, path, config, direction, bytes }) {
+  function append({ sessionId, path, config, direction, bytes, unverifiedReply }) {
     const raw = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
     if (!raw.length) return false;
     const time = now();
-    const context = { sessionId, path, config, direction };
+    const context = { sessionId, path, config, direction, ...(direction === 'TX' && unverifiedReply ? { unverifiedReply: true } : {}) };
     const source = { time, part: nextPart++, order: nextOrder };
     nextOrder += raw.length;
     if (direction === 'RX' && mergeReceive) {

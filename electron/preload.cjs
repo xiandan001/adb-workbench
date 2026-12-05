@@ -144,6 +144,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ipControlDisconnect: args => ipcRenderer.invoke('ip-control:disconnect', args),
   ipControlSend: args => ipcRenderer.invoke('ip-control:send', args),
   ipControlRead: args => ipcRenderer.invoke('ip-control:read', args),
+  onIpControlViewChanged: callback => {
+    const listener = safeListener(() => callback());
+    ipcRenderer.on('ip-control:view-changed', listener);
+    return () => ipcRenderer.off('ip-control:view-changed', listener);
+  },
   ipControlSaveRecords: scope => ipcRenderer.invoke('ip-control:save-records', scope),
   ipControlClearRecords: scope => ipcRenderer.invoke('ip-control:clear-records', scope),
   ipControlConnectionStatusSubscribe: args => ipcRenderer.invoke('ip-control:connection-status-subscribe', args),
@@ -158,6 +163,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   serialConnect: args => ipcRenderer.invoke('serial:connect', args),
   serialDisconnect: args => ipcRenderer.invoke('serial:disconnect', args),
   serialSend: args => ipcRenderer.invoke('serial:send', args),
+  serialSelfCheck: args => ipcRenderer.invoke('serial:self-check', args),
   serialTerminalRead: args => ipcRenderer.invoke('serial:terminal-read', args),
   serialTerminalWrite: args => ipcRenderer.invoke('serial:terminal-write', args),
   serialClear: args => ipcRenderer.invoke('serial:clear', args),
@@ -407,6 +413,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worksetSave: args => ipcRenderer.invoke('worksets:save', args),
   worksetRemove: args => ipcRenderer.invoke('worksets:remove', args),
   worksetRemember: args => ipcRenderer.invoke('worksets:remember', args),
+  testStationsList: () => ipcRenderer.invoke('workbench:test-stations:list'),
+  testStationsSave: payload => ipcRenderer.invoke('workbench:test-stations:save', payload),
+  testStationsRemove: id => ipcRenderer.invoke('workbench:test-stations:remove', { id }),
   onAiHandoffAvailable: callback => {
     const listener = safeListener(callback);
     ipcRenderer.on('ai-handoff:available', listener);
@@ -606,10 +615,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   taskRerunFailed: args => ipcRenderer.invoke('task-center:rerun:failed', args),
   taskStressRecordAction: (args) => ipcRenderer.invoke('task-center:stress:recordAction', args),
   taskRun: (args) => ipcRenderer.invoke('task-center:run', args),
+  taskPreflight: args => ipcRenderer.invoke('task-center:preflight', args),
+  taskRs232Connection: () => ipcRenderer.invoke('task-center:rs232-connection'),
   taskCancel: (args) => ipcRenderer.invoke('task-center:cancel', args),
   taskHistory: () => ipcRenderer.invoke('task-center:history'),
   taskHistoryClear: () => ipcRenderer.invoke('task-center:history:clear'),
   taskState: () => ipcRenderer.invoke('task-center:state'),
+  taskObserve: active => ipcRenderer.invoke('task-center:observe', active),
+  taskActivityState: () => ipcRenderer.invoke('task-center:activity-state'),
+  onTaskActivityUpdate: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('task-center:activity-update', listener);
+    return () => ipcRenderer.off('task-center:activity-update', listener);
+  },
   taskStepEvidence: input => ipcRenderer.invoke('task:step-evidence', input),
   onTaskCenterUpdate: (callback) => {
     const listener = safeListener(callback);
@@ -623,6 +641,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   artifactExport: (id) => ipcRenderer.invoke('artifacts:export', { id }),
   artifactExportComparison: args => ipcRenderer.invoke('artifacts:exportComparison', args),
   artifactPreview: (args) => ipcRenderer.invoke('artifacts:preview', args),
+  artifactOpenEvidencePackage: () => ipcRenderer.invoke('artifacts:openEvidencePackage'),
+  artifactReadEvidencePackage: args => ipcRenderer.invoke('artifacts:readEvidencePackage', args),
+  artifactCloseEvidencePackage: args => ipcRenderer.invoke('artifacts:closeEvidencePackage', args),
   // Quality center: regression baselines and difference reports
   regressionListBaselines: () => ipcRenderer.invoke('regression:listBaselines'),
   regressionCaptureBaseline: (args) => ipcRenderer.invoke('regression:captureBaseline', args),
@@ -651,6 +672,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reproductionRead: args => ipcRenderer.invoke('reproduction:read', args),
   reproductionAnalyze: args => ipcRenderer.invoke('reproduction:analyze', args),
   reproductionExport: args => ipcRenderer.invoke('reproduction:export', args),
+  reproductionAutoState: () => ipcRenderer.invoke('reproduction:autoState'),
+  reproductionAutoStart: args => ipcRenderer.invoke('reproduction:autoStart', args),
+  reproductionAutoStop: () => ipcRenderer.invoke('reproduction:autoStop'),
   onReproductionUpdate: callback => {
     const listener = safeListener(callback);
     ipcRenderer.on('reproduction:update', listener);

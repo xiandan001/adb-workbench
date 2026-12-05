@@ -4,7 +4,8 @@ import { tr, useLocale } from '../shared/i18n';
 import SidebarConnectionStatus from './SidebarConnectionStatus';
 import { WorkbenchSidebarButton } from './WorkbenchSidebar';
 import { activityPresentation } from '../shared/activityPresentation.js';
-import { activityRunning as running, buildActivityItems, isActivityDismissed, prepareActivityItems, readActivityDismissals, recordActivityDismissals } from '../shared/activityDismissals.js';
+import { activityRunning as running, buildActivityItems, createTaskActivityProjection, isActivityDismissed, prepareActivityItems, readActivityDismissals, recordActivityDismissals } from '../shared/activityDismissals.js';
+import { subscribeTaskState } from '../shared/taskStateFeed.js';
 
 export default function WorkbenchActivity({ tasks = [], onOpen, showToast, onNavigateConnection, theme, isDark, rail = false }) {
   const locale = useLocale();
@@ -37,15 +38,18 @@ export default function WorkbenchActivity({ tasks = [], onOpen, showToast, onNav
       setRegistry(value);
     };
     const updateExternal = (key, rows) => { if (!alive) return; sourceState.current.external = { ...sourceState.current.external, [key]: rows }; setExternal(sourceState.current.external); };
-    const acceptTasks = (value, initial = false) => { if (!initial) revisions.tasks++; updateExternal('tasks', [...(value?.activeTasks || []).map(item => ({ ...item, activityActive: true })), ...(value?.history || [])]); };
+    const projectTasks = createTaskActivityProjection();
+    const acceptTasks = value => {
+      const rows = projectTasks(value);
+      if (rows !== sourceState.current.external.tasks) updateExternal('tasks', rows);
+    };
     const acceptGuards = (value, initial = false) => { if (!initial) revisions.guards++; updateExternal('guards', [...(value?.activeGuards || []).map(item => ({ ...item, activityActive: true })), ...(value?.history || [])]); };
     const acceptRecording = (value, initial = false) => { if (!initial) revisions.recordings++; updateExternal('recordings', value?.sessions || []); };
     const api = window.electronAPI;
     void api?.workbenchActivityList?.().then(value => { if (!revisions.registry) acceptRegistry(value, true); }).catch(() => {});
-    void api?.taskState?.().then(value => { if (!revisions.tasks) acceptTasks(value, true); }).catch(() => {});
     void api?.deviceGuardState?.().then(value => { if (!revisions.guards) acceptGuards(value, true); }).catch(() => {});
     void api?.recordingSessionsList?.({}).then(value => { if (!revisions.recordings) acceptRecording(value, true); }).catch(() => {});
-    const offs = [api?.onWorkbenchActivity?.(acceptRegistry), api?.onTaskCenterUpdate?.(acceptTasks), api?.onDeviceGuardUpdate?.(acceptGuards), api?.onRecordingState?.(acceptRecording)];
+    const offs = [api?.onWorkbenchActivity?.(acceptRegistry), subscribeTaskState(api, acceptTasks, true), api?.onDeviceGuardUpdate?.(acceptGuards), api?.onRecordingState?.(acceptRecording)];
     aliveRef.current = true;
     return () => { alive = false; aliveRef.current = false; offs.forEach(off => off?.()); };
   }, []);

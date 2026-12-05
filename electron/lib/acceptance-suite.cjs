@@ -16,7 +16,7 @@ const SUITES = [
   {
     id: 'install-launch',
     name: '安装后启动验收',
-    description: '安装 APK、清理日志、启动目标应用并采集首屏与性能证据。',
+    get description() { return tr('安装 APK、启动目标应用并采集首屏与性能证据。'); },
     required: ['apkPath', 'packageName']
   },
   {
@@ -90,12 +90,11 @@ function buildInstallLaunchSuite(args) {
   return baseStressScript({
     id: 'acceptance-install-launch',
     name: String(args?.name || '').trim() || tr("安装后启动验收"),
-    description: tr("安装 APK、清理日志、启动目标应用并采集首屏与性能证据。"),
+    description: tr("安装 APK、启动目标应用并采集首屏与性能证据。"),
     loop: { count: 1, intervalMs: 0 },
     report: { includePerformance: true },
     steps: [
       { id: 'install', type: 'installApk', label: tr("安装 APK"), localPath: apkPath, timeoutMs: 180000, critical: true },
-      { id: 'clear-log', type: 'shell', label: tr("清理日志缓冲区"), command: 'logcat -c', timeoutMs: 15000, continueOnError: true },
       { id: 'launch', type: 'shell', label: tr("启动目标应用"), command: `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`, timeoutMs: 30000, critical: true },
       { id: 'wait-launch', type: 'delay', label: tr("等待首屏稳定"), durationMs: waitMs },
       { id: 'screen', type: 'screenshot', label: tr("采集首屏截图"), timeoutMs: 30000 },
@@ -116,7 +115,6 @@ function buildLaunchStabilitySuite(args) {
     loop: { count: rounds, intervalMs, continueOnError: false },
     report: { includePerformance: true },
     steps: [
-      { id: 'clear-log', type: 'shell', label: tr("清理日志缓冲区"), command: 'logcat -c', timeoutMs: 15000, continueOnError: true },
       { id: 'stop', type: 'shell', label: tr("停止目标应用"), command: `am force-stop ${packageName}`, timeoutMs: 15000, continueOnError: true },
       { id: 'launch', type: 'shell', label: tr("启动目标应用"), command: `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`, timeoutMs: 30000, critical: true },
       { id: 'wait-launch', type: 'delay', label: tr("等待首屏稳定"), durationMs: waitMs },

@@ -13,7 +13,7 @@ const defaults = {
 const numberValue = value => value === '' ? '' : Number(value);
 const opcodeValue = value => /^[0-9a-f]{2}$/i.test(value) ? Number.parseInt(value, 16) : value.toUpperCase();
 
-export default function Rs232ReplyRuleEditor({ template, rule, onChange, replySamples = [], theme, isDark, disabled = false }) {
+export default function Rs232ReplyRuleEditor({ template, rule, onChange, replySamples = [], theme, isDark, disabled = false, taskMode = false }) {
   const locale = useLocale(), title = useId(), sampleSelect = useId();
   const [sample, setSample] = useState(''), [selected, setSelected] = useState(''), [trial, setTrial] = useState(null);
   const identity = rs232ReplyTemplateIdentity(template);
@@ -58,7 +58,7 @@ export default function Rs232ReplyRuleEditor({ template, rule, onChange, replySa
           <h4 id={title} className="text-sm font-semibold">{tr('回包校验')}</h4>
           <span className={`rounded-full border border-current/15 px-2 py-0.5 text-[11px] ${normalized ? (isDark ? 'text-emerald-300' : 'text-emerald-700') : theme.textMuted}`}>{!enabled ? tr('未配置') : normalized ? tr('已配置') : tr('待完善')}</span>
         </div>
-        <p className={`mt-1.5 text-xs leading-5 ${theme.textMuted}`}>{identity ? tr('规则仅在手动发送后生效。') : tr('仅支持同组同码的 XBHCMD 自定义命令和标准 TCL 短帧。')}
+        <p className={`mt-1.5 text-xs leading-5 ${theme.textMuted}`}>{identity ? (taskMode ? tr('规则随任务步骤保存，选入时不会发送。') : tr('规则仅在手动发送后生效。')) : tr('仅支持同组同码的 XBHCMD 自定义命令和标准 TCL 短帧。')}
           {tcl && <> {tr('ACK 只表示已接收，最终回包才参与校验。')}</>}
         </p>
       </div>

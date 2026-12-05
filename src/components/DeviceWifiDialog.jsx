@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Info, LoaderCircle, Lock, RefreshCw, Search, Usb, Wifi, WifiOff, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
+import { readWifiDetailsExpanded, rememberWifiDetailsExpanded } from '../shared/wifiDetailsPreference.js';
+import { validPassword } from '../../electron/lib/wifi-password-format.mjs';
 import DeviceWifiDetails from './DeviceWifiDetails';
 import './DeviceWifiDialog.css';
 
@@ -16,6 +18,7 @@ function wifiError(code) {
     case 'SCAN_FAILED': return tr('未能获取附近网络，请重试。');
     case 'INVALID_NETWORK': return tr('此网络无法直接连接，请重新选择。');
     case 'INVALID_PASSWORD': return tr('密码格式不正确，请核对后重试。');
+    case 'WRONG_PASSWORD': return tr('Wi-Fi 密码不正确，请重新输入。');
     case 'CONNECT_FAILED': return tr('未能连接此网络，请核对密码和信号后重试。');
     case 'SAVED_NETWORK_UNAVAILABLE': return tr('设备上的已保存网络已变更，请刷新或在设备上连接。');
     case 'SAVED_CONNECT_UNAVAILABLE': return tr('暂时无法直接重连，可在设备 Wi-Fi 设置中连接。');
@@ -72,17 +75,22 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   const [visiblePassword, setVisiblePassword] = useState(false);
   const [pending, setPending] = useState('status');
   const [error, setError] = useState('');
+  const [connectError, setConnectError] = useState('');
   const [connected, setConnected] = useState('');
   const [settingsOpened, setSettingsOpened] = useState(false);
-  const [detailsRequest, setDetailsRequest] = useState(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(readWifiDetailsExpanded);
+  const [focusDetailsKey, setFocusDetailsKey] = useState('');
   const usesSaved = network?.saved === true;
   const needsPassword = network && !usesSaved && network.security !== 'open';
+  const invalidPassword = connectError === 'WRONG_PASSWORD' || connectError === 'INVALID_PASSWORD';
+  const passwordErrorId = `${passwordId}-error`;
 
   const clearSelection = useCallback(() => {
     if (passwordRef.current) passwordRef.current.value = '';
     setNetwork(null);
     setVisiblePassword(false);
     setSettingsOpened(false);
+    setConnectError('');
   }, []);
 
   useEffect(() => {
@@ -105,7 +113,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
       setNetworks(null);
       setScanFresh(null);
       setSnapshot(null);
-      setDetailsRequest(null);
+      setFocusDetailsKey('');
       if (!online) {
         busyRef.current = ''; setPending(''); setError('DEVICE_UNAVAILABLE');
         return;
@@ -137,26 +145,36 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
     if (connected) closeRef.current?.focus({ preventScroll: true });
   }, [connected]);
 
+  useEffect(() => {
+    if (invalidPassword && !pending) passwordRef.current?.focus();
+  }, [invalidPassword, pending]);
+
   const enabled = online && snapshot?.enabled === true;
   const writable = online && snapshot?.canWrite === true;
   const unavailable = !online || (!snapshot && pending !== 'status');
   const ssid = enabled && snapshot?.ssid ? snapshot.ssid : '';
   const closeLocked = pending === 'switch' || pending === 'connect';
   const detailsId = `${titleId}-details`;
-  const detailKey = ssid ? JSON.stringify([deviceId, ssid, snapshot.currentSecurity]) : '';
-  const detailsOpen = Boolean(detailKey && detailsRequest?.key === detailKey);
+  const detailKey = ssid && snapshot.connectionKnown === true ? JSON.stringify([deviceId, ssid, snapshot.currentSecurity]) : '';
+  const detailsOpen = Boolean(detailKey && detailsExpanded && !closeLocked);
 
   useEffect(() => {
-    queueMicrotask(() => setDetailsRequest(previous => previous?.key === detailKey ? previous : null));
+    queueMicrotask(() => setFocusDetailsKey(previous => previous === detailKey ? previous : ''));
   }, [detailKey]);
+
+  function updateDetailsExpanded(expanded, fromRow = false) {
+    setDetailsExpanded(expanded);
+    rememberWifiDetailsExpanded(expanded);
+    setFocusDetailsKey(expanded && fromRow ? detailKey : '');
+  }
 
   function toggleDetails(fromRow) {
     if (!detailKey || closeLocked) return;
-    setDetailsRequest(previous => previous?.key === detailKey ? null : { key: detailKey, fromRow });
+    updateDetailsExpanded(!detailsOpen, fromRow);
   }
 
   function closeDetails() {
-    setDetailsRequest(null);
+    updateDetailsExpanded(false);
     detailsTrigger.current?.focus();
   }
 
@@ -166,7 +184,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
     onClose();
   }
 
-  async function run(kind, task, accept) {
+  async function run(kind, task, accept, reject) {
     if (!online || busyRef.current) return;
     const requestLifetime = lifetime.current;
     busyRef.current = kind; setPending(kind); setError(''); setConnected(''); setSettingsOpened(false);
@@ -179,7 +197,8 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
         if (result.code === 'READ_ONLY') setSnapshot(value => value && { ...value, canWrite: false });
         else { setSnapshot(null); setNetworks(null); }
       }
-      setError(result.code || 'STATUS_FAILED');
+      const code = result.code || 'STATUS_FAILED';
+      if (!reject?.(code)) setError(code);
     } else accept(result);
   }
 
@@ -210,7 +229,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   function toggle() {
     if (!writable || busyRef.current) return;
     const enable = !enabled;
-    setDetailsRequest(null);
+    setFocusDetailsKey('');
     clearSelection();
     void run('switch', () => request('deviceWifiSetEnabled', { deviceId, enabled: enable }, 'SWITCH_FAILED'), result => {
       setSnapshot(result);
@@ -223,20 +242,31 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   function submit(event) {
     event.preventDefault();
     if (!writable || !enabled || !network || busyRef.current) return;
-    setDetailsRequest(null);
+    setFocusDetailsKey('');
     const { ssid: target, security } = network;
     const credentials = usesSaved ? { useSaved: true } : needsPassword ? { password: passwordRef.current?.value || '' } : {};
+    if (needsPassword && !validPassword(security, credentials.password)) {
+      setConnectError('INVALID_PASSWORD');
+      passwordRef.current?.focus();
+      return;
+    }
     if (passwordRef.current) passwordRef.current.value = '';
     setVisiblePassword(false);
+    setConnectError('');
+    const showConnectError = code => {
+      if (!needsPassword || !['INVALID_PASSWORD', 'WRONG_PASSWORD', 'CONNECT_FAILED', 'CONNECTION_UNCONFIRMED'].includes(code)) return false;
+      setConnectError(code);
+      return true;
+    };
     void run('connect', () => request('deviceWifiConnect', { deviceId, ssid: target, security, ...credentials }, 'CONNECT_FAILED'), result => {
       if (result.ssid !== target || result.connectionKnown !== true || result.enabled !== true) {
-        setError('CONNECTION_UNCONFIRMED');
+        if (!showConnectError('CONNECTION_UNCONFIRMED')) setError('CONNECTION_UNCONFIRMED');
         return;
       }
       setSnapshot(result);
       clearSelection();
       setConnected(target);
-    });
+    }, showConnectError);
   }
 
   function openSettings() {
@@ -297,7 +327,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
         </div>
 
         {detailsOpen && <DeviceWifiDetails key={detailKey} id={detailsId} deviceId={deviceId} ssid={ssid}
-          focusOnOpen={detailsRequest.fromRow} onClose={closeDetails} onConnectNetworkAdb={onConnectNetworkAdb} />}
+          focusOnOpen={focusDetailsKey === detailKey} onClose={closeDetails} onConnectNetworkAdb={onConnectNetworkAdb} />}
 
         {online && snapshot && !writable && <div className="wifi-note" role="note">
           <Info size={16} aria-hidden="true" />
@@ -319,7 +349,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
               {pending === 'scan' ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
               {pending === 'scan' ? tr('正在扫描…') : tr('扫描网络')}
             </button> : null}
-            {online && (detailsOpen || unavailable || snapshot && !writable || settingsOpened || error === 'CONNECTION_UNCONFIRMED' || error === 'SWITCH_FAILED') && <button type="button" className="wifi-utility-button" disabled={!!pending} onClick={refreshStatus}>
+            {online && (detailsOpen || unavailable || snapshot && !writable || settingsOpened || error === 'CONNECTION_UNCONFIRMED' || connectError === 'CONNECTION_UNCONFIRMED' || error === 'SWITCH_FAILED') && <button type="button" className="wifi-utility-button" disabled={!!pending} onClick={refreshStatus}>
               <RefreshCw size={15} aria-hidden="true" />{tr('刷新状态')}
             </button>}
           </div>
@@ -362,7 +392,6 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
                 </button> : selectable ? <button type="button" className="wifi-network-row" data-wifi-network aria-pressed={selected} disabled={!!pending}
                   onClick={() => {
                     if (selected) { clearSelection(); return; }
-                    setDetailsRequest(null);
                     clearSelection(); setError(''); setConnected(''); setNetwork(item);
                   }}>{content}</button> : <div className="wifi-network-row">{content}</div>}
                 </li>;
@@ -386,12 +415,17 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
             <label htmlFor={passwordId}>{tr('Wi-Fi 密码')}</label>
             <span className="wifi-password-box">
               <input ref={passwordRef} id={passwordId} type={visiblePassword ? 'text' : 'password'} autoComplete="off"
-                required maxLength={128} spellCheck={false} autoCapitalize="none" disabled={!!pending} />
+                required maxLength={128} spellCheck={false} autoCapitalize="none" disabled={!!pending}
+                aria-invalid={invalidPassword || undefined} aria-describedby={connectError ? passwordErrorId : undefined}
+                onInput={connectError ? () => setConnectError('') : undefined} />
               <button type="button" className="wifi-icon-button" disabled={!!pending} aria-label={visiblePassword ? tr('隐藏密码') : tr('显示密码')}
                 aria-pressed={visiblePassword} onClick={() => setVisiblePassword(value => !value)}>
                 {visiblePassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
               </button>
             </span>
+            {connectError && <p id={passwordErrorId} role="alert" className="wifi-password-error" data-invalid={invalidPassword}>
+              <Info size={14} aria-hidden="true" />{wifiError(connectError)}
+            </p>}
           </div>}
           <div className="wifi-connect-actions">
             {usesSaved && <p className="wifi-subtle">{tr('使用设备保存的配置，无需再输入密码。')}</p>}

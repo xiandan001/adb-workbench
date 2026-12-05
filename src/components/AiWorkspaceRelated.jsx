@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { tr, useLocale } from '../shared/i18n';
 import { loadWorkspaceRelatedSnapshot, mergeWorkspaceRelatedState, workspaceRelatedTasks } from './AiWorkspaceFlow';
+import { subscribeTaskState } from '../shared/taskStateFeed.js';
 
 export default function AiWorkspaceRelated({ view, onOpen, disabled, theme, active = true }) {
   useLocale();
@@ -10,7 +11,7 @@ export default function AiWorkspaceRelated({ view, onOpen, disabled, theme, acti
     if (!open || !active) return;
     let alive = true, received = false;
     const accept = value => { received = true; if (alive) setSnapshot(previous => mergeWorkspaceRelatedState(previous, value)); };
-    const off = window.electronAPI?.onTaskCenterUpdate?.(accept);
+    const off = subscribeTaskState(window.electronAPI, accept);
     loadWorkspaceRelatedSnapshot(window.electronAPI).then(value => {
       if (alive) setSnapshot(previous => received ? { ...previous, scripts: value.scripts } : value);
     }).catch(failure => { if (alive) setError(failure.message || tr('关联记录读取失败，请重试。')); });

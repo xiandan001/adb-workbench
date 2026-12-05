@@ -14,10 +14,11 @@ const row = (num, ssid, flags, { rssi = '-68', age = '0.021' } = {}) =>
   `04:12:34:56:78:${String(num).padStart(2, '0')}  2437   ${rssi}(0: -58/1:-62)    ${age} ${ssid.padEnd(32)} ${flags}\r\n`;
 const ok = (stdout = '') => ({ ok: true, stdout });
 
-function fixture({ canWrite = true, outputs = {}, privateOutput = ok('Connection initiated'), savedOutput = ok(), settingsOutput = ok(), onSleep, target = { id: 'test', transportId: '71', canWrite } } = {}) {
+function fixture({ canWrite = true, outputs = {}, privateOutput = ok('Connection initiated'), savedOutput = ok(), settingsOutput = ok(), readWifiPasswordState, onSleep, target = { id: 'test', transportId: '71', canWrite } } = {}) {
   const calls = [];
   const service = createDeviceWifiService({
     resolveTarget: async id => id === 'test' ? target : null,
+    readWifiPasswordState,
     runWifi: async (ref, args) => {
       assert.equal(ref, target);
       calls.push(args);
@@ -142,6 +143,30 @@ test('acceptance without target link is not success, and rejection/throw text ca
   assert.deepEqual(await fail.service.connect(args), { ok: false, code: 'CONNECT_FAILED' });
   const thrown = fixture({ privateOutput: new Error(args.password) });
   assert.deepEqual(await thrown.service.connect(args), { ok: false, code: 'CONNECT_FAILED' });
+});
+
+test('password failure is reported separately only for fresh target-specific Android evidence', async () => {
+  const args = { deviceId: 'test', ssid: 'Target', security: 'wpa3', password: 'fixture-secret' };
+  const states = [2, 3].map(wrongPasswordCount => ({ networkId: 6, wrongPasswordCount, disabledByWrongPassword: true }));
+  const reads = [];
+  const f = fixture({ readWifiPasswordState: async (target, ssid, security) => {
+    reads.push([target.transportId, ssid, security]);
+    return states.shift();
+  } });
+  assert.deepEqual(await f.service.connect(args), { ok: false, code: 'WRONG_PASSWORD' });
+  assert.deepEqual(reads, [['71', 'Target', 'wpa3'], ['71', 'Target', 'wpa3']]);
+  assert.equal(f.calls.filter(([command]) => command === 'connect-network').length, 1);
+
+  const unchanged = { networkId: 6, wrongPasswordCount: 2, disabledByWrongPassword: true };
+  for (const before of [null, unchanged]) {
+    const replies = [before, unchanged];
+    const stable = fixture({ readWifiPasswordState: async () => replies.shift() });
+    assert.deepEqual(await stable.service.connect(args), { ok: false, code: 'CONNECTION_UNCONFIRMED' });
+  }
+  const broken = fixture({ readWifiPasswordState: async () => { throw new Error(args.password); } });
+  assert.deepEqual(await broken.service.connect(args), { ok: false, code: 'CONNECTION_UNCONFIRMED' });
+  const success = fixture({ outputs: { status: [ok(DISCONNECTED), ok(connected('Target'))] }, readWifiPasswordState: async () => unchanged });
+  assert.equal((await success.service.connect(args)).ssid, 'Target');
 });
 
 test('same current SSID is not reconfigured, and invalid requests never run credential command', async () => {

@@ -25,12 +25,18 @@ async function connectDevice(value, options = {}) {
     // A Wi-Fi details shortcut connects one explicit IPv4 endpoint. It does not
     // reconfigure adbd or fall through to a different device protocol.
     const rejected = { success: false, code: 'NETWORK_ADB_UNAVAILABLE',
-      error: tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。') };
+      error: tr('此地址没有建立 ADB 连接。请检查电脑与设备是否在可互通的网络，以及设备上的调试端口是否正确。') };
+    const unauthorized = result => /\bunauthorized\b|\bauthentication (?:failed|required)\b|\b(?:failed|unable) to authenticate\b/i.test([result.stdout, result.stderr, result.error].join(' '));
+    const authorizationError = () => ({ ...rejected, error: tr('设备尚未授权调试。请在设备屏幕上允许这台电脑调试，再点「连接 ADB」。') });
     if (isHarmonyDevice(value) || isIP(address.split(':')[0]) !== 4) return rejected;
     const result = await adb(['connect', address], { queueGlobal: true, timeoutMs: 6000 });
+    if (unauthorized(result)) return authorizationError();
     if (!result.ok || !/^(?:already )?connected to /mi.test(result.stdout || '')) return rejected;
     const state = await adb(['-s', address, 'get-state'], { timeoutMs: 2400 });
-    if (!state.ok || String(state.stdout || '').trim() !== 'device') return rejected;
+    if (!state.ok || String(state.stdout || '').trim() !== 'device') {
+      if (unauthorized(state)) return authorizationError();
+      return { ...rejected, error: tr('网络已连接，但 ADB 尚未上线。请在设备上确认调试状态，再点「连接 ADB」。') };
+    }
     return { success: true, deviceId: address, transport: 'adb' };
   }
   if (!isHarmonyDevice(value)) {

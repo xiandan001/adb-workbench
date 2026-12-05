@@ -20,6 +20,7 @@ function roundSteps(run, roundIndex, stress) {
 }
 
 export function taskMatrixStepStatus(step) {
+  if (step?.status === 'failed' && ['acknowledged', 'unverified'].includes(step.rs232Outcome)) return 'unverified';
   switch (step?.status) {
     case 'failed': return 'failed';
     case 'skipped': return 'skipped';

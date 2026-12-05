@@ -12,7 +12,7 @@ const button = (tree, name) => all(tree).find(node => node.type === 'button' && 
 
 function fixture(name, globals = {}) {
   const state = []; let cursor = 0, lazyCount = 0;
-  const symbols = ['AiContextButton', 'Cable', 'ChevronDown', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'SelectMenu', 'SerialConnectionSettings', 'SerialDataView', 'SerialSchemeControls', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
+  const symbols = ['AiContextButton', 'Cable', 'ChevronDown', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'SelectMenu', 'SerialConnectionSettings', 'SerialDataView', 'SerialSchemeControls', 'SerialSelfCheck', 'SerialSelfCheckButton', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
   const runtime = {
     ...Object.fromEntries(symbols.map(symbol => [symbol, symbol])), Fragment: 'fragment',
     jsx: (type, props, ...children) => ({ type, props: props || {}, children }),

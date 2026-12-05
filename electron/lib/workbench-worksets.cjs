@@ -59,6 +59,7 @@ function createWorksetStore({ directory, io = fs, persist = atomicWriteAsync, uu
 function register(ipcMain, dependencies = {}) {
   const ctx = dependencies.context || require('./app-context.cjs');
   const store = dependencies.store || createWorksetStore({ directory: require('electron').app.getPath('userData') });
+  require('./test-stations.cjs').registerTestStations(ipcMain, ctx, dependencies.stationStore);
   const unavailable = new Set();
   const revisions = { application: 0, logs: 0, ssh: 0, serial: 0 };
   for (const method of ['list', 'save', 'remove', 'remember']) ipcMain.handle(`worksets:${method}`, async (event, args) => {

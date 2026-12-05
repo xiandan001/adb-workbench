@@ -79,7 +79,7 @@ export function WorkbenchSidebarButton({ label, showHint = false, children, onCl
 }
 
 export default function WorkbenchSidebar({
-  activeTab, activeCenter, locale, primary, brandIcon, onNavigate, onFeedback, renderStatus,
+  activeTab, activeCenter, locale, primary, brandIcon, onNavigate, onIntent, onFeedback, renderStatus,
 }) {
   const [mode, setMode] = useState(readWorkbenchSidebarMode);
   const navId = useId();
@@ -93,7 +93,7 @@ export default function WorkbenchSidebar({
     const label = title();
     const active = key === activeTab || key === activeCenter;
     return <WorkbenchSidebarButton key={key} className="workbench-sidebar-item" label={label} showHint={rail}
-      aria-current={active ? 'page' : undefined} data-sidebar-destination={key} onClick={() => onNavigate(key)}>
+      aria-current={active ? 'page' : undefined} data-sidebar-destination={key} onPointerEnter={() => onIntent?.(key)} onFocusCapture={() => onIntent?.(key)} onClick={() => onNavigate(key)}>
       {createElement(icon, { size: 18, 'aria-hidden': true })}
       <span className="workbench-sidebar-label">{label}</span>
     </WorkbenchSidebarButton>;

@@ -5,6 +5,7 @@ import { isDarkTheme } from '../shared/theme.js';
 import { confirmAppMessage } from '../shared/appMessageDialog.js';
 import SelectMenu from './SelectMenu';
 import WorkbenchRecentWorksets from './WorkbenchRecentWorksets';
+import WorkbenchStationProfiles from './WorkbenchStationProfiles';
 import { suggestWorksetName } from '../shared/worksetQuickRestore';
 
 const PAGE_LABELS = () => ({ devices: tr('设备列表'), serial: tr('串口 / RS232'), ssh: tr('SSH 工作区'), troubleshoot: tr('问题排查'),
@@ -13,6 +14,7 @@ export default function WorkbenchWorksets({ theme, devices, deviceId, packageNam
   useLocale();
   const [open, setOpen] = useState(false), [data, setData] = useState({ items: [], context: {} });
   const [recentOpen, setRecentOpen] = useState(false);
+  const [stationsOpen, setStationsOpen] = useState(false);
   const [name, setName] = useState(''), [target, setTarget] = useState(''), [application, setApplication] = useState('');
   const [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const dialog = useRef(null), trigger = useRef(null), mounted = useRef(false), epoch = useRef(0), loadTicket = useRef(0), targetEdited = useRef(false), nameEdited = useRef(false);
@@ -76,7 +78,9 @@ export default function WorkbenchWorksets({ theme, devices, deviceId, packageNam
   const selectedContext = data.context || {};
   return <>
     <button ref={trigger} type="button" onClick={() => setRecentOpen(true)} className={button} title={tr('保存或恢复设备、应用和调试配置')}><FolderOpen size={16} /><span className="hidden sm:inline">{tr('工作集')}</span></button>
-    {recentOpen && <WorkbenchRecentWorksets theme={theme} onRestore={onRestore} onClose={() => setRecentOpen(false)} onManage={() => { setRecentOpen(false); setOpen(true); }} triggerRef={trigger} />}
+    {recentOpen && <WorkbenchRecentWorksets theme={theme} onRestore={onRestore} onClose={() => setRecentOpen(false)} onManage={() => { setRecentOpen(false); setOpen(true); }}
+      onStations={window.electronAPI?.testStationsList ? () => { setRecentOpen(false); setStationsOpen(true); } : undefined} triggerRef={trigger} />}
+    {stationsOpen && <WorkbenchStationProfiles theme={theme} devices={devices} onClose={() => setStationsOpen(false)} triggerRef={trigger} />}
     {open && <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) setOpen(false); }} aria-label={tr('调试工作集')}
       className={`fixed m-auto max-h-[90vh] w-[min(58rem,calc(100vw-2rem))] rounded-2xl border p-0 shadow-2xl backdrop:bg-black/50 ${theme.card} ${theme.text}`}>
       <header className="flex items-start justify-between gap-3 border-b border-current/10 p-4"><div><h3 className="font-semibold">{tr('调试工作集')}</h3><p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{tr('恢复配置不会连接设备、执行命令、开始采集或调用 AI。')}</p></div><button type="button" disabled={Boolean(busy)} onClick={() => setOpen(false)} autoFocus aria-label={tr('关闭')} className="rounded-lg p-2 hover:bg-slate-500/10 disabled:opacity-40"><X size={18} /></button></header>

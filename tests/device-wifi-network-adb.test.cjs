@@ -32,3 +32,13 @@ test('the IPv4 shortcut does not accept an unauthorized ADB session or change th
   assert.equal((await connectDevice('[2001:db8::1]:5555', options)).success, false);
   assert.deepEqual(calls, [['connect', address], ['-s', address, 'get-state']]);
 });
+
+test('failed endpoint and device authorization have distinct next steps without repeating a command', async () => {
+  const address = '192.0.2.45:5555';
+  for (const [stdout, expected] of [['cannot connect to 192.0.2.45:5555', /调试端口/], ['failed to authenticate to 192.0.2.45:5555', /设备屏幕上允许/]]) {
+    const calls = [];
+    const result = await connectDevice(address, { adbOnly: true, runAdb: async args => { calls.push(args); return { ok: false, stdout }; } });
+    assert.match(result.error, expected);
+    assert.deepEqual(calls, [['connect', address]]);
+  }
+});

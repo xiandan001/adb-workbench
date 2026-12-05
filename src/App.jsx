@@ -8,17 +8,11 @@ import brandIcon from '../assets/brand/icon-128.png';
 import themes from './data/themes';
 import { getChangelog } from './data/changelogs';
 import DeviceCard from './components/DeviceCard';
-import MemberCenter from './components/MemberCenter';
+import { MemberCenter, PerformanceDashboard, TaskCenter, TroubleshootingWizard, ArtifactCenter, QualityCenter, SerialPanel, warmWorkbenchPage } from './components/deferredWorkbenchPages.jsx';
 import MembershipDialog from './components/MembershipDialog';
 import { canUseMembershipFeature } from './shared/membershipEntitlements';
 import useMembershipStatus from './shared/useMembershipStatus';
 import membershipLimits from '../electron/lib/membership-limits.json' with { type: 'json' };
-// 性能监控面板
-import PerformanceDashboard from './components/PerformanceDashboard';
-import TaskCenter from './components/TaskCenter';
-import TroubleshootingWizard from './components/TroubleshootingWizard';
-import ArtifactCenter from './components/ArtifactCenter';
-import QualityCenter from './components/QualityWorkspace';
 import AiOutboundPreviewHost from './components/AiOutboundPreviewHost';
 import WorkbenchActivity from './components/WorkbenchActivity';
 import WorkbenchSidebar, { WorkbenchSidebarButton } from './components/WorkbenchSidebar';
@@ -38,7 +32,6 @@ import AppMessageDialogHost from './components/AppMessageDialogHost';
 import { showAppMessage } from './shared/appMessageDialog';
 import SelectMenu from './components/SelectMenu';
 import ScreenshotResult from './components/ScreenshotResult';
-import DataMigrationSettings from './components/DataMigrationSettings';
 import SettingsCategoryTabs from './components/SettingsCategoryTabs';
 import SettingsSoftwareDirectory from './components/SettingsSoftwareDirectory';
 import StartupPreferences from './components/StartupPreferences';
@@ -50,9 +43,10 @@ import ApplicationLogSection from './components/ApplicationLogSection';
 import DiagnosticCaptureButton from './components/DiagnosticCaptureButton.jsx';
 import LanguageLoadNotice from './components/LanguageLoadNotice.jsx';
 import useMirrorSessions from './shared/useMirrorSessions.js';
+import useDeviceOperationErrors from './shared/useDeviceOperationErrors.js';
 import { preferredScrollBehavior } from './shared/uiMotionPreferences';
 import { observeUpdaterState, updaterInstallLabel } from './shared/updaterState.js';
-import { readMigratedPreference } from './shared/dataMigrationStorage';
+import { readMigratedPreference } from './shared/workbenchStartupPreferences.js';
 import { isCommandShortcutMatch, normalizeCommandSettings } from './data/globalCommands';
 import { searchDestinations } from './shared/workbenchSearch';
 import { settingsCategoryForSection } from './shared/settingsNavigation.js';
@@ -67,12 +61,12 @@ import { gradientOptions, CARD_BACKGROUNDS, TERMINAL_BACKGROUNDS } from './data/
 import { filterDeviceCards, readPinnedDevices, togglePinnedDevice } from './shared/deviceDiscovery';
 import { readInitialNavigation } from './shared/workbenchUiState';
 import { applicationForDevice, emptyApplicationContext, nextApplicationContext, readApplicationContext, saveApplicationContext } from './shared/applicationContext';
-import SerialPanel from './components/SerialPanel';
 const SshWorkspace = lazy(() => import('./components/ssh/SshWorkspace'));
 const AiToolsWorkspace = lazy(() => import('./components/ai-tools/AiToolsWorkspace'));
 const AiWorkspace = lazy(() => import('./components/AiWorkspace'));
 const FirmwareWorkspace = lazy(() => import('./components/FirmwareWorkspace'));
 const SettingsLegal = lazy(() => import('./components/SettingsLegal'));
+const DataMigrationSettings = lazy(() => import('./components/DataMigrationSettings'));
 
 async function requestAiTools(command, args = {}) {
   const response = await window.electronAPI.aiToolsRequest({ command, args });
@@ -106,7 +100,7 @@ function App() {
   const applicationContext = { deviceId: activeDeviceId, packageName: selectedApplication };
   const [loading, setLoading] = useState(false);
   const [discoveryNotice, setDiscoveryNotice] = useState({ channels: [], failure: '' });
-  const [deviceOperationErrors, setDeviceOperationErrors] = useState({});
+  const { errors: deviceOperationErrors, showError: showDeviceOperationError, dismissError: dismissDeviceOperationError } = useDeviceOperationErrors();
   const [navigation, setNavigation] = useState(readInitialNavigation);
   const { activeTab, sshVisited, aiToolsVisited, aiVisited } = navigation;
   const activeCenter = getWorkbenchCenter(activeTab);
@@ -136,6 +130,10 @@ function App() {
     expandedDeviceIds, setExpandedDeviceIds, mainRef, saveError: workspaceSaveError, retrySave: retryWorkspaceSave } = useWorkbenchUiWorkspace(activeTab);
   const [worksetRequest, setWorksetRequest] = useState(null);
   const [serialNavigation, setSerialNavigation] = useState(null);
+  const [taskRepair, setTaskRepair] = useState(null);
+  useEffect(() => {
+    if (activeTab !== 'serial' && taskRepair) setTaskRepair(null);
+  }, [activeTab, taskRepair]);
   const [worksetNotice, setWorksetNotice] = useState('');
   const worksetTargetRef = useRef('');
   const [aiTaskId, setAiTaskId] = useState('');
@@ -192,7 +190,7 @@ function App() {
     }, duration);
   }, []);
   const showDeviceFailure = (deviceId, message) => {
-    setDeviceOperationErrors(previous => ({ ...previous, [deviceId]: message }));
+    showDeviceOperationError(deviceId, message);
     showToast(message);
   };
   useEffect(() => {
@@ -990,7 +988,7 @@ function App() {
       };
       setTask('inspection', task, true);
       if (!result.ok && !result.cancelled && result.deviceId) {
-        setDeviceOperationErrors(previous => ({ ...previous, [result.deviceId]: tr("设备巡检失败：{0}", { 0: result.error || tr("请打开巡检查看结果") }) }));
+        showDeviceOperationError(result.deviceId, tr("设备巡检失败：{0}", { 0: result.error || tr("请打开巡检查看结果") }));
       }
     });
     const offReportProgress = window.electronAPI?.onPerfReportProgress?.((task) => {
@@ -1011,7 +1009,7 @@ function App() {
       });
       backgroundTaskHideTimersRef.current = {};
     };
-  }, [showToast]);
+  }, [showToast, showDeviceOperationError]);
 
   // 保存推送远程路径历史变化时自动持久化
   useEffect(() => {
@@ -1542,7 +1540,7 @@ function App() {
     }
   };
 
-  const connectDevice = async (address, historyEntry, { adbOnly = false } = {}) => {
+  const connectDevice = async (address, historyEntry, { adbOnly = false, onResult } = {}) => {
     const target = address.trim();
     const key = historyEntry?.deviceId || target;
     if (!target || connectingAddressesRef.current.has(key)) return false;
@@ -1550,6 +1548,7 @@ function App() {
     setConnectionResults(prev => ({ ...prev, [key]: { status: 'loading', address: target, message: tr("正在连接…") } }));
     try {
       const result = await connectWirelessDevice(target, { api: window.electronAPI, refreshDevices: fetchDevices, historyEntry, adbOnly });
+      onResult?.(result);
       if (result.history) void refreshConnectionHistory();
       setConnectionResults(prev => ({ ...prev, [key]: { ...result, address: target, status: result.success ? 'success' : 'error' } }));
       if (!adbOnly) showToast(result.message);
@@ -1561,13 +1560,13 @@ function App() {
   };
 
   const connectFromWifiDetails = async (address, opener) => {
-    let connected = false;
-    try { connected = await connectDevice(address, undefined, { adbOnly: true }); }
+    let connected = false, nextStep = '';
+    try { connected = await connectDevice(address, undefined, { adbOnly: true, onResult: result => { nextStep = result.success ? '' : result.message; } }); }
     catch { /* The result dialog also covers unexpected connection errors. */ }
     void showAppMessage({
       type: connected ? 'info' : 'error',
       title: connected ? tr('网络 ADB 连接成功') : tr('网络 ADB 连接失败'),
-      message: connected ? tr('网络 ADB 已连接。') : tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。'),
+      message: connected ? tr('网络 ADB 已连接。') : nextStep || tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。'),
       detail: tr('目标地址：{0}', { 0: address }),
       ...(connected && { autoDismissMs: 2000 })
     }).then(() => requestAnimationFrame(() => {
@@ -1887,7 +1886,7 @@ function App() {
       )}
       {/* Sidebar */}
       <WorkbenchSidebar activeTab={activeTab} activeCenter={activeCenter?.id || ''} locale={locale} primary={t.primary}
-        brandIcon={brandIcon} onNavigate={navigateSidebar} onFeedback={() => setFeedbackOpen(true)}
+        brandIcon={brandIcon} onNavigate={navigateSidebar} onIntent={destination => warmWorkbenchPage(centerPage(destination, rememberedCenterPages.current ?? readWorkbenchCenterPages()) || destination)} onFeedback={() => setFeedbackOpen(true)}
         renderStatus={rail => <>
         <BackgroundTaskStack
           rail={rail}
@@ -1968,7 +1967,7 @@ function App() {
           {['devices', 'troubleshoot', 'quality', 'tasks', 'performance', 'artifacts'].includes(activeTab) &&
             <WorkbenchContextBar devices={deviceCards} activeDevice={activeDevice} deviceNames={deviceNames} onDeviceChange={chooseDevice}
               packageName={selectedApplication} onApplicationChange={chooseApplication} theme={t} onEnvironment={() => setEnvironmentCheckModalOpen(true)} />}
-          {centerTabs && <div className="w-full min-w-0"><WorkbenchCenterTabs center={centerTabs} activeTab={currentCenterTab} onChange={page => {
+          {centerTabs && <div className="w-full min-w-0"><WorkbenchCenterTabs center={centerTabs} activeTab={currentCenterTab} onIntent={warmWorkbenchPage} onChange={page => {
             if (page === 'ai-analysis' || page === 'ai-task') {
               const mode = page === 'ai-task' ? 'task' : 'analysis';
               setAiWorkspaceMode(mode);
@@ -2115,7 +2114,7 @@ function App() {
                       onInspectApplication={inspectApplication}
                       onViewApplicationLogs={viewApplicationLogs}
                       operationError={deviceOperationErrors[device.id]}
-                      onDismissOperationError={() => setDeviceOperationErrors(previous => ({ ...previous, [device.id]: '' }))}
+                      onDismissOperationError={() => dismissDeviceOperationError(device.id)}
                       deviceName={deviceNames[device.id]}
                       onNameChange={handleDeviceNameChange}
                       onConnectNetworkAdb={connectFromWifiDetails}
@@ -2199,6 +2198,10 @@ function App() {
               </Suspense>
             </div>
           )}
+          {activeTab === 'serial' && taskRepair && <button type="button" data-task-repair-return onClick={() => setActiveTab('tasks')}
+            className={`mb-3 inline-flex max-w-full items-center gap-2 rounded-lg px-3 py-2 text-sm ${t.button.secondary}`}>
+            <ArrowLeft size={15} aria-hidden="true" /><span className="truncate">{tr('返回运行前检查：{0}', { 0: taskRepair.name })}</span>
+          </button>}
           {activeTab === 'serial' && <SerialPanel theme={t} showToast={showToast} worksetRequest={worksetRequest} onWorksetContext={rememberWorksetContext} navigationRequest={serialNavigation} onNavigationHandled={setSerialNavigation} />}
           {aiVisited && <div hidden={activeTab !== 'ai-workspace'}>
             <Suspense fallback={<div className={`p-6 ${t.textMuted}`}><Loader2 className="animate-spin" /></div>}>
@@ -2391,8 +2394,10 @@ function App() {
             </div>
           )}
 
-          {activeTab === 'tasks' && (
+          {(activeTab === 'tasks' || (activeTab === 'serial' && taskRepair)) && <div hidden={activeTab !== 'tasks'}>
             <TaskCenter
+              repairing={activeTab !== 'tasks'}
+              onOpenSerial={(mode, origin) => { setTaskRepair(origin || null); setSerialNavigation({ mode: mode === 'ip-control' ? mode : 'rs232' }); setActiveTab('serial'); }}
               onTaskRequestHandled={taskRequestHandled}
               onOpenAnalysis={openAnalysis}
               initialScriptId={aiTaskId}
@@ -2406,7 +2411,7 @@ function App() {
               showToast={showToast}
               onRefreshDevices={refreshDevicesManually}
             />
-          )}
+          </div>}
 
           {/* 性能监控页面 */}
           {activeTab === 'performance' && (
@@ -2901,7 +2906,7 @@ function App() {
               </section>
 
               <section id="settings-data" hidden={activeSettingsSection !== 'settings-data'} className={settingsSectionClass}>
-                <DataMigrationSettings theme={t} showToast={showToast} />
+                <Suspense fallback={<p className="p-4 text-sm" role="status">{tr('加载中…')}</p>}><DataMigrationSettings theme={t} showToast={showToast} /></Suspense>
               </section>
 
               <section id="settings-support" hidden={activeSettingsSection !== 'settings-support'} className={settingsSectionClass}>

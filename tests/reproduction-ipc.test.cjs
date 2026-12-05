@@ -11,7 +11,7 @@ const { createReproductionStore } = require('../electron/lib/reproduction-store.
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'awb-repro-ipc-'));
   const store = createReproductionStore(path.join(directory, 'sessions'));
-  const state = { active: false, unsaved: false, stopped: 0, exports: [], handoffs: [], events: [], reads: 0,
+  const state = { active: false, unsaved: false, stopped: 0, exports: [], handoffs: [], events: [], reads: 0, automatic: false, autoStarts: [],
     answer: { canceled: true }, failExport: false, stopResult: { ok: true } };
   const service = { store, onChange() {}, async list() { state.reads++; return store.list(); }, load: id => store.load(id),
     hasActive: () => state.active, hasUnpersisted: () => state.unsaved,
@@ -23,6 +23,11 @@ async function fixture(t) {
     if (name === 'electron') return { app: { getPath: () => directory }, dialog: { showSaveDialog: async () => state.answer } };
     if (name === './app-context.cjs') return { getMainWindow: () => owner, broadcastToAllWindows() {} };
     if (name === './reproduction-session.cjs') return { createReproductionService: () => service };
+    if (name === './reproduction-auto.cjs') return { createAutoReproduction: () => ({
+      state: () => ({ phase: state.automatic ? 'monitoring' : 'idle' }), hasActive: () => state.automatic,
+      start: async args => { state.automatic = true; state.autoStarts.push(args); return { ok: true }; },
+      stop: async () => { state.automatic = false; return { ok: true }; },
+    }) };
     if (name === './reproduction-sources.cjs') return { createSourceSnapshots: () => ({}), listSources: () => ({ serial: [], ssh: [] }) };
     if (name === './workbench-activity.cjs') return { begin: args => { state.events.push(args); return args.id; }, update() {}, finish: (id, value) => state.events.push({ id, ...value }) };
     if (name === './ai-analysis-handoff.cjs') return { createInternal: async value => { state.handoffs.push(value); return { handoffId: 'fixture-handoff' }; } };
@@ -54,11 +59,27 @@ async function fixture(t) {
 
 test('reproduction IPC rejects other windows and child frames before inspecting any requested files', async t => {
   const h = await fixture(t), before = h.state.reads;
-  for (const method of ['list', 'sources', 'start', 'mark', 'stop', 'retrySave', 'open', 'read', 'analyze', 'export']) {
+  for (const method of ['list', 'sources', 'start', 'mark', 'stop', 'retrySave', 'open', 'read', 'analyze', 'export', 'autoState', 'autoStart', 'autoStop']) {
     assert.equal((await h.invoke(method, { id: '../private' }, { sender: h.sender, senderFrame: {} })).ok, false);
     assert.equal((await h.invoke(method, {}, { sender: {}, senderFrame: h.sender.mainFrame })).ok, false);
   }
   assert.equal(h.state.reads, before); assert.equal(h.state.exports.length, 0); assert.equal(h.state.handoffs.length, 0);
+});
+
+test('automatic IPC never starts from status, excludes concurrent manual capture and requires quit consent', async t => {
+  const h = await fixture(t);
+  assert.equal((await h.invoke('autoState')).auto.phase, 'idle'); assert.deepEqual(h.state.autoStarts, []);
+  h.state.active = true;
+  const args = { deviceId: 'fixture-fixed-device', title: 'Fixture' };
+  assert.equal((await h.invoke('autoStart', args)).ok, false); assert.deepEqual(h.state.autoStarts, []);
+  h.state.active = false; assert.equal((await h.invoke('autoStart', args)).ok, true);
+  assert.deepEqual(h.state.autoStarts, [args]); assert.equal((await h.invoke('autoState')).auto.phase, 'monitoring');
+  assert.equal((await h.invoke('start', args)).ok, false);
+  assert.equal(await h.api.confirmQuit(async () => ({ response: 0 })), false);
+  assert.equal(h.state.automatic, true);
+  assert.equal(await h.api.confirmQuit(async () => ({ response: 1 })), true);
+  assert.equal(h.state.automatic, false);
+  assert.deepEqual(h.state.handoffs, []);
 });
 
 test('reproduction text preview is bounded, requires a declared file and cannot read a video or traversed path', async t => {

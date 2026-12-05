@@ -15,7 +15,7 @@ function fixture(initial) {
   const fixture = { listing: initial, calls: [], input: [], privateOutput: 'Connection initiated\n' };
   fixture.adapter = makeWifiAdbAdapter({
     assertConfirmed: () => {},
-    run: async argv => { fixture.calls.push(argv); return { ok: true, stdout: '' }; },
+    run: async (argv, options) => { fixture.calls.push(argv); fixture.runOptions = options; return fixture.runOutput || { ok: true, stdout: '' }; },
     spawn(argv, options) {
       fixture.calls.push(argv);
       const child = new EventEmitter();
@@ -69,6 +69,26 @@ test('private transport quotes arguments on stdin, never exposes them in host ar
   assert.ok(f.calls.some(a => a.join(' ') === '-t 5 shell -T sh'));
   assert.ok(f.calls.every(a => !a.join(' ').includes('Office A') && !a.join(' ').includes(password)));
   assert.deepEqual(f.input, ["exec cmd wifi 'connect-network' 'Office A' 'wpa2' 'pass'\\''; $variable`xyz`'\n"]);
+});
+
+test('password diagnostics read only a fixed USB transport and retain no raw status text', async () => {
+  const f = fixture(row('board-01', 5, 'USB') + row('board-wifi', 6, 'SOCKET'));
+  const usb = await f.adapter.resolveTarget('board-01');
+  const wireless = await f.adapter.resolveTarget('board-wifi');
+  f.runOutput = { ok: true, stdout: 'WifiConfigManager - Configured networks Begin ----\n' +
+    '- DSBLE ID: 2 SSID: "Office A" PROVIDER-NAME: null BSSID: null\n' +
+    ' mNetworkSelectionDisableReason NETWORK_SELECTION_DISABLED_BY_WRONG_PASSWORD\n' +
+    'NETWORK_SELECTION_DISABLED_BY_WRONG_PASSWORD counter:1\n KeyMgmt: WPA_PSK Protocols: RSN\n' +
+    ' PSK/SAE: fake-private-dump-value\nWifiConfigManager - Configured networks End ----\n' };
+  const result = await f.adapter.readWifiPasswordState(usb, 'Office A', 'wpa2');
+  assert.deepEqual(result, { networkId: 2, wrongPasswordCount: 1, disabledByWrongPassword: true });
+  assert.deepEqual(f.calls.at(-1), ['-t', '5', 'shell', 'dumpsys', '-t', '2', 'wifi']);
+  assert.deepEqual(f.runOptions, { deviceId: 'board-01', timeoutMs: 2500, maxBuffer: 1024 * 1024 });
+  assert.equal(f.calls.length, 3);
+  assert.equal(await f.adapter.readWifiPasswordState(wireless, 'Office A', 'wpa2'), null);
+  assert.equal(f.calls.length, 3);
+  f.runOutput.ok = false;
+  assert.equal(await f.adapter.readWifiPasswordState(usb, 'Office A', 'wpa2'), null);
 });
 
 test('saved connection transfers only the fixed helper on a verified USB transport', async () => {

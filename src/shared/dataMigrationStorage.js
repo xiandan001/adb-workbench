@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { assertSafeValue, isStartupPreference, parseStartupPreference } from './workbenchStartupPreferences.js';
 import { normalizeDeviceShortcuts, parseDeviceShortcutOverrides, SHORTCUTS_KEY, HARMONY_SHORTCUTS_KEY, DEVICE_SHORTCUTS_KEY, SHORTCUTS_CHANGED } from './deviceNavigationShortcuts.js';
 import { normalizePinnedDevices, PINNED_DEVICES_KEY } from './deviceDiscovery.js';
 import { normalizePreferences as normalizeSerialPreferences, SERIAL_PREFS_KEY } from './serialSettings.js';
@@ -24,7 +25,6 @@ export const PORTABLE_PREF_KEYS = Object.freeze([
   UI_WORKSPACE_KEY, SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY,
   APPLICATION_CONTEXT_KEY, APPLICATION_RECENTS_KEY, AI_DRAFT_KEY, ARTIFACT_VIEW_KEY, SERIAL_SCHEME_SELECTION_KEY, ACTIVITY_DISMISSALS_KEY, RS232_MEMORY_KEY, LOG_VIEW_PREFS_KEY, RS232_PROTOCOL_PREFS_KEY
 ]);
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const UX_METADATA_RULES = new Map([
   [APPLICATION_CONTEXT_KEY, { limit: 32768, normalize: normalizeApplicationContext }],
   [APPLICATION_RECENTS_KEY, { limit: 65536, normalize: normalizeApplicationRecents }],
@@ -37,20 +37,9 @@ const UX_METADATA_RULES = new Map([
   [RS232_MEMORY_KEY, { limit: RS232_MEMORY_BYTES, normalize: normalizeRs232Memory }]
 ]);
 
-function assertSafeValue(value, depth = 0) {
-  if (depth > 48) throw new Error(tr("本地偏好层级过深"));
-  if (!value || typeof value !== 'object') return;
-  for (const [key, item] of Object.entries(value)) {
-    if (UNSAFE_KEYS.has(key)) throw new Error(tr("本地偏好包含不安全字段"));
-    assertSafeValue(item, depth + 1);
-  }
-}
 function parsePreference(key, raw) {
   if (!PORTABLE_PREF_KEYS.includes(key) || typeof raw !== 'string') throw new Error(tr("不支持的本地偏好"));
-  if (key === 'currentTheme') {
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(raw)) throw new Error(tr("主题名称无效"));
-    return raw;
-  }
+  if (isStartupPreference(key)) return parseStartupPreference(key, raw);
   if (key === SERIAL_TERMINAL_STYLE_KEY && raw.length > 64) throw new Error(tr("串口终端样式数据过长"));
   if (key === UI_MOTION_PREFS_KEY && raw.length > 256) throw new Error(tr("启动与动效偏好数据过长"));
   if ([SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY].includes(key) && new TextEncoder().encode(raw).byteLength > 16384) throw new Error(tr('连接与采证偏好数据异常，原内容已保留。'));
@@ -74,10 +63,6 @@ function parsePreference(key, raw) {
   } else if (['adb-workbench.favorite-packages.v1', 'logFilterPresets.v1'].includes(key)) {
     if (!Array.isArray(value)) throw new Error(tr("偏好列表无效"));
   } else if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(tr("偏好对象无效"));
-  if (key === 'deviceNames' && Object.values(value).some(name => typeof name !== 'string' || !name.trim())) throw new Error(tr("设备别名无效"));
-  if (key === 'scrcpySettings' && (typeof value.screenOff !== 'boolean' || typeof value.stayAwake !== 'boolean'
-    || !['2 Mbps', '4 Mbps', '8 Mbps', '16 Mbps', '32 Mbps'].includes(value.bitrate)
-    || !['0', '1920', '1280', '1024', '720'].includes(value.maxSize))) throw new Error(tr("投屏设置无效"));
   return value;
 }
 

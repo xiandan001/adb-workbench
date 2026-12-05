@@ -2,6 +2,8 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { wifiStatusScope, readStatusLink, readCurrentNetworkLink, sameWifiLink } = require('./device-wifi-details.cjs');
+const { isFreshWrongPassword } = require('./device-wifi-password.cjs');
+const { validPassword } = require('./wifi-password-format.mjs');
 
 const CONNECT_POLL_LIMIT = 18;
 const SCAN_DELAYS_MS = [550, 800, 1050, 1300, 1500];
@@ -20,15 +22,6 @@ function validSsid(ssid) {
   return typeof ssid === 'string' && ssid.length > 0 && ssid.length <= 32 && ssid.trim() !== '' &&
     Buffer.byteLength(ssid) <= 32 && Buffer.from(ssid).toString() === ssid &&
     !CONTROL.test(ssid) && !UNSAFE_SSID.test(ssid) && !UNKNOWN_SSID.test(ssid);
-}
-
-function validPassword(security, password) {
-  if (security === 'open') return password === undefined || password === '';
-  if (typeof password !== 'string' || password.length > 63 || CONTROL.test(password) ||
-      Buffer.from(password).toString() !== password) return false;
-  const bytes = Buffer.byteLength(password);
-  // Android shell passes a quoted passphrase, not a raw 64-digit PSK.
-  return bytes >= (security === 'wpa3' ? 1 : 8) && bytes <= 63;
 }
 
 function parseStatus(stdout) {
@@ -140,7 +133,7 @@ function commandFailure(result, fallback) {
   return result?.ok === true ? '' : fallback;
 }
 
-function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSavedWifi, openWifiSettings, readWifiConnectivity, sleep = delay }) {
+function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSavedWifi, openWifiSettings, readWifiConnectivity, readWifiPasswordState, sleep = delay }) {
   const pending = new Set();
 
   async function withTarget(args, writable, fallback, action) {
@@ -229,6 +222,12 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
     return failures('CONNECTION_UNCONFIRMED');
   }
 
+  async function passwordState(target, ssid, security) {
+    if (security === 'open' || typeof readWifiPasswordState !== 'function') return null;
+    try { return await readWifiPasswordState(target, ssid, security); }
+    catch { return null; }
+  }
+
   async function connectSaved(target, ssid, security, before) {
     const saved = await listSavedProfiles(target);
     if (!saved.ok) return saved;
@@ -303,11 +302,15 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
         if (!before.enabled) return failures('WIFI_DISABLED');
         if (useSaved) return connectSaved(target, ssid, security, before);
         if (matchesNetwork(before, ssid, security)) return { ...before, alreadyConnected: true };
+        const passwordBefore = await passwordState(target, ssid, security);
         const reply = await runPrivateWifi(target, ['connect-network', ssid, security, ...(security === 'open' ? [] : [password])]);
         const code = commandFailure(reply, 'CONNECT_FAILED');
         if (code || /^\s*Connection failed\b/im.test(reply.stdout || '')) return failures(code || 'CONNECT_FAILED');
 
-        return confirmNetwork(target, ssid, security);
+        const result = await confirmNetwork(target, ssid, security);
+        if (result.code === 'CONNECTION_UNCONFIRMED' && passwordBefore &&
+            isFreshWrongPassword(passwordBefore, await passwordState(target, ssid, security))) return failures('WRONG_PASSWORD');
+        return result;
       });
     }
   };

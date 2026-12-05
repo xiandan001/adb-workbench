@@ -1,11 +1,15 @@
 const { tr, getLocale, withLocale } = require('./localization.cjs');
+const acceptanceLogs = require('./task-acceptance-window.cjs');
 // Task center: replay scripts, multi-device task queue, and execution history.
 const { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity } = require('./task-run-manifest.cjs');
+const stressCheckpoint = require('./task-stress-checkpoint.cjs');
 const { createTaskTargetRegistry, materializeAiSteps } = require('./task-ai-targets.cjs');
 const { captureRunSnapshot, createTaskRerunService } = require('./task-rerun.cjs');
+const rs232RunReviews = require('./task-rs232-run-review.cjs').createRs232RunReviews();
+const { confirmSingleRs232Commands } = require('./task-rs232-single-confirm.cjs');
 const { normalizeTaskOrigin, runEvidence } = require('./task-run-provenance.cjs');
 const { createTaskAiBridge, normalizeSummary } = require('./task-ai-summary-bridge.cjs');
-const { validTaskStepReference, readTaskStepEvidence, taskStepLogIdentity, taskEvidenceFileStem } = require('./task-step-evidence.cjs');
+const { validTaskStepReference, readTaskStepEvidence, taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell } = require('./task-step-evidence.cjs');
 
 const { app } = require('electron');
 const { Worker } = require('worker_threads');
@@ -28,12 +32,20 @@ const { getHdcCommand } = require('./hdc-runtime.cjs');
 const { assertTaskPlatform, taskPlatform, sameTaskPlatform } = require('./task-platform.cjs');
 const { captureHarmonyLayout, normalizeHarmonyCoordinate, normalizeHarmonyDuration, normalizeHarmonyPoints } = require('./harmony-task-ui.cjs');
 const { evaluateHarmonyThresholds } = require('./harmony-quality-data.cjs');
-const { withHarmonyTask, findHarmonyNode, executeHarmonyCoreStep, readHarmonyIdentity, detectHarmonyCrashAnr, preflightHarmonyInputs } = require('./harmony-task-execution.cjs');
+const { withHarmonyTask, findHarmonyNode, executeHarmonyCoreStep, readHarmonyIdentity, preflightHarmonyInputs } = require('./harmony-task-execution.cjs');
 
 const SCRIPTS_FILE = 'task-center-scripts.json';
 const HISTORY_FILE = 'task-center-history.json';
 const SETTINGS_FILE = 'settings.json';
 const ARTIFACT_DIR = 'task-center-artifacts';
+const checkpointRoot = () => path.join(app.getPath('userData'), stressCheckpoint.ROOT);
+function recoverStress(excluded, onlyId) {
+  return stressCheckpoint.recover(checkpointRoot(), excluded, onlyId, [resolveTaskArtifactBaseDir(''), path.join(app.getPath('userData'), ARTIFACT_DIR)]);
+}
+function retireStressCheckpoint(record) {
+  if (record.mode === 'stress') stressCheckpoint.acknowledge(checkpointRoot(), record.id,
+    record.interrupted === true && record.artifactDir === path.join(checkpointRoot(), record.id));
+}
 const DEFAULT_TIMEOUT_MS = 30000;
 const LONG_TIMEOUT_MS = 120000;
 const MAX_HISTORY = 100;
@@ -41,7 +53,6 @@ const MAX_OUTPUT_CHARS = 12000;
 const MAX_SCREENSHOT_BYTES = 20 * 1024 * 1024;
 const MAX_STRESS_ROUNDS = 1000;
 const MAX_STRESS_STEP_RECORDS = 600;
-const MAX_STRESS_FAILURES = 120;
 const DEVICE_TEMP_SCREEN = '/sdcard/task-center-screen.png';
 const STRESS_REPORT_FILE = 'stress-report.md';
 const STRESS_RESULT_FILE = 'stress-result.json';
@@ -55,10 +66,21 @@ let historyCache = null;
 let taskWorker = null;
 let taskWorkerFailed = false;
 let workerBroadcastTimer = null;
+const pendingTaskIds = new Set();
+let stateRevision = 0;
+let detailFrame = null, detailOwner = null, activityRevision = 0;
+const activityRows = new Map();
+const activityFields = ['id', 'scriptName', 'status', 'error', 'startedAt', 'createdAt', 'endedAt'];
+const activityRow = task => Object.fromEntries(activityFields.map(key => [key, task[key]]));
 const taskTargets = createTaskTargetRegistry();
 const observedOwners = new WeakSet();
+const ownerEpochs = new WeakMap();
+const ownersConfirmingSerial = new WeakSet();
 const inputControllers = new Map();
 const taskLifetimes = new Map();
+const taskSerialLeases = new Map();
+const taskIpLeases = new Map();
+const ipProtocol = require('./task-ip-control.cjs');
 
 function ownsTaskWindow(event) {
   const window = ctx.getMainWindow?.();
@@ -67,7 +89,11 @@ function ownsTaskWindow(event) {
 function watchTaskOwner(sender) {
   if (observedOwners.has(sender)) return;
   observedOwners.add(sender);
-  const clear = () => { taskTargets.clearOwner(sender.id); reruns.clearOwner(sender.id); };
+  const clear = () => {
+    if (detailOwner === sender) { detailFrame = null; detailOwner = null; }
+    ownerEpochs.set(sender, (ownerEpochs.get(sender) || 0) + 1);
+    taskTargets.clearOwner(sender.id); reruns.clearOwner(sender.id); rs232RunReviews.clearOwner(sender.id);
+  };
   sender.once?.('destroyed', clear);
   sender.on?.('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (!inPlace && mainFrame) clear(); });
 }
@@ -149,6 +175,15 @@ function register(ipcMain) {
     return ownsTaskWindow(event) ? { ok: true, ...evidence } : denied();
   });
   for (const [channel, action] of Object.entries({
+    preflight: async (args, sender) => {
+      const preflight = await inspectInlineTaskRun(args);
+      if (preflight.ok && preflight.rs232Commands?.some(command => command.requiresConfirmation)) {
+        preflight.rs232ReviewId = rs232RunReviews.issue({ ownerId: sender.id, fingerprint: preflight.fingerprint,
+          stepIds: preflight.rs232Commands.filter(command => command.requiresConfirmation).map(command => command.stepId) });
+      }
+      return { preflight };
+    },
+    'rs232-connection': () => ({ connection: require('./serial.cjs').protocolTaskConnection() }),
     'ai-target:select': async (args, sender) => ({ target: taskTargets.select(args, sender.id) }),
     'ai-target:handoff': async (args, sender) => {
       const selected = taskTargets.resolve(args?.tokens, sender.id);
@@ -257,6 +292,7 @@ function register(ipcMain) {
   });
 
   ipcMain.handle('task-center:run', async (event, args) => {
+    if ((args?.serialSessionId || args?.preflightFingerprint || args?.stationId) && !ownsTaskWindow(event)) return { ok: false, code: 'TASK_OWNER', error: tr('请在应用主窗口操作任务。') };
     return runInlineScript(args?.script, args?.deviceIds, event.sender, args || {});
   });
 
@@ -284,49 +320,119 @@ function register(ipcMain) {
     return { ok: true, history: [] };
   });
 
-  ipcMain.handle('task-center:state', async () => {
-    return {
-      ok: true,
-      activeTasks: Array.from(activeTasks.values()).map(publicTask),
-      history: readHistory()
-    };
+  ipcMain.handle('task-center:state', () => taskStateSnapshot());
+  ipcMain.handle('task-center:activity-state', event => ownsTaskWindow(event) ? {
+    ok: true, revision: activityRevision, activeTasks: Array.from(activeTasks.values(), row => activityRow(row.publicSnapshot || row)),
+    history: readHistory().map(activityRow)
+  } : { ok: false });
+  ipcMain.handle('task-center:observe', (event, active) => {
+    if (!ownsTaskWindow(event) || typeof active !== 'boolean') return { ok: false };
+    watchTaskOwner(event.sender);
+    detailFrame = active ? event.senderFrame : null;
+    detailOwner = active ? event.sender : null;
+    return active ? taskStateSnapshot() : { ok: true };
   });
 }
 
 async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {}) {
   try {
     const devices = normalizeDeviceIds(deviceIds);
-    if (devices.length === 0) return { ok: false, error: tr("请至少选择一台在线设备") };
-    let nextScript = args?.scriptId ? readScripts().find(item => item.id === args.scriptId) : normalizeScript(script);
+    const rawScript = args?.scriptId ? readScripts().find(item => item.id === args.scriptId) : script;
+    let nextScript = args?.scriptId ? rawScript : normalizeScript(rawScript);
     if (!nextScript) return { ok: false, error: 'script_not_found' };
-    if (devices.every(isHarmonyDevice) && nextScript.id === DEFAULT_SCRIPT.id && !nextScript.targetPlatform
+    const serialHelper = require('./task-rs232.cjs');
+    serialHelper.validateSerialPlan(rawScript);
+    const serial = serialHelper.validateSerialPlan(nextScript);
+    ipProtocol.validateIpPlan(rawScript);
+    const ipCommands = ipProtocol.validateIpPlan(nextScript), protocolOnly = ipProtocol.protocolOnly(nextScript.steps);
+    if (ipCommands.length && (!args.preflightFingerprint || !ownsTaskWindow({sender, senderFrame:sender?.mainFrame}))) return {ok:false, code:'TASK_PREFLIGHT_CHANGED'};
+    if (!protocolOnly && devices.length === 0) return { ok: false, error: tr("请至少选择一台在线设备") };
+    if ((serial.active || ipCommands.length) && (protocolOnly ? devices.length !== 0 : devices.length !== 1)) {
+      return { ok: false, code: 'TASK_RS232_TARGETS', error: tr('含 RS232 的任务仅支持一个串口；混合任务可另选一台设备。') };
+    }
+    if (args.stationId && !args.preflightFingerprint) return { ok: false, code: 'TASK_PREFLIGHT_CHANGED' };
+    if (serial.active && !args.preflightFingerprint) return { ok: false, code: 'TASK_RS232_PREFLIGHT', error: tr('请先核对并确认当前 RS232 串口及测试计划。') };
+    const expected = args.preflightFingerprint ? await inspectInlineTaskRun({ ...args, script: rawScript, deviceIds: devices }) : null;
+    if (expected && (!expected.ok || expected.fingerprint !== args.preflightFingerprint)) return { ok: false, code: 'TASK_PREFLIGHT_CHANGED', preflight: expected };
+    const reviewedWrites = (serial.commands || []).filter(command => command.requiresConfirmation);
+    if (reviewedWrites.length && !rs232RunReviews.consume({ id: args.rs232ReviewId, ownerId: sender?.id,
+      fingerprint: expected?.fingerprint, stepIds: reviewedWrites.map(command => command.stepId), confirmed: args.confirmedRs232StepIds })) {
+      return { ok: false, code: 'TASK_RS232_CONFIRM_REQUIRED', preflight: expected,
+        error: tr('请重新检查，并逐条确认本次运行中的 RS232 写入指令。') };
+    }
+    if (reviewedWrites.some(command => command.singleOnly && !command.receiveOnly)) {
+      const reviewedFrame = sender?.mainFrame, reviewedOwnerEpoch = sender ? ownerEpochs.get(sender) : undefined;
+      const confirmation = await confirmTaskSingleCommands(serial.commands, sender, args.serialSessionId);
+      if (confirmation === 'cancelled') return { ok: false, code: 'TASK_RS232_SINGLE_CANCELLED', error: tr('已取消单次指令确认，任务未运行。') };
+      if (confirmation !== 'confirmed') return { ok: false, code: 'TASK_PREFLIGHT_CHANGED' };
+      const current = await inspectInlineTaskRun({ ...args, script: rawScript, deviceIds: devices });
+      if (!current.ok || current.fingerprint !== expected.fingerprint || ownerEpochs.get(sender) !== reviewedOwnerEpoch ||
+          !ownsTaskWindow({ sender, senderFrame: reviewedFrame })) {
+        return { ok: false, code: 'TASK_PREFLIGHT_CHANGED', preflight: current };
+      }
+    }
+    if (devices.length && devices.every(isHarmonyDevice) && nextScript.id === DEFAULT_SCRIPT.id && !nextScript.targetPlatform
       && createRunComparisonIdentity(nextScript).scriptHash === createRunComparisonIdentity(normalizeScript(DEFAULT_SCRIPT)).scriptHash) {
       nextScript = normalizeScript({ ...nextScript, id: 'default-harmony-smoke-test', targetPlatform: 'harmony',
         steps: [{ ...nextScript.steps[0], command: 'param get const.product.model' }, ...nextScript.steps.slice(1)] });
     }
     assertTaskPlatform(nextScript, devices);
     const deviceRefs = Object.fromEntries(devices.map(id => [id, resolveDeviceRef(id)]));
+    if (expected?.deviceGenerations?.some(([id, generation]) => deviceRefs[id]?.generation !== generation || taskTargetInUse(id))) {
+      return { ok: false, code: 'TASK_PREFLIGHT_CHANGED' };
+    }
     const savedScript = readScripts().find(item => item.id === nextScript.id);
     const aiTargetDeviceId = trusted.aiTargetDeviceId || savedScript?.aiTargetDeviceId || '';
     if (aiTargetDeviceId && (devices.length !== 1 || devices[0] !== aiTargetDeviceId)) return { ok: false, code: 'TASK_TARGET_DEVICE', error: tr('此 AI 控件任务仅适用于来源设备 {0}；请选回原设备，或在新设备重新读取并选择控件。', { 0: aiTargetDeviceId }) };
-    const task = createTask(nextScript, devices, sender, args || {});
+    const connection = serial.active ? require('./serial.cjs').protocolTaskConnection() : null;
+    const ipTarget = expected?.ipTarget;
+    if (protocolOnly) nextScript = { ...nextScript, acceptance: { ...nextScript.acceptance, failOnCrash: false, failOnAnr: false },
+      report: { ...nextScript.report, includePerformance: false, includeAiSummary: false } };
+    const protocolLabel = [connection && `RS232 ${connection.path}`, ipTarget && `${ipTarget.mode} ${ipTarget.peerHost || ipTarget.host}:${ipTarget.peerPort || ipTarget.port}`].filter(Boolean).join(' / ');
+    const task = createTask(nextScript, protocolOnly ? [protocolLabel] : devices, sender, args || {});
     task.deviceRefs = deviceRefs;
-    task.adbPath = getAdbCommand();
+    task.adbPath = protocolOnly ? '' : getAdbCommand();
     task.hdcPath = devices.some(isHarmonyDevice) ? getHdcCommand() : '';
     task.analysisOrigin = normalizeTaskOrigin(trusted.analysisOrigin || savedScript?.analysisOrigin);
     task.aiTargetDeviceId = aiTargetDeviceId;
     task.parentTaskId = typeof trusted.parentTaskId === 'string' ? trusted.parentTaskId : '';
+    if (serial.active) {
+      const lease = require('./serial.cjs').reserveProtocolTask(args.serialSessionId, serial.commands);
+      taskSerialLeases.set(task.id, lease);
+      task.serialTarget = { path: connection.path, baudRate: connection.baudRate, serialOnly: protocolOnly };
+    }
+    if (ipCommands.length) {
+      try { taskIpLeases.set(task.id, require('./ip-control-ipc.cjs').reserveProtocolTask(ipTarget, ipCommands)); }
+      catch (failure) { releaseTaskSerial(task.id); throw failure; }
+      task.ipTarget = {mode:ipTarget.mode, host:ipTarget.host, port:ipTarget.port, localPort:ipTarget.localPort,
+        peerHost:ipTarget.peerHost, peerPort:ipTarget.peerPort, protocolOnly};
+    }
     const controller = new AbortController(); inputControllers.set(task.id, controller); taskLifetimes.set(task.id, controller);
     try {
       require('./workbench-activity.cjs').begin({ id: task.id, kind: 'task', title: task.scriptName, deviceId: devices.length === 1 ? devices[0] : '',
         target: { page: 'tasks', id: task.id }, cancel: () => { task.cancelled = true; controller.abort(); cancelBridgeInspectionTasks(task.id); postTaskWorker({ action: 'cancel', taskId: task.id }); return { ok: true }; } });
-    } catch (error) { inputControllers.delete(task.id); taskLifetimes.delete(task.id); throw error; }
+    } catch (error) { inputControllers.delete(task.id); taskLifetimes.delete(task.id); releaseTaskSerial(task.id); throw error; }
     activeTasks.set(task.id, task);
-    broadcastState();
+    broadcastTask(task);
     require('./workbench-activity.cjs').update(task.id, { stage: tr('正在核验运行输入'), progress: null });
     try {
       for (const deviceId of devices.filter(isHarmonyDevice)) await preflightHarmonyInputs(task, deviceId, controller.signal);
       task.rerunSnapshot = trusted.rerunSnapshot || await captureRunSnapshot(task.script, task, { signal: controller.signal });
+      if (expected && !task.cancelled) {
+        const { taskInputFacts, taskInputSignature, inspectStationReview } = require('./task-preflight.cjs');
+        const facts = await taskInputFacts(rawScript.steps);
+        const currentStation = expected.station ? await inspectStationReview({ stationId: args.stationId,
+          stationSerialConfirmation: args.stationSerialConfirmation, steps: rawScript.steps, deviceIds: devices }, stationReviewDependencies()) : null;
+        const stationChanged = currentStation && (currentStation.issues.length || currentStation.station?.signature !== expected.station.signature);
+        const targetChanged = expected.deviceGenerations.some(([id, generation]) => {
+          const current = resolveDeviceRef(id, { allowOffline: true });
+          return current.generation !== generation || current.status !== 'device' || taskTargetInUse(id, task.id);
+        });
+        if (expected.inputSignature !== taskInputSignature(facts) || targetChanged || stationChanged || (ipCommands.length && !taskIpLeases.get(task.id)?.isCurrent()) ||
+          (serial.active && !taskSerialLeases.get(task.id)?.isCurrent())) {
+          task.error = tr('目标、连接或文件已有变化，未开始运行。请重新检查。');
+        }
+      }
     }
     catch (error) { task.error = error.message; task.cancelled ||= error.code === 'CANCELLED'; }
     finally { inputControllers.delete(task.id); }
@@ -348,7 +454,57 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
   }
 }
 
+async function confirmTaskSingleCommands(commands, sender, sessionId) {
+  if (!sender || ownersConfirmingSerial.has(sender) || !ownsTaskWindow({ sender, senderFrame: sender.mainFrame })) return 'changed';
+  watchTaskOwner(sender);
+  const frame = sender.mainFrame, epoch = ownerEpochs.get(sender), started = Date.now();
+  const serial = require('./serial.cjs');
+  const connection = serial.protocolTaskConnection();
+  const isCurrent = () => {
+    if (Date.now() - started >= 5 * 60 * 1000 || ownerEpochs.get(sender) !== epoch || !ownsTaskWindow({ sender, senderFrame: frame })) return false;
+    const current = serial.protocolTaskConnection();
+    return current.status === 'connected' && current.sessionId === sessionId && current.path === connection.path &&
+      current.baudRate === connection.baudRate && !current.busy;
+  };
+  ownersConfirmingSerial.add(sender);
+  try { return await confirmSingleRs232Commands({ commands, connection, isCurrent, ask: require('./app-message-dialog.cjs').ask }); }
+  finally { ownersConfirmingSerial.delete(sender); }
+}
+
+function taskTargetInUse(deviceId, excluding = '') {
+  return [...activeTasks.values()].some(task => task.id !== excluding && ['running', 'queued'].includes(task.status) && task.deviceRuns?.some(run => run.deviceId === deviceId));
+}
+
+function stationReviewDependencies(queries = []) {
+  const serial = require('./serial.cjs');
+  return {
+    getStation: async id => (await require('./test-stations.cjs').getStationStore().list()).find(item => item.id === id),
+    getIpTarget: () => require('./ip-control-ipc.cjs').protocolTaskTarget(),
+    getStationPorts: () => serial.listProtocolPorts(),
+    getSerialConnection: () => ({ ...serial.protocolTaskConnection(queries), config: serial.snapshot?.('rs232')?.config }),
+  };
+}
+
+function inspectInlineTaskRun(args) {
+  const script = args.scriptId ? readScripts().find(item => item.id === args.scriptId) : args.script;
+  const queries = require('./task-rs232-readback.cjs').pendingCheckSteps(require('./task-rs232.cjs').serialPlan(script).queries);
+  return require('./task-preflight.cjs').inspectTaskRun({ script, deviceIds: normalizeDeviceIds(args.deviceIds), serialSessionId: args.serialSessionId,
+    stationId: args.stationId, stationSerialConfirmation: args.stationSerialConfirmation }, {
+    listDevices: onlineTaskDevices,
+    isBusy: taskTargetInUse,
+    ...stationReviewDependencies(queries),
+  });
+}
+
+function releaseTaskSerial(taskId) {
+  taskIpLeases.get(taskId)?.release();
+  taskIpLeases.delete(taskId);
+  taskSerialLeases.get(taskId)?.release();
+  taskSerialLeases.delete(taskId);
+}
+
 function startWorkerTask(task) {
+  readHistory(); // Import old checkpoints before any new worker can write one.
   const worker = ensureTaskWorker();
   if (!worker) return { ok: false, error: 'worker_unavailable' };
   postTaskWorker({
@@ -367,6 +523,7 @@ function ensureTaskWorker() {
     taskWorker = new Worker(getTaskCenterWorkerPath(), {
       workerData: {
         locale: getLocale(),
+        checkpointRoot: checkpointRoot(),
         adbPath: getAdbCommand(),
         defaultArtifactBaseDir: resolveTaskArtifactBaseDir('')
       }
@@ -411,11 +568,11 @@ function handleTaskWorkerMessage(message) {
     require('./workbench-activity.cjs').update(message.task.id, { stage: tr('正在执行任务'),
       detail: tr('完成 {0}，失败 {1}', { 0: message.task.completedSteps || 0, 1: message.task.failedSteps || 0 }),
       progress: message.task.mode === 'replay' && message.task.totalSteps > 0 ? Math.min(100, (message.task.completedSteps || 0) / message.task.totalSteps * 100) : null });
-    scheduleWorkerBroadcast();
+    scheduleWorkerBroadcast(message.task.id);
     return;
   }
   if (message?.type === 'state') {
-    scheduleWorkerBroadcast();
+    for (const id of activeTasks.keys()) scheduleWorkerBroadcast(id);
     return;
   }
   if (message?.type === 'done' && message.task) {
@@ -456,32 +613,35 @@ async function finishWorkerTask(snapshot) {
   const taskId = String(snapshot?.id || '').trim();
   if (!taskId) return;
   const task = applyWorkerTaskUpdate(snapshot);
-  const record = sanitizePublicTask(task?.publicSnapshot || snapshot);
+  const record = (snapshot.mode === 'stress' && !snapshot.runResultPath &&
+    recoverStress(new Set(), taskId)[0]) || sanitizePublicTask(task?.publicSnapshot || snapshot);
+  releaseTaskSerial(taskId);
   ensureRunManifest(record);
   activeTasks.delete(taskId);
   cancelBridgeInspectionTasks(taskId);
   taskLifetimes.delete(taskId);
   const history = [record, ...readHistory().filter(item => item.id !== taskId)].slice(0, MAX_HISTORY);
   writeHistory(history);
+  retireStressCheckpoint(record);
   require('./workbench-activity.cjs').finish(taskId, { status: record.status === 'success' ? 'completed' : record.status === 'cancelled' ? 'cancelled' : 'failed', detail: record.error || record.scriptName });
   flushWorkerBroadcast();
-  ctx.broadcastToAllWindows('task-center:update', {
-    task: record,
-    activeTasks: Array.from(activeTasks.values()).map(publicTask),
-    history: readHistory()
-  });
+  broadcastState(record);
 }
 
-function scheduleWorkerBroadcast() {
+function scheduleWorkerBroadcast(id) {
+  pendingTaskIds.add(id);
   if (workerBroadcastTimer) return;
   workerBroadcastTimer = setTimeout(() => {
     workerBroadcastTimer = null;
-    broadcastState();
+    const updates = Array.from(pendingTaskIds, key => activeTasks.get(key)).filter(Boolean).map(task => task.publicSnapshot || publicTask(task));
+    pendingTaskIds.clear();
+    if (updates.length) publishTaskState({ upserts: updates });
   }, 250);
   workerBroadcastTimer.unref?.();
 }
 
 function flushWorkerBroadcast() {
+  pendingTaskIds.clear();
   if (!workerBroadcastTimer) return;
   clearTimeout(workerBroadcastTimer);
   workerBroadcastTimer = null;
@@ -496,7 +656,8 @@ function handleTaskWorkerFailure(error) {
   const now = new Date().toISOString();
   const failedRecords = [];
   for (const [taskId, task] of activeTasks.entries()) {
-    const record = publicTask(task);
+    releaseTaskSerial(taskId);
+    const record = (task.script?.mode === 'stress' || task.publicSnapshot?.mode === 'stress' ? recoverStress(new Set(), taskId)[0] : null) || publicTask(task);
     if (record.status === 'running' || record.status === 'queued') {
       record.status = 'failed';
       record.error = error.message || tr("任务 Worker 异常");
@@ -516,6 +677,7 @@ function handleTaskWorkerFailure(error) {
       ...existing.filter(item => !failedRecords.some(record => record.id === item.id))
     ].slice(0, MAX_HISTORY);
     writeHistory(next);
+    for (const record of failedRecords) if (record.interrupted) retireStressCheckpoint(record);
   }
   flushWorkerBroadcast();
   broadcastState();
@@ -531,6 +693,16 @@ async function handleTaskWorkerBridge(message, ownerWorker = taskWorker) {
     result = await bridgeInspection(payload);
   } else if (action === 'aiSummary') {
     result = await bridgeAiSummary(payload, message.id);
+  } else if (action === 'ipControlQuery') {
+    const task = activeTasks.get(payload.taskId), step = task?.script.steps.find(s => ipProtocol.ipStep(s) && s.id === payload.stepId);
+    if (!step || task.cancelled) result = { ok:false, stopRun:true, error:ipProtocol.changed().message };
+    else result = await ipProtocol.runIpQuery(taskIpLeases.get(task.id), step, taskLifetimes.get(task.id)?.signal);
+  } else if (action === 'rs232Query') {
+    const task = activeTasks.get(payload.taskId), lease = taskSerialLeases.get(payload.taskId);
+    const step = task?.script.steps.find(item => item.type === 'rs232Query' && item.id === payload.stepId);
+    if (!lease || !step || task.cancelled) result = { ok: false, stopRun: true, error: tr('串口连接已变化，未继续发送。') };
+    else if (step.rs232Readback) result = await require('./task-rs232-readback.cjs').runReadbackCase(lease, step, payload.caseIndex, taskLifetimes.get(task.id)?.signal);
+    else result = await require('./task-rs232.cjs').runSerialQuery(lease, step, taskLifetimes.get(task.id)?.signal);
   } else {
     result = { ok: false, error: `unsupported_bridge_action:${action}` };
   }
@@ -692,6 +864,7 @@ async function runTask(task) {
 async function runDevice(task, run) {
   run.status = 'running';
   run.startedAt = new Date().toISOString();
+  const logWindow = await startRunLogWindow(task, run, false);
   broadcastTask(task);
 
   for (let i = 0; i < task.script.steps.length; i += 1) {
@@ -705,7 +878,7 @@ async function runDevice(task, run) {
     broadcastTask(task);
 
     try {
-      const result = await executeStep(task, run.deviceId, step);
+      const result = await executeStep(task, run.deviceId, step, logWindow);
       stepRun.status = result.ok ? 'success' : 'failed';
       stepRun.output = trimOutput(result.output || result.stdout || '');
       stepRun.error = result.error || '';
@@ -748,6 +921,7 @@ async function runDevice(task, run) {
 }
 
 async function runStressTask(task) {
+  stressCheckpoint.save(checkpointRoot(), task);
   const concurrency = Math.max(1, Math.min(Number(task.concurrency) || 1, 2));
   let nextIndex = 0;
 
@@ -808,6 +982,7 @@ async function runStressDevice(task, run) {
     broadcastTask(task);
 
     let stopRound = false;
+    const logWindow = await startRunLogWindow(task, run, true);
     for (let i = 0; i < task.script.steps.length; i += 1) {
       if (task.cancelled || stopRound) break;
       const step = task.script.steps[i];
@@ -820,7 +995,7 @@ async function runStressDevice(task, run) {
       broadcastTask(task);
 
       try {
-        const result = await executeStep(task, run.deviceId, step);
+        const result = await executeStep(task, run.deviceId, step, logWindow);
         finishStressStep(task, run, stepRun, result);
         if (!result.ok && shouldStopStressOnFailure(task, step)) stopRound = true;
       } catch (error) {
@@ -848,7 +1023,7 @@ async function runStressDevice(task, run) {
     }
 
     if (!task.cancelled && (task.script.acceptance?.failOnCrash || task.script.acceptance?.failOnAnr)) {
-      const crashResult = await detectCrashAnr(task, run.deviceId, task.script.acceptance);
+      const crashResult = await detectCrashAnr(task, run.deviceId, task.script.acceptance, logWindow);
       if (crashResult.warnings.length > 0) round.warnings.push(...crashResult.warnings);
     }
 
@@ -861,7 +1036,11 @@ async function runStressDevice(task, run) {
     } else if (round.status === 'failed') {
       run.failedRounds += 1;
       appendTaskLog(task, tr("[{0}] 第 {1} 轮失败", { 0: run.deviceId, 1: roundIndex }));
-      if (loop.continueOnError === false) break;
+    }
+    stressCheckpoint.recordRound(checkpointRoot(), task, run, round);
+    if (round.status === 'failed' && (loop.continueOnError === false)) {
+      run.stressStoppedEarly = roundIndex < maxCount && Date.now() < deadline;
+      break;
     }
     broadcastTask(task);
 
@@ -873,13 +1052,17 @@ async function runStressDevice(task, run) {
   if (task.cancelled) {
     run.status = 'cancelled';
   } else {
-    run.status = run.failedRounds > 0 ? 'failed' : 'success';
+    run.status = stressCheckpoint.summary({ script: task.script, deviceRuns: [run], protocolStopReason: task.protocolStopReason }).passed ? 'success' : 'failed';
   }
   run.endedAt = new Date().toISOString();
   broadcastTask(task);
 }
 
-async function executeStep(task, deviceId, step) {
+async function executeStep(task, deviceId, step, logWindow) {
+  if (logWindow !== undefined && acceptanceLogs.legacyClear(step)) return logWindow
+    ? { ok: true, output: tr('已记录本轮日志起点，未清空设备日志。') }
+    : { ok: false, error: tr('无法核对本轮日志范围。已保留设备日志，不能判定本轮无异常。') };
+  if (logWindow !== undefined && step.type === 'waitLog') return waitForLog(task, deviceId, step, logWindow);
   if (isHarmonyDevice(deviceId)) {
     const native = await executeHarmonyCoreStep(task, deviceId, step, sleepWithCancel);
     if (native) return native;
@@ -1146,7 +1329,7 @@ function createLinkedInspectionTask(task, deviceId) {
   return linked;
 }
 
-async function waitForLog(task, deviceId, step) {
+async function waitForLog(task, deviceId, step, logWindow) {
   const keyword = String(step.keyword || '').trim();
   const regexText = String(step.regex || '').trim();
   if (!keyword && !regexText) return { ok: false, error: 'keyword_or_regex_required' };
@@ -1156,8 +1339,9 @@ async function waitForLog(task, deviceId, step) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
     if (task.cancelled) return { ok: false, error: tr("用户取消") };
-    const res = await runAdb(task, ['-s', deviceId, 'logcat', '-d', '-v', 'threadtime'], Math.min(15000, timeoutMs));
-    const text = res.output || res.stdout || '';
+    const res = await acceptanceLogs.taskLogReader(task, runAdb, withHarmonyTask).read(logWindow, deviceId);
+    if (!res.ok) return res;
+    const text = res.stdout;
     const matched = regex ? regex.test(text) : text.includes(keyword);
     if (matched) {
       const line = text.split(/\r?\n/).find(item => regex ? regex.test(item) : item.includes(keyword)) || '';
@@ -1944,8 +2128,8 @@ async function finishTask(task) {
   const record = publicTask(task);
   const history = [record, ...readHistory().filter(item => item.id !== task.id)].slice(0, MAX_HISTORY);
   writeHistory(history);
-  broadcastTask(task);
-  broadcastState();
+  if (record.mode === 'stress') stressCheckpoint.acknowledge(checkpointRoot(), record.id, false);
+  broadcastState(record);
 }
 
 function publicTask(task) {
@@ -1959,6 +2143,8 @@ function publicTask(task) {
     ...(task.analysisOrigin ? { analysisOrigin: task.analysisOrigin } : {}),
     ...(task.aiTargetDeviceId ? { aiTargetDeviceId: task.aiTargetDeviceId } : {}),
     ...(task.parentTaskId ? { parentTaskId: task.parentTaskId } : {}),
+    ...(task.serialTarget ? { serialTarget: task.serialTarget } : {}),
+    ...(task.ipTarget ? { ipTarget:task.ipTarget } : {}),
     status: task.status,
     createdAt: task.createdAt,
     startedAt: task.startedAt,
@@ -2034,6 +2220,12 @@ function normalizeStep(raw, index, platform = 'android') {
   return {
     id: String(raw.id || `step-${Date.now()}-${index ?? 0}-${Math.random().toString(16).slice(2)}`),
     type,
+    ...(type === 'ipControlQuery' ? { ipCommandId: typeof raw.ipCommandId === 'string' ? raw.ipCommandId.slice(0, 43) : '' } : {}),
+    ...(type === 'rs232Query' ? {
+      rs232CommandId: typeof raw.rs232CommandId === 'string' ? raw.rs232CommandId.slice(0, 43) : '',
+      ...(raw.rs232Readback != null ? { rs232Readback: require('./task-rs232-readback.cjs').normalizeReadback(raw) } : {}),
+      ...(Object.hasOwn(raw, 'rs232Command') ? { rs232Command: require('./task-rs232.cjs').normalizeTaskRs232Snapshot(raw.rs232Command) } : {}),
+    } : {}),
     ...(platform === 'harmony' && raw.longPressMode === 'native' ? { longPressMode: 'native' } : {}),
     label: String(raw.label || getStepTypeLabel(type)).trim().slice(0, 80),
     command: String(raw.command || ''),
@@ -2090,6 +2282,7 @@ function normalizeStressAcceptance(raw) {
   const thresholds = source.thresholds && typeof source.thresholds === 'object' ? source.thresholds : {};
   return {
     minSuccessRate: clampNumber(source.minSuccessRate, 0, 100, 100),
+    ...(source.failurePolicy === 'min-rate' ? { failurePolicy: 'min-rate' } : {}),
     failOnCrash: source.failOnCrash !== false,
     failOnAnr: source.failOnAnr !== false,
     thresholds: {
@@ -2188,79 +2381,24 @@ function getSnapshotDataUsage(snapshot) {
   return Number(dataDisk?.usage);
 }
 
-async function detectCrashAnr(task, deviceId, acceptance) {
-  if (isHarmonyDevice(deviceId)) return detectHarmonyCrashAnr(task, deviceId, acceptance);
-  const warnings = [];
-  const res = await runAdb(task, ['-s', deviceId, 'shell', 'logcat -d -v time -t 300'], 10000);
-  const text = res.output || res.stdout || '';
-  if (acceptance.failOnCrash && /FATAL EXCEPTION|AndroidRuntime|CRASH:/i.test(text)) {
-    warnings.push({ type: 'crash', label: tr("检测到崩溃日志"), fail: true });
-  }
-  if (acceptance.failOnAnr && /\bANR\b|Application Not Responding|am_anr/i.test(text)) {
-    warnings.push({ type: 'anr', label: tr("检测到 ANR 日志"), fail: true });
-  }
-  return { ok: warnings.length === 0, warnings };
+async function startRunLogWindow(task, run, stress) {
+  if (!acceptanceLogs.needsWindow(task.script, stress)) return undefined;
+  try {
+    const deviceId = run.deviceId;
+    return await acceptanceLogs.taskLogReader(task, runAdb, withHarmonyTask).begin(deviceId);
+  } catch { return null; }
+}
+async function detectCrashAnr(task, deviceId, acceptance, logWindow) {
+  const result = await acceptanceLogs.taskLogReader(task, runAdb, withHarmonyTask).read(logWindow, deviceId);
+  const warnings = acceptanceLogs.crashWarnings(result, acceptance, isHarmonyDevice(deviceId));
+  return { ok: !warnings.length, warnings };
 }
 
-function buildStressSummary(task) {
-  const runs = task.deviceRuns || [];
-  const rounds = runs.flatMap(run => run.stressRounds || []);
-  const totalRounds = rounds.length;
-  const failedRounds = rounds.filter(round => round.status === 'failed').length;
-  const successRounds = rounds.filter(round => round.status === 'success').length;
-  const successRate = totalRounds > 0 ? Math.round(successRounds / totalRounds * 10000) / 100 : 0;
-  const acceptance = task.script.acceptance || {};
-  const failures = collectStressFailures(runs);
-  let passed = failedRounds === 0 && successRate >= acceptance.minSuccessRate;
-  let reason = '';
-  if (successRate < acceptance.minSuccessRate) {
-    passed = false;
-    reason = tr("成功率 {0}% 低于 {1}%", { 0: successRate, 1: acceptance.minSuccessRate });
-  } else if (failedRounds > 0) {
-    reason = tr("存在 {0} 个失败轮次", { 0: failedRounds });
-  }
-  return {
-    passed,
-    reason,
-    totalRounds,
-    successRounds,
-    failedRounds,
-    successRate,
-    failures: failures.slice(0, MAX_STRESS_FAILURES)
-  };
-}
-
-function collectStressFailures(runs) {
-  const failures = [];
-  for (const run of runs) {
-    for (const round of run.stressRounds || []) {
-      for (const step of round.steps || []) {
-        if (step.status === 'failed') {
-          failures.push({
-            deviceId: run.deviceId,
-            round: round.index,
-            step: step.label,
-            error: step.error || tr("未知错误")
-          });
-        }
-      }
-      for (const warning of round.warnings || []) {
-        if (warning.fail) {
-          failures.push({
-            deviceId: run.deviceId,
-            round: round.index,
-            step: warning.label,
-            error: warning.limit ? `${warning.value} > ${warning.limit}` : warning.label
-          });
-        }
-      }
-    }
-  }
-  return failures;
-}
+const buildStressSummary = stressCheckpoint.summary;
 
 async function writeStressArtifacts(task, summary) {
   const rootDir = await ensureTaskRootDir(task);
+  stressCheckpoint.copyJournal(checkpointRoot(), task, rootDir);
   const resultPath = path.join(rootDir, STRESS_RESULT_FILE);
   const reportPath = path.join(rootDir, STRESS_REPORT_FILE);
   const result = {
@@ -2333,7 +2471,7 @@ function buildStressReport(result, aiSummary) {
     lines.push(tr("| 设备 | 轮次 | 步骤 | 错误 |"));
     lines.push('| --- | --- | --- | --- |');
     for (const failure of result.summary.failures || []) {
-      lines.push(`| ${escapeTable(failure.deviceId)} | ${failure.round} | ${escapeTable(failure.step)} | ${escapeTable(failure.error)} |`);
+      lines.push(`| ${escapeTaskTableCell(failure.deviceId)} | ${failure.round} | ${escapeTaskTableCell(failure.step)} | ${escapeTaskTableCell(failure.error)} |`);
     }
     lines.push('');
   }
@@ -2516,12 +2654,20 @@ function readHistory() {
   } catch {
     historyCache = [];
   }
+  const known = new Set([...activeTasks.keys(), ...historyCache.map(item => item.id)]);
+  const interrupted = recoverStress(known);
+  if (interrupted.length) {
+    writeHistory([...interrupted, ...historyCache].sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt))));
+    for (const record of interrupted) retireStressCheckpoint(record);
+  }
   return historyCache;
 }
 
 function writeHistory(history) {
-  historyCache = history.slice(0, MAX_HISTORY);
-  writeJson(getDataPath(HISTORY_FILE), { version: 1, history: historyCache });
+  const next = history.slice(0, MAX_HISTORY), file = getDataPath(HISTORY_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  stressCheckpoint.atomicJson(file, { version: 1, history: next });
+  historyCache = next;
 }
 
 function writeJson(filePath, data) {
@@ -2632,16 +2778,36 @@ function appendTaskLog(task, message, stepIdentity) {
   if (task.logs.length > 120) task.logs.splice(0, task.logs.length - 120);
 }
 
-function broadcastTask(task) {
-  ctx.broadcastToAllWindows('task-center:update', {
-    task: publicTask(task),
-    activeTasks: Array.from(activeTasks.values()).map(publicTask),
-    history: readHistory()
+function publishTaskState(change) {
+  stateRevision++;
+  const win = ctx.getMainWindow?.(), contents = win && !win.isDestroyed() && win.webContents;
+  if (typeof contents?.send !== 'function' || contents.isDestroyed?.()) return;
+  if (detailFrame && detailFrame === contents.mainFrame) contents.send('task-center:update', { revision: stateRevision, ...change });
+  const full = Array.isArray(change.activeTasks);
+  if (full) activityRows.clear();
+  const rows = [];
+  for (const row of change.activeTasks || change.upserts) {
+    const previous = activityRows.get(row.id);
+    if (!full && previous && activityFields.every(key => previous[key] === row[key])) continue;
+    const summary = activityRow(row); activityRows.set(row.id, summary); rows.push(summary);
+  }
+  if (full || rows.length) contents.send('task-center:activity-update', {
+    revision: ++activityRevision, ...(full ? { activeTasks: rows, history: change.history.map(activityRow) } : { upserts: rows })
   });
 }
 
-function broadcastState() {
-  ctx.broadcastToAllWindows('task-center:update', {
+function taskStateSnapshot() {
+  return { ok: true, revision: stateRevision, activeTasks: Array.from(activeTasks.values()).map(publicTask), history: readHistory() };
+}
+
+function broadcastTask(task) {
+  pendingTaskIds.delete(task.id);
+  publishTaskState({ upserts: [publicTask(task)] });
+}
+
+function broadcastState(task) {
+  publishTaskState({
+    ...(task ? { task } : {}),
     activeTasks: Array.from(activeTasks.values()).map(publicTask),
     history: readHistory()
   });
@@ -2673,6 +2839,8 @@ function getStepTypeLabel(type) {
     assertText: tr("断言文本"),
     inspection: tr("设备巡检"),
     waitLog: tr("等待日志"),
+    rs232Query: tr('RS232 协议命令'),
+    ipControlQuery: tr('IP Control 只读查询'),
     externalScript: tr("外部脚本"),
     delay: tr("等待")
   }[type] || tr("执行步骤");
@@ -2738,6 +2906,11 @@ function sleepWithCancel(task, durationMs) {
 }
 
 function cleanup() {
+  detailFrame = null;
+  detailOwner = null;
+  activityRows.clear();
+  pendingTaskIds.clear();
+  rs232RunReviews.clear();
   taskAiBridge.cleanup();
   taskTargets.clear(); reruns.clear();
   for (const controller of inputControllers.values()) controller.abort();
@@ -2753,6 +2926,7 @@ function cleanup() {
     task.status = 'cancelled';
     require('./workbench-activity.cjs').finish(task.id, { status: 'cancelled', detail: tr('用户取消') });
     cancelBridgeInspectionTasks(task.id);
+    releaseTaskSerial(task.id);
     killCurrentProcess(task);
   }
   activeTasks.clear();

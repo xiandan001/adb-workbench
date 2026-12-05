@@ -1,6 +1,10 @@
 import { tr } from './i18n.js';
 import { prepareSavedTaskRun } from './taskQuickRun.js';
 import { decodeRecordedSwipePath } from './taskRecorderGesture.js';
+import rs232Queries from '../../electron/lib/task-rs232-queries.json' with { type: 'json' };
+import rs232Policy from '../../electron/lib/task-rs232-policy.json' with { type: 'json' };
+import singleCatalog from '../../electron/lib/task-rs232-single.json' with { type: 'json' };
+import { validReadbackDraft } from './taskRs232Readback.js';
 
 export const TASK_PACKAGE_PLACEHOLDER = '__PACKAGE_NAME__';
 const MONKEY_LAUNCH = /^(\s*monkey\s+-p\s+)([^\r\n;|&<>"']+?)(\s+1\s*)$/i;
@@ -33,6 +37,12 @@ export function getTaskRequiredFields(script) {
 export function getTaskReadiness(script, deviceIds, devices) {
   const issue = getTaskRequiredFields(script).find(field => field.missing);
   if (issue) return { ready: false, issue };
+  const missingIp = (script.steps || []).findIndex(step => step.type === 'ipControlQuery' && !rs232Queries.includes(step.ipCommandId));
+  if (missingIp >= 0) return {ready:false, issue:{key:`edit-step-${missingIp}`, label:tr('请选择内置的 IP Control 只读查询。')}};
+  const missingProtocol = (script.steps || []).findIndex(step => step.type === 'rs232Query' && !hasTaskProtocolSelection(step));
+  if (missingProtocol >= 0) return { ready: false, issue: { key: `edit-step-${missingProtocol}`, label: tr('请选择可用于任务的 RS232 指令') } };
+  const invalidTable = (script.steps || []).findIndex(step => step.type === 'rs232Query' && !validReadbackDraft(step));
+  if (invalidTable >= 0) return { ready: false, issue: { key: `edit-step-${invalidTable}`, label: tr('读回参数表无效，请核对每行的动作、只读查询和期望值。') } };
   const invalidSwipe = (script.steps || []).findIndex(step => {
     if (step.type !== 'swipe') return false;
     const stored = step.points || step.curvePoints || step.pathPoints;
@@ -48,4 +58,16 @@ export function getTaskReadiness(script, deviceIds, devices) {
     return { ready: false, issue: { key, label: failure.message } };
   }
   return { ready: true, issue: null };
+}
+
+function hasTaskProtocolSelection(step) {
+  const id = step.rs232CommandId;
+  if (!Object.hasOwn(step, 'rs232Command')) return rs232Queries.includes(id);
+  const command = step.rs232Command;
+  if (!command || command.id !== id || typeof command.hex !== 'string') return false;
+  const single = Object.hasOwn(singleCatalog, id) ? singleCatalog[id] : null;
+  if (single?.kind === 'receive') return command.hex === '';
+  return Boolean(command.hex.trim() && (['read', 'write'].includes(rs232Policy[id]) ||
+    (single && (single.kind !== 'review' || command.reviewed === true)) ||
+    (/^custom-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && command.replyCheck)));
 }

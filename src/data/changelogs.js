@@ -3,6 +3,18 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.13': {
+    title: 'v5.0.13',
+    date: '2026-12-05',
+    items: [
+      { type: 'feature', get text() { return tr('新增异常前后自动留证和离线故障时间线，可打开证据包定位异常并查看原始记录。'); } },
+      { type: 'feature', get text() { return tr('测试中心支持 RS232 协议步骤、动作后读回验收、参数表和 IP Control 只读查询。'); } },
+      { type: 'feature', get text() { return tr('新增测试工位档案、运行前目标核对和一键串口自检；回包提示区分未接收、未匹配与最终结果。'); } },
+      { type: 'improve', get text() { return tr('长测按全部轮次统计，中断后可查看和导出已记录结果；内置验收保留设备原有日志。'); } },
+      { type: 'improve', get text() { return tr('修复连接后可返回原任务逐行核对写入；Wi-Fi 密码错误在输入框下提示。'); } },
+      { type: 'improve', get text() { return tr('优化应用性能'); } },
+    ],
+  },
   '5.0.12': {
     title: 'v5.0.12',
     date: '2026-12-02',

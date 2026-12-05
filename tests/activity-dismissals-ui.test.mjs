@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 import { transformSync } from 'rolldown/utils';
 import * as helpers from '../src/shared/activityDismissals.js';
+import { subscribeTaskState } from '../src/shared/taskStateFeed.js';
 import { activityPresentation } from '../src/shared/activityPresentation.js';
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -19,7 +20,7 @@ function environment({ registry = [], activeTasks = [], history = [], activeGuar
   let cursor = 0, changed = true, tree, effects = [], props = { theme, tasks: legacy, onOpen: () => forbidden.push('navigate') }; const slots = [], elements = new Map();
   const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
   const subscribe = name => callback => { subscribers.set(name, callback); return () => subscribers.delete(name); };
-  const runtime = { console, document, activityPresentation, ...helpers, running: helpers.activityRunning, crypto: webcrypto, SidebarConnectionStatus: 'SidebarConnectionStatus', WorkbenchSidebarButton: 'SidebarTrigger',
+  const runtime = { console, document, activityPresentation, subscribeTaskState, ...helpers, running: helpers.activityRunning, crypto: webcrypto, SidebarConnectionStatus: 'SidebarConnectionStatus', WorkbenchSidebarButton: 'SidebarTrigger',
     readActivityDismissals: () => helpers.readActivityDismissals(storage), recordActivityDismissals: rows => helpers.recordActivityDismissals(rows, storage), prepareActivityItems: (rows, tracker) => hashFailure ? Promise.reject(Error('Synthetic hash failure')) : helpers.prepareActivityItems(rows, tracker, webcrypto),
     tr: (value, args = {}) => value.replace(/\{(\d+)\}/g, (all, key) => args[key] ?? all), useLocale: () => 'zh-CN',
     jsx: (type, props, ...children) => type === 'SidebarTrigger'

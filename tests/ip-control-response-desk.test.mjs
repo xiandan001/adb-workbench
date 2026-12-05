@@ -17,6 +17,9 @@ test('response-only state updates repaint with no new bytes, while unchanged sna
   const before = mergeIpRead(null, read(), true);
   const unchanged = mergeIpRead(before, read({ entries: [], transactions: [{ ...before.transactions[0] }] }), false);
   assert.equal(unchanged, before);
+  const item = { ...transaction(1, 'matched'), replyCheck: { kind:'range', status:'pass', actualValue:1 } };
+  const checked = mergeIpRead(null, read({transactions:[item]}), true);
+  assert.equal(mergeIpRead(checked, read({entries:[],transactions:[structuredClone(item)]}), false),checked);
   const updated = mergeIpRead(before, read({ entries: [], transactions: [transaction(1, 'timeout')] }), false);
   assert.notEqual(updated, before); assert.equal(updated.entries, before.entries);
   assert.equal(updated.transactions[0].status, 'timeout'); assert.equal(before.transactions[0].status, 'waiting');

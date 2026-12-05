@@ -1,4 +1,5 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
+import { subscribeTaskState } from '../shared/taskStateFeed.js';
 // 任务中心：复现脚本、多设备批量执行和运行历史。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -19,7 +20,10 @@ import {
 import TaskCenterOnboarding from './TaskCenterOnboarding';
 import TaskCenterQuickStart, { targetNames } from './TaskCenterQuickStart';
 import TaskSavedRunDialog from './TaskSavedRunDialog';
-import { prepareSavedTaskRun } from '../shared/taskQuickRun';
+import TaskRs232QueryFields from './TaskRs232QueryFields.jsx';
+import TaskIpQueryFields from './TaskIpQueryFields.jsx';
+import TaskSerialConnection from './TaskSerialConnection.jsx';
+import { isSerialOnlyTask, prepareSavedTaskRun } from '../shared/taskQuickRun';
 import { getTaskReadiness, getTaskRequiredFields, TASK_PACKAGE_PLACEHOLDER } from '../shared/taskLibrary.js';
 import TaskCenterRecordingWorkspace from './TaskCenterRecordingWorkspace';
 import TaskCenterResultDrawer from './TaskCenterResultDrawer';
@@ -73,6 +77,8 @@ const STEP_TYPES = (platform = 'android') => ([
   { value: 'assertText', label: tr("断言文本"), description: tr("校验界面文本存在"), icon: CheckCircle2 },
   { value: 'inspection', label: tr("巡检摘要"), description: tr("生成巡检报告和证据包"), icon: ClipboardList },
   { value: 'waitLog', label: tr("等待日志"), description: tr("轮询直到日志命中"), icon: Search },
+  { value: 'rs232Query', label: tr('RS232 协议命令'), description: tr('选择内置或自定义命令，按回包规则测试'), icon: Terminal },
+  { value: 'ipControlQuery', label: tr('IP Control 只读查询'), description: tr('仅使用已连接的 IP Control 对端，不自动连接或重发。'), icon: Terminal },
   { value: 'externalScript', label: tr("外部脚本"), description: tr("调用 Appium、Maestro、UIAutomator2 或自定义命令"), icon: Terminal },
   { value: 'delay', label: tr("等待"), description: tr("等待指定毫秒数"), icon: Clock3 }
 ]).filter(item => platform === 'harmony' || item.value !== 'launchApp').map(item => platform === 'harmony' ? {
@@ -110,14 +116,14 @@ const QUICK_TEMPLATES = () => ([
   {
     id: 'install-launch',
     title: tr("安装后启动验证"),
-    description: tr("安装 APK、清理日志、启动应用并采集首屏与性能证据。"),
+    description: tr("安装 APK、启动应用并采集首屏与性能证据。"),
     icon: Package,
     action: 'template'
   },
   {
     id: 'crash-capture',
     title: tr("崩溃复现采集"),
-    description: tr("清空日志后启动应用，等待崩溃或 ANR 关键词并保留证据。"),
+    description: tr("启动应用，等待本轮崩溃或 ANR 日志并保留证据。"),
     icon: AlertCircle,
     action: 'template'
   },
@@ -136,6 +142,13 @@ const QUICK_TEMPLATES = () => ([
     action: 'template'
   },
   {
+    id: 'rs232-stress',
+    title: tr('RS232 协议压测'),
+    description: tr('在已连接的串口按轮次执行协议命令，保留每次回包。'),
+    icon: Terminal,
+    action: 'template'
+  },
+  {
     id: 'external',
     title: tr("导入外部脚本"),
     description: tr("导入现有 Python、bat、Maestro、Appium 或自定义脚本。"),
@@ -144,7 +157,7 @@ const QUICK_TEMPLATES = () => ([
   }
 ]);
 
-function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevices, activeDeviceId, onActiveDeviceChange, initialScriptId = '', incomingTaskId = '', incomingTaskRequestId = 0, onOpenAnalysis, onTaskRequestHandled }) {
+function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevices, activeDeviceId, onActiveDeviceChange, initialScriptId = '', incomingTaskId = '', incomingTaskRequestId = 0, onOpenAnalysis, onTaskRequestHandled, onOpenSerial, repairing = false }) {
   const initialScriptIdRef = useRef(initialScriptId);
   const incomingTaskRef = useRef('');
   const locale = useLocale();
@@ -161,6 +174,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const [selectedTaskId, setSelectedTaskId] = useState('');
   const [starting, setStarting] = useState(false);
   const [savedRun, setSavedRun] = useState(null);
+  const editReviewOrigin = useRef(null);
   const runInFlightRef = useRef(false);
   const [selectedDeviceIds, setSelectedDeviceIds] = useState([]);
   const [activeTasks, setActiveTasks] = useState([]);
@@ -232,9 +246,8 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     async function loadState() {
       setLoading(true);
       try {
-        const [scriptRes, stateRes, settingsRes] = await Promise.all([
+        const [scriptRes, settingsRes] = await Promise.all([
           window.electronAPI?.taskScriptsList?.(),
-          window.electronAPI?.taskState?.(),
           window.electronAPI?.loadAllSettings?.()
         ]);
         if (!alive) return;
@@ -269,8 +282,6 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           if (restored.workspace && draftFingerprint(first) !== restored.workspace.savedFingerprint) setPendingDraftAction(() => openIncoming);
           else openIncoming();
         }
-        setActiveTasks(stateRes?.activeTasks || []);
-        setHistory(stateRes?.history || []);
         const onboardingState = settingsRes?.success
           ? settingsRes.data?.settings?.taskCenterOnboarding
           : null;
@@ -300,6 +311,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
 
   useEffect(() => {
     if (workspaceView === 'editor' || workspaceView === 'recording') lastDraftView.current = workspaceView;
+    if (workspaceView !== 'editor') editReviewOrigin.current = null;
   }, [workspaceView]);
 
   useLayoutEffect(() => {
@@ -318,8 +330,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   }, [draft, savedFingerprint, workspaceView, editorMode, selectedDeviceIds, loading, draftStorageBlocked]);
 
   useEffect(() => {
-    if (!window.electronAPI?.onTaskCenterUpdate) return undefined;
-    return window.electronAPI.onTaskCenterUpdate((event) => {
+    return subscribeTaskState(window.electronAPI, (event) => {
       if (Array.isArray(event?.activeTasks)) setActiveTasks(event.activeTasks);
       if (Array.isArray(event?.history)) setHistory(event.history);
     });
@@ -560,7 +571,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       setSelectedScriptId(next.id);
       setDraft(next);
       setSavedFingerprint('');
-      setEditorMode('simple');
+      setEditorMode(templateId === 'rs232-stress' ? 'advanced' : 'simple');
       if (templateId === 'record') showToast?.(tr("已创建录制流程，选择设备后读取界面即可开始"));
       if (templateId === 'launch') showToast?.(tr("已创建启动应用压测模板，请先填写应用包名"));
       if (templateId === 'compare') showToast?.(tr("已创建截图比对模板，请设置基准图后运行"));
@@ -587,7 +598,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     if (runInFlightRef.current) return;
     const readiness = getTaskReadiness(script, selectedDeviceIds, devices);
     if (!readiness.ready) { openScriptEditor(script, readiness.issue); return; }
-    const targets = [...selectedDeviceIds];
+    const targets = isSerialOnlyTask(script) ? [] : [...selectedDeviceIds];
     const adapted = targets.length && targets.every(id => taskPlatformForDevice(id) === 'harmony') ? adaptPristineBuiltin(script, targets[0]) : null;
     setSavedRun({ script: cloneScript(adapted || script), deviceIds: targets, error: '' });
   };
@@ -727,11 +738,18 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     }
   };
 
-  const executeRun = async (script, deviceIds) => {
+  const executeRun = async (script, deviceIds, review = {}) => {
     if (runInFlightRef.current) return null;
     let request;
     try { request = prepareSavedTaskRun({ script, deviceIds, devices, outputBaseDir: taskCenterPath }); }
     catch (failure) { showToast?.(failure.message); return { ok: false, error: failure.message }; }
+    if (review.fingerprint) request.preflightFingerprint = review.fingerprint;
+    if (review.serialSessionId) request.serialSessionId = review.serialSessionId;
+    if (review.stationId) { request.stationId = review.stationId; request.stationSerialConfirmation = review.stationSerialConfirmation; }
+    if (review.rs232ReviewId) {
+      request.rs232ReviewId = review.rs232ReviewId;
+      request.confirmedRs232StepIds = review.confirmedRs232StepIds;
+    }
     runInFlightRef.current = true;
     setStarting(true);
     try {
@@ -741,9 +759,12 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           setActiveTasks(prev => [res.task, ...prev.filter(item => item.id !== res.task.id)]);
           setSelectedTaskId(res.task.id);
         }
+        if (res.task?.status === 'failed' && res.task.error) return { ok: false, error: res.task.error };
         showToast?.(request.script.mode === 'stress' ? tr("自动化压测已开始") : tr("任务已加入队列"));
         return { ok: true };
       } else {
+        if (res?.code === 'TASK_PREFLIGHT_CHANGED') return { ok: false, changed: true, preflight: res.preflight, error: tr('目标、连接或文件已有变化，未开始运行。请重新检查。') };
+        if (res?.code === 'TASK_RS232_CONFIRM_REQUIRED' || res?.code === 'TASK_RS232_SINGLE_CANCELLED') return { ok: false, changed: true, preflight: res.preflight, error: res.error };
         showToast?.(tr("启动失败：{0}", { 0: res?.error || tr("未知错误") }));
         return { ok: false, error: res?.error || tr('未知错误') };
       }
@@ -756,16 +777,40 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     }
   };
   const runScript = () => {
+    const origin = editReviewOrigin.current?.id === draft.id ? editReviewOrigin.current : null;
     const readiness = getTaskReadiness(draft, selectedDeviceIds, devices);
     if (!readiness.ready) { setConfigurationFocus({ key: readiness.issue.key }); return; }
-    executeRun(draft, selectedDeviceIds);
+    editReviewOrigin.current = null;
+    setSavedRun({ script: cloneScript(draft), deviceIds: isSerialOnlyTask(draft) ? [] : [...selectedDeviceIds], kind: 'draft',
+      ...(origin && { returnView: { stationId: origin.stationId } }), error: '' });
   };
-  const confirmSavedRun = async () => {
-    if (!savedRun) return;
+  const confirmSavedRun = async review => {
+    if (!savedRun || !review?.fingerprint || savedRun.preflightChanged) return;
     const request = savedRun;
-    const result = await executeRun(request.script, request.deviceIds);
+    const result = request.kind === 'recording' ? await executeRecordingReplay(request, review) : await executeRun(request.script, request.deviceIds, review);
     if (result?.ok) setSavedRun(null);
-    else if (result) setSavedRun(current => current === request ? { ...current, error: result.error } : current);
+    else if (result) setSavedRun(current => current === request ? { ...current, error: result.error, preflightChanged: result.changed, latestPreflight: result.preflight } : current);
+  };
+  const fixTaskPreflight = (issue, returnView) => {
+    if (runInFlightRef.current || recordingRunInFlightRef.current || !savedRun) return;
+    if (issue.section === 'ip' || issue.section === 'serial') {
+      if (!onOpenSerial) return;
+      // Only the editor and the non-authorizing review inputs survive the detour. The dialog unmounts;
+      // runtime checks, per-write approvals and the adapter confirmation must be acquired again.
+      const { script, deviceIds, kind, tutorial } = savedRun;
+      setSavedRun({ script, deviceIds, kind, tutorial, returnView: { stationId: returnView?.stationId || '', scrollTop: returnView?.scrollTop || 0 } });
+      onOpenSerial(issue.section === 'ip' ? 'ip-control' : 'rs232', { name: script.name }); return;
+    }
+    const key = issue.section === 'stress' ? 'stress' : Number.isInteger(issue.stepIndex) ? `edit-step-${issue.stepIndex}` : 'steps';
+    const enterEditor = () => {
+      editReviewOrigin.current = { id: savedRun.script.id, stationId: returnView?.stationId || '' };
+      if (!isSerialOnlyTask(savedRun.script)) { defaultTargetChosen.current = true; setSelectedDeviceIds(savedRun.deviceIds); }
+      setEditorMode(key === 'stress' ? 'advanced' : 'simple'); setWorkspaceView('editor'); setConfigurationFocus({ key });
+    };
+    if (!savedRun.kind) {
+      selectScript(savedRun.script, enterEditor);
+    } else enterEditor();
+    setSavedRun(null);
   };
 
   const refreshRecorderSnapshot = async ({ deviceId = recorder.deviceId, silent = false, background = false } = {}) => {
@@ -966,22 +1011,36 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       setConfigurationFocus({ key: readiness.issue.key });
       return false;
     }
+    setSavedRun({ script: replayScript, deviceIds: [deviceId], kind: 'recording', tutorial, error: '' });
+    return true;
+  };
+
+  const executeRecordingReplay = async (request, review) => {
+    if (recordingRunInFlightRef.current) return null;
+    const { tutorial } = request, [deviceId] = request.deviceIds;
     recordingRunInFlightRef.current = true;
+    setStarting(true);
     if (!supplementalRecording) setSelectedDeviceIds([deviceId]);
     setRecordingTaskId('pending');
     try {
       const res = await window.electronAPI?.taskRun?.({
-        script: replayScript,
+        script: request.script,
         deviceIds: [deviceId],
         outputBaseDir: taskCenterPath,
         continueOnError: false,
-        concurrency: 1
+        concurrency: 1,
+        preflightFingerprint: review.fingerprint,
+        ...(review.serialSessionId ? { serialSessionId: review.serialSessionId } : {}),
+        ...(review.stationId ? { stationId: review.stationId, stationSerialConfirmation: review.stationSerialConfirmation } : {}),
+        ...(review.rs232ReviewId ? { rs232ReviewId: review.rs232ReviewId, confirmedRs232StepIds: review.confirmedRs232StepIds } : {})
       });
       if (!res?.ok || !res.task?.id) {
         setRecordingTaskId('');
-        showToast?.(tr("启动失败：{0}", { 0: res?.error || tr("未知错误") }));
-        return false;
+        if (res?.code === 'TASK_PREFLIGHT_CHANGED') return { ok: false, changed: true, preflight: res.preflight, error: tr('目标、连接或文件已有变化，未开始运行。请重新检查。') };
+        if (res?.code === 'TASK_RS232_CONFIRM_REQUIRED' || res?.code === 'TASK_RS232_SINGLE_CANCELLED') return { ok: false, changed: true, preflight: res.preflight, error: res.error };
+        return { ok: false, error: res?.error || tr('未知错误') };
       }
+      if (res.task.status === 'failed' && res.task.error) { setRecordingTaskId(''); return { ok: false, error: res.task.error }; }
       setRecordingTaskId(res.task.id);
       setActiveTasks(prev => prev.some(task => task.id === res.task.id)
         ? prev
@@ -990,13 +1049,13 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         setOnboardingStage(current => advanceOnboardingStage(current, ONBOARDING_EVENTS.REPLAY_STARTED));
       }
       showToast?.(tr("回放任务已开始"));
-      return true;
+      return { ok: true };
     } catch (error) {
       setRecordingTaskId('');
-      showToast?.(tr("启动失败：{0}", { 0: error.message || tr("未知错误") }));
-      return false;
+      return { ok: false, error: error.message || tr('未知错误') };
     } finally {
       recordingRunInFlightRef.current = false;
+      setStarting(false);
     }
   };
 
@@ -1245,7 +1304,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           onUpdateStep={updateStep}
           onRemoveStep={removeStep}
           onMoveStep={moveStep}
-          renderSelectedStep={(step, index) => renderStepFields(step, patch => updateStep(index, patch), isDark, draft.targetPlatform)}
+          renderSelectedStep={(step, index) => renderStepFields(step, patch => updateStep(index, patch), isDark, draft.targetPlatform, draft.mode, t)}
           recorderPanel={(
             <StressRecorder
               recorder={recorder}
@@ -1277,10 +1336,16 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
             <FieldLabel label={tr('任务名称')} isDark={isDark} />
             <input aria-label={tr('任务名称')} value={draft.name} onChange={event => setDraft(prev => ({ ...prev, name: event.target.value }))} className={`max-w-xl font-semibold ${fieldClass(isDark)}`} />
             <input aria-label={tr('任务描述')} value={draft.description} onChange={event => setDraft(prev => ({ ...prev, description: event.target.value }))} placeholder={tr('描述这个脚本的用途')} className={`mt-2 block max-w-xl ${fieldClass(isDark)}`} />
-            <p className={`mt-3 text-xs ${muted}`}>{draft.targetPlatform === 'harmony' ? tr('任务平台：Harmony/OpenHarmony') : tr('任务平台：Android（旧脚本默认）')}</p>
+            {!isSerialOnlyTask(draft) && <p className={`mt-3 text-xs ${muted}`}>{draft.targetPlatform === 'harmony' ? tr('任务平台：Harmony/OpenHarmony') : tr('任务平台：Android（旧脚本默认）')}</p>}
           </section>
           <section className={`space-y-4 rounded-xl border p-4 sm:p-5 ${panelClass}`}>
-            {targetPicker}
+            {isSerialOnlyTask(draft) ? <div>
+              <h3 data-task-config="targets" tabIndex={-1} className={`font-semibold ${text}`}>{tr('运行目标')}</h3>
+              <p className={`mt-1 text-xs ${muted}`}>{tr('此任务只使用串口，不需要选择 Android 或鸿蒙设备。')}</p>
+            </div> : targetPicker}
+            {!repairing && draft.steps.some(step => step.type === 'rs232Query') && <TaskSerialConnection theme={t} disabled={starting || Boolean(savedRun)} onOpenSerial={onOpenSerial} />}
+            {draft.steps.some(step => step.type === 'ipControlQuery') && <button type="button" className={`rounded-lg px-3 py-2 text-sm ${t.button.secondary}`}
+              onClick={() => onOpenSerial?.('ip-control')}>{tr('查看 IP Control 连接')}</button>}
           {requiredFields.length > 0 && <div className={`border-t border-current/10 pt-4 ${text}`}>
               <h3 className="text-sm font-semibold">{tr('必填参数')}</h3>
               <div className="mt-3 grid gap-3 md:grid-cols-2">
@@ -1316,14 +1381,14 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
                   <ChevronDown size={14} className="shrink-0" />
                 </summary>
                 <div className="px-2 pb-2">
-                  <StepEditor step={step} index={index} theme={t} isDark={isDark} platform={draft.targetPlatform}
+                  <StepEditor step={step} index={index} theme={t} isDark={isDark} platform={draft.targetPlatform} mode={draft.mode}
                     onChange={patch => updateStep(index, patch)} onRemove={() => removeStep(index)} onMoveUp={() => moveStep(index, -1)} onMoveDown={() => moveStep(index, 1)} />
                 </div>
               </details>;
             })}</div> : <p className={`py-7 text-center text-sm ${muted}`}>{tr('添加一个步骤开始编排复现流程')}</p>}
           </section>
           <details open={editorMode === 'advanced'} onToggle={event => setEditorMode(event.currentTarget.open ? 'advanced' : 'simple')} className={`rounded-xl border p-4 sm:p-5 ${panelClass}`}>
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold [&::-webkit-details-marker]:hidden"><span className="flex items-center gap-2"><Settings2 size={16} />{tr('高级设置')}</span><ChevronDown size={15} /></summary>
+            <summary data-task-config="stress" className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold [&::-webkit-details-marker]:hidden"><span className="flex items-center gap-2"><Settings2 size={16} />{tr('高级设置')}</span><ChevronDown size={15} /></summary>
             <div className="mt-4 space-y-3">
               <div className="flex flex-wrap gap-3">
                 <CheckOption label={tr("失败后继续执行")} checked={draft.continueOnError} onChange={checked => setDraft(prev => ({ ...prev, continueOnError: checked }))} isDark={isDark} />
@@ -1334,11 +1399,11 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           </details>
           <div className={`sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-sm ${panelClass}`}>
             <p className={`text-xs ${draftReadiness.ready ? muted : 'text-amber-600 dark:text-amber-400'}`}>
-              {draftReadiness.ready ? tr('已选择 {0} 台设备，默认串行运行。', { 0: selectedDeviceIds.length }) : (draftReadiness.issue.name ? tr('请填写：{0}', { 0: draftReadiness.issue.label }) : draftReadiness.issue.label)}
+              {draftReadiness.ready ? (isSerialOnlyTask(draft) ? draft.steps.some(ip => ip.type === 'ipControlQuery') ? tr('运行前将核对协议连接与对端。') : tr('运行前将核对当前 RS232 串口。') : tr('已选择 {0} 台设备，默认串行运行。', { 0: selectedDeviceIds.length })) : (draftReadiness.issue.name ? tr('请填写：{0}', { 0: draftReadiness.issue.label }) : draftReadiness.issue.label)}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" onClick={saveScript} disabled={saving} className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50 ${t.button.secondary}`}><Save size={15} />{tr('保存')}</button>
-              <button type="button" onClick={runScript} disabled={starting} className={`flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${t.button.primary}`}>{draftReadiness.ready ? <Play size={15} /> : <Settings2 size={15} />}{draftReadiness.ready ? tr('开始运行') : tr('定位缺项')}</button>
+              <button type="button" onClick={runScript} disabled={starting} className={`flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${t.button.primary}`}>{draftReadiness.ready ? <Play size={15} /> : <Settings2 size={15} />}{draftReadiness.ready ? tr('检查并运行') : tr('定位缺项')}</button>
             </div>
           </div>
         </div>
@@ -1375,9 +1440,10 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         onOpenAnalysis={onOpenAnalysis}
         onCompareParent={task => { setComparisonSelection({ beforeId: task.parentTaskId, afterId: task.id }); setSelectedTaskId(''); setComparisonOpen(true); }}
         onRerun={task => { if (task) { setActiveTasks(items => [task, ...items.filter(item => item.id !== task.id)]); setSelectedTaskId(task.id); } }} />}
-      {savedRun && <TaskSavedRunDialog request={savedRun} devices={devices} busy={starting} error={savedRun.error} theme={t}
-        onCancel={() => { if (!runInFlightRef.current) setSavedRun(null); }} onConfirm={confirmSavedRun}
-        onTargetsChange={deviceIds => { if (runInFlightRef.current) return; setSelectedDeviceIds(deviceIds); setSavedRun(current => current ? { ...current, deviceIds, error: '' } : current); }} />}
+      {savedRun && !repairing && <TaskSavedRunDialog request={savedRun} devices={devices} busy={starting} error={savedRun.error} theme={t}
+        onCancel={() => { if (!runInFlightRef.current && !recordingRunInFlightRef.current) setSavedRun(null); }} onConfirm={confirmSavedRun} onFix={fixTaskPreflight}
+        onRecheck={() => setSavedRun(current => current ? { ...current, error: '', preflightChanged: false, latestPreflight: undefined } : current)}
+        onTargetsChange={(deviceIds, options) => { if (runInFlightRef.current) return; if (!options?.fromStation) setSelectedDeviceIds(deviceIds); setSavedRun(current => current ? { ...current, deviceIds, error: '', preflightChanged: false, latestPreflight: undefined } : current); }} />}
       {comparisonOpen && <TaskRunComparisonDialog history={history} theme={t} initialAfterId={comparisonSelection.afterId} initialBeforeId={comparisonSelection.beforeId} onClose={() => setComparisonOpen(false)} onOpenPath={openTaskPath} />}
       {pendingDraftAction && (
         <TaskCenterDraftDialog
@@ -1618,6 +1684,8 @@ function StressConfig({ script, isDark, softClass, onChange }) {
   const acceptance = script.acceptance || {};
   const thresholds = acceptance.thresholds || {};
   const report = script.report || {};
+  const queries = script.steps.filter(step => step.type === 'rs232Query').length;
+  const serialOnly = isSerialOnlyTask(script);
   const setLoop = (patch) => onChange({ loop: { ...loop, ...patch } });
   const setAcceptance = (patch) => onChange({ acceptance: { ...acceptance, ...patch } });
   const setThresholds = (patch) => setAcceptance({ thresholds: { ...thresholds, ...patch } });
@@ -1626,7 +1694,7 @@ function StressConfig({ script, isDark, softClass, onChange }) {
   return (
     <div className={`rounded-xl border p-4 ${softClass}`}>
       <div className={`font-semibold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("自动化压测")}</div>
-      <div className={`text-xs mt-1 ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{tr("本地 ADB/UIAutomator 执行，AI 只允许参与报告总结。")}</div>
+      <p className={`text-xs mt-1 ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{script.steps.some(s => s.type === 'ipControlQuery') ? tr('协议任务最多发送 100 条，压测需要固定轮数，多轮间隔为 1–60 秒。') : queries ? tr('含 RS232 命令时仅按固定轮数运行：最长时长填 0，整次最多发送 100 条；多轮间隔 1–60 秒。') : tr("本地 ADB/UIAutomator 执行，AI 只允许参与报告总结。")}</p>
 
       <div className="mt-4 grid gap-3 lg:grid-cols-4">
         <NumberField label={tr("循环次数")} value={loop.count ?? 1} onChange={(value) => setLoop({ count: value })} isDark={isDark} />
@@ -1635,19 +1703,20 @@ function StressConfig({ script, isDark, softClass, onChange }) {
         <NumberField label={tr("最低成功率(%)")} value={acceptance.minSuccessRate ?? 100} onChange={(value) => setAcceptance({ minSuccessRate: value })} isDark={isDark} />
       </div>
 
-      <div className="mt-3 grid gap-3 lg:grid-cols-4">
+      {!serialOnly && <div className="mt-3 grid gap-3 lg:grid-cols-4">
         <NumberField label={tr("CPU阈值(%)")} value={thresholds.cpu ?? ''} onChange={(value) => setThresholds({ cpu: value })} isDark={isDark} />
         <NumberField label={tr("内存阈值(%)")} value={thresholds.memory ?? ''} onChange={(value) => setThresholds({ memory: value })} isDark={isDark} />
         <NumberField label={tr("温度阈值(℃)")} value={thresholds.batteryTemp ?? ''} onChange={(value) => setThresholds({ batteryTemp: value })} isDark={isDark} />
         <NumberField label={tr("存储阈值(%)")} value={thresholds.dataUsed ?? ''} onChange={(value) => setThresholds({ dataUsed: value })} isDark={isDark} />
-      </div>
+      </div>}
 
       <div className="mt-4 flex flex-wrap gap-3">
+        <CheckOption label={tr('允许部分轮次失败，按最低成功率验收')} checked={acceptance.failurePolicy === 'min-rate'} onChange={checked => setAcceptance({ failurePolicy: checked ? 'min-rate' : 'strict' })} isDark={isDark} />
         <CheckOption label={tr("失败后继续下一轮")} checked={loop.continueOnError !== false} onChange={(checked) => setLoop({ continueOnError: checked })} isDark={isDark} />
-        <CheckOption label={tr("检测崩溃日志")} checked={acceptance.failOnCrash !== false} onChange={(checked) => setAcceptance({ failOnCrash: checked })} isDark={isDark} />
+        {!serialOnly && <><CheckOption label={tr("检测崩溃日志")} checked={acceptance.failOnCrash !== false} onChange={(checked) => setAcceptance({ failOnCrash: checked })} isDark={isDark} />
         <CheckOption label={tr("检测 ANR 日志")} checked={acceptance.failOnAnr !== false} onChange={(checked) => setAcceptance({ failOnAnr: checked })} isDark={isDark} />
         <CheckOption label={tr("轮次性能快照")} checked={report.includePerformance === true} onChange={(checked) => setReport({ includePerformance: checked })} isDark={isDark} />
-        <CheckOption label={tr("报告 AI 分析")} checked={report.includeAiSummary === true} onChange={(checked) => setReport({ includeAiSummary: checked })} isDark={isDark} />
+        <CheckOption label={tr("报告 AI 分析")} checked={report.includeAiSummary === true} onChange={(checked) => setReport({ includeAiSummary: checked })} isDark={isDark} /></>}
       </div>
     </div>
   );
@@ -2331,7 +2400,7 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
   );
 }
 
-function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, onMoveDown, platform = 'android' }) {
+function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, onMoveDown, platform = 'android', mode }) {
   useLocale();
   const t = theme;
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
@@ -2370,15 +2439,13 @@ function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, 
       </div>
 
       <div className="mt-4 grid gap-3 lg:grid-cols-2">
-        {renderStepFields(step, onChange, isDark, platform)}
+        {renderStepFields(step, onChange, isDark, platform, mode, theme)}
         {unlimitedScriptTimeout ? (
           <div>
             <FieldLabel label={tr("执行超时")} isDark={isDark} />
             <div className={`w-full rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-[#5F6368] bg-[#2D2F33] text-[#E8EAED]' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>{tr("不限制（可手动取消）")}</div>
           </div>
-        ) : (
-          <NumberField label={tr("超时(ms)")} value={step.timeoutMs} onChange={(value) => onChange({ timeoutMs: value })} isDark={isDark} />
-        )}
+        ) : !['rs232Query','ipControlQuery'].includes(step.type) && <NumberField label={tr("超时(ms)")} value={step.timeoutMs} onChange={(value) => onChange({ timeoutMs: value })} isDark={isDark} />}
       </div>
     </div>
   );
@@ -2390,7 +2457,9 @@ function hasUnlimitedExternalScriptTimeout(step) {
   return extension === 'py' || extension === 'sh';
 }
 
-function renderStepFields(step, onChange, isDark, platform = 'android') {
+function renderStepFields(step, onChange, isDark, platform = 'android', mode, theme) {
+  if (step.type === 'rs232Query') return <TaskRs232QueryFields step={step} onChange={onChange} isDark={isDark} mode={mode} theme={theme} />;
+  if (step.type === 'ipControlQuery') return <TaskIpQueryFields step={step} onChange={onChange} isDark={isDark} theme={theme} />;
   const harmony = platform === 'harmony';
   if (step.type === 'shell') {
     return (
@@ -2578,7 +2647,7 @@ function TaskCard({ task, theme, onCancel, onOpenTask }) {
           <button type="button" onClick={() => onOpenTask(task)} className={`max-w-full truncate text-left font-medium hover:text-emerald-500 ${text}`}>{task.scriptName}</button>
           <div className={`text-xs mt-1 ${muted}`}>{formatTime(task.startedAt || task.createdAt)} · {task.deviceRuns?.length || 0}{tr(" 台设备")}</div>
         </div>
-        <StatusPill status={task.status} />
+        <StatusPill status={task.interrupted ? 'interrupted' : task.status} />
       </div>
       {running && <div className={`mt-3 h-2 rounded-full overflow-hidden ${isDark ? 'bg-[#2D2F33]' : 'bg-slate-200'}`}>
         <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progress}%` }} />
@@ -2605,6 +2674,7 @@ function StatusPill({ status, compact }) {
     running: [tr("执行中"), 'bg-blue-500/10 text-blue-400 border-blue-500/20', Loader2],
     success: [tr("成功"), 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20', CheckCircle2],
     failed: [tr("失败"), 'bg-red-500/10 text-red-400 border-red-500/20', AlertCircle],
+    interrupted: [tr('已中断'), 'bg-amber-500/10 text-amber-400 border-amber-500/20', AlertCircle],
     cancelled: [tr("已取消"), 'bg-amber-500/10 text-amber-400 border-amber-500/20', AlertCircle]
   };
   const [label, cls, Icon] = map[status] || map.queued;
@@ -2656,6 +2726,11 @@ function fieldClass(isDark, extra = '') {
 }
 
 function createTemplateScript(templateId, platform = 'android') {
+  if (templateId === 'rs232-stress') return {
+    ...createEmptyScript(platform), name: tr('RS232 协议压测'), mode: 'stress', continueOnError: false,
+    loop: { count: 10, durationMs: 0, intervalMs: 1000, continueOnError: false },
+    steps: [createStep('rs232Query', platform)],
+  };
   if (platform === 'harmony') return createHarmonyTaskTemplate(templateId, createEmptyScript(platform), type => createStep(type, platform));
   const script = {
     ...createEmptyScript(),
@@ -2697,12 +2772,11 @@ function createTemplateScript(templateId, platform = 'android') {
     return {
       ...script,
       name: tr("安装后启动验证"),
-      description: tr("安装 APK 后清理日志并启动应用，自动采集首屏截图和性能快照。"),
+      description: tr("安装 APK 后启动应用，自动采集首屏截图和性能快照。"),
       loop: { ...script.loop, count: 1, intervalMs: 1000 },
       acceptance: { ...script.acceptance, minSuccessRate: 100 },
       steps: [
         { ...createStep('installApk'), label: tr("安装 APK"), localPath: '', timeoutMs: 120000, critical: true },
-        { ...createStep('shell'), label: tr("清理历史日志"), command: 'logcat -c', timeoutMs: 10000 },
         { ...createStep('shell'), label: tr("启动应用"), command: `monkey -p ${TASK_PACKAGE_PLACEHOLDER} 1`, timeoutMs: 15000, critical: true },
         { ...createStep('delay'), label: tr("等待首屏稳定"), durationMs: 2500, timeoutMs: 5000 },
         { ...createStep('screenshot'), label: tr("保存首屏截图"), timeoutMs: 30000 },
@@ -2715,11 +2789,10 @@ function createTemplateScript(templateId, platform = 'android') {
     return {
       ...script,
       name: tr("崩溃复现采集"),
-      description: tr("清理日志后启动应用，等待崩溃或 ANR 日志命中，并生成基础巡检摘要。"),
+      description: tr("启动应用，等待本轮崩溃或 ANR 日志，并生成基础巡检摘要。"),
       loop: { ...script.loop, count: 1, intervalMs: 1000 },
       acceptance: { ...script.acceptance, minSuccessRate: 100, failOnCrash: true, failOnAnr: true },
       steps: [
-        { ...createStep('shell'), label: tr("清理历史日志"), command: 'logcat -c', timeoutMs: 10000 },
         { ...createStep('shell'), label: tr("启动应用"), command: `monkey -p ${TASK_PACKAGE_PLACEHOLDER} 1`, timeoutMs: 15000, critical: true },
         { ...createStep('delay'), label: tr("等待复现场景"), durationMs: 3000, timeoutMs: 5000 },
         { ...createStep('waitLog'), label: tr("等待崩溃或 ANR 日志"), regex: 'FATAL EXCEPTION|ANR in|Application Not Responding', intervalMs: 2000, timeoutMs: 60000, critical: true },
@@ -2783,6 +2856,7 @@ function createTemplateScript(templateId, platform = 'android') {
 
 function getStepSummary(step) {
   const target = getStepTargetText(step);
+  if (step.type === 'ipControlQuery') return {title:step.label || tr('IP Control 只读查询'), detail:step.ipCommandId || tr('请选择内置的 IP Control 只读查询。'), icon:Terminal};
   if (step.type === 'shell') return { title: step.label || tr("执行命令"), detail: step.command || tr("未填写命令"), icon: Terminal };
   if (step.type === 'installApk') return { title: step.label || tr("安装 APK"), detail: step.localPath || tr("未选择 APK"), icon: Package };
   if (step.type === 'pushFile') return { title: step.label || tr("推送文件"), detail: `${step.localPath || tr("本地文件")} -> ${step.remotePath || '/sdcard/'}`, icon: Upload };
@@ -2875,6 +2949,8 @@ function createStep(type, platform = 'android') {
     id: `step-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     type,
     label: getTypeLabel(type, platform),
+    ...(type === 'rs232Query' ? { rs232CommandId: '' } : {}),
+    ...(type === 'ipControlQuery' ? { ipCommandId: '' } : {}),
     command: type === 'shell' ? (platform === 'harmony' ? 'param get const.product.model' : 'getprop ro.product.model') : '',
     localPath: '',
     remotePath: type === 'pushFile' ? (platform === 'harmony' ? '/data/local/tmp/' : '/sdcard/') : '',

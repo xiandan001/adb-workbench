@@ -8,6 +8,7 @@ const statusView = {
   passed: [() => tr('已通过'), Check, 'bg-emerald-500/10', 'text-emerald-700', 'text-emerald-300'],
   failed: [() => tr('失败'), CircleX, 'bg-red-500/10', 'text-red-700', 'text-red-300'],
   skipped: [() => tr('已跳过'), SkipForward, 'bg-amber-500/10', 'text-amber-800', 'text-amber-300'],
+  unverified: [() => tr('未验证'), Circle, 'bg-amber-500/10', 'text-amber-800', 'text-amber-300'],
   'not-run': [() => tr('未执行'), Minus, 'bg-slate-400/10'],
   cancelled: [() => tr('已取消'), CircleX, 'bg-amber-500/10', 'text-amber-800', 'text-amber-300'],
   running: [() => tr('运行中'), Clock, 'bg-sky-500/10', 'text-sky-700', 'text-sky-300'],
@@ -59,6 +60,14 @@ function StepEvidence({ task, row, cell, roundIndex, isDark, muted, onOpenPath }
           {fileCandidate && preview?.ok === true && !preview.artifactConflict && onOpenPath &&
             <button type="button" onClick={() => onOpenPath(step.artifact)} className={`text-xs underline-offset-2 hover:underline ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>{tr('打开该步骤证据')}</button>}
         </div>
+        {Array.isArray(step.rs232Cases) && step.rs232Cases.length > 0 && <div className="max-h-60 overflow-auto"><table className="w-full border-collapse text-left text-xs">
+          <caption className="py-1 text-left font-semibold">{tr('动作后读回验收')}</caption>
+          <thead><tr>{['#', tr('动作回包'), tr('期望值'), tr('实测值'), tr('结果')].map(label => <th key={label} className="p-1.5">{label}</th>)}</tr></thead>
+          <tbody>{step.rs232Cases.map(item => <tr key={item.index} className="border-t border-current/10"><td className="p-1.5">{item.index}</td>
+            <td className="p-1.5">{item.actionStatus === 'acknowledged' ? tr('已接收（ACK）') : String(item.actionStatus || '—').toUpperCase()}</td>
+            <td className="max-w-40 break-all p-1.5 font-mono">{item.expected}</td><td className="max-w-40 break-all p-1.5 font-mono">{item.actual ?? '—'}</td>
+            <td className="p-1.5 font-semibold">{item.status === 'unverified' ? tr('未验证') : item.status.toUpperCase()}</td></tr>)}</tbody>
+        </table></div>}
         {step.output && <details><summary className="cursor-pointer text-xs font-semibold">{tr('查看输出')}</summary><pre className="mt-1 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-current/10 p-2 text-xs">{step.output}</pre></details>}
         <div><h6 className="text-xs font-semibold">{tr('该步骤日志')}</h6>
           {logs.length || preview?.logText ? <pre className={`mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-current/10 p-2 text-xs ${muted}`}>{[logs.map(line => [line.at, line.message].filter(Boolean).join(' ')).join('\n'), preview?.logText].filter(Boolean).join('\n\n')}</pre>

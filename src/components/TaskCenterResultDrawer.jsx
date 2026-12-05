@@ -35,12 +35,13 @@ export default function TaskCenterResultDrawer({ task, theme, onClose, onCancel,
     rerunRef.current?.focus({ preventScroll: true });
   }, [rerunOpen]);
   const running = task.status === 'running' || task.status === 'queued';
+  const statusLabel = task.interrupted ? tr('已中断') : getTaskStatusLabel(task.status);
   const panel = isDark ? 'bg-[#202124] text-[#E8EAED] border-[#3E4145]' : 'bg-white text-slate-800 border-slate-200';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const deviceRuns = task.deviceRuns || [];
   const firstFailure = useMemo(() => running ? null : findFirstTaskFailure(task), [running, task]);
   const hasFailures = Boolean(firstFailure) || deviceRuns.some(run => run.status === 'failed' || (run.steps || []).some(step => taskMatrixStepStatus(step) === 'failed'));
-  const canRerun = !running && hasFailures;
+  const canRerun = !running && !task.interrupted && hasFailures;
   const technicalActions = taskTechnicalActions(task, { onOpenPath, onOpenAnalysis, onCompareParent });
   const comparison = technicalActions.find(action => action.id === 'compare');
   async function analyzeRun() {
@@ -74,13 +75,13 @@ export default function TaskCenterResultDrawer({ task, theme, onClose, onCancel,
         <header className="flex items-start justify-between gap-4 border-b border-current/10 p-5">
           <div className="min-w-0">
             <h3 id="task-result-title" className="text-lg font-semibold break-words">{task.scriptName || tr("任务详情")}</h3>
-            <p className={`mt-1 text-sm ${muted}`}>{getTaskStatusLabel(task.status)}{tr(" · 完成 ")}{task.completedSteps || 0}{tr("，失败 ")}{task.failedSteps || 0}</p>
+            <p className={`mt-1 text-sm ${muted}`}>{statusLabel}{tr(" · 完成 ")}{task.completedSteps || 0}{tr("，失败 ")}{task.failedSteps || 0}</p>
           </div>
           <button type="button" autoFocus onClick={onClose} className="rounded-lg p-2 hover:bg-slate-500/10" aria-label={tr("关闭任务详情")}><X size={20} /></button>
         </header>
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           <section aria-label={tr('运行结果概览')} className={`rounded-xl border p-4 ${task.error || hasFailures ? 'border-red-500/25 bg-red-500/5' : running ? 'border-slate-400/25' : 'border-emerald-500/25 bg-emerald-500/5'}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">{tr('运行结果概览')}</h4><span className={`text-xs ${muted}`}>{getTaskStatusLabel(task.status)}</span></div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">{tr('运行结果概览')}</h4><span className={`text-xs ${muted}`}>{statusLabel}</span></div>
             <p className={`mt-2 text-sm leading-6 ${muted}`}>{running ? tr('运行尚未结束，结果会继续更新。') : canRerun ? tr('优先处理失败步骤，再决定是否复跑。') : tr('本次运行已结束，可查看步骤证据或导出证据包。')}</p>
             {task.error && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-red-500">{tr(task.error)}</p>}
           </section>
@@ -89,6 +90,7 @@ export default function TaskCenterResultDrawer({ task, theme, onClose, onCancel,
           {handoffError && <p role="alert" className="text-sm text-red-500">{handoffError}</p>}
           {delivery && <div role={delivery.error ? 'alert' : 'status'} className={`rounded-lg border border-current/10 p-3 text-sm ${delivery.error ? 'text-red-500' : 'text-emerald-500'}`}><p>{delivery.error || delivery.message}</p>{delivery.path && <button type="button" onClick={() => onOpenPath(delivery.path)} className="mt-2 hover:underline">{tr('打开已导出的证据包')}</button>}{delivery.error && <button type="button" disabled={exporting} onClick={exportRun} className="mt-2 hover:underline disabled:opacity-40">{tr('重试导出')}</button>}</div>}
           {task.stressSummary?.reason && task.stressSummary.reason !== task.error && <p className="text-sm text-amber-500">{task.stressSummary.reason}</p>}
+          {task.stressSummary?.scope === 'all-rounds' && <p className={`text-sm ${muted}`}>{tr('全程统计：成功 {0} 轮，失败 {1} 轮，取消 {2} 轮。', { 0: task.stressSummary.successRounds, 1: task.stressSummary.failedRounds, 2: task.stressSummary.cancelledRounds || 0 })}</p>}
           {task.targetPlatform === 'harmony' && deviceRuns.some(run => !run.comparisonIdentity?.harmonyUdid) && <p className="text-xs text-amber-500">{tr('未记录可靠鸿蒙 UDID；本连接可执行，但不能据此跨连接恢复、比较或自动复跑。')}</p>}
           <TaskResultMatrix key={task.id} task={task} isDark={isDark} muted={muted} onOpenPath={onOpenPath} firstFailure={firstFailure} />
           <details open={!firstFailure && (Boolean(task.error) || hasFailures)}>

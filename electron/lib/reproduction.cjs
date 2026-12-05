@@ -4,12 +4,70 @@ const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { tr } = require('./localization.cjs');
 const { createReproductionService } = require('./reproduction-session.cjs');
+const { createAutoReproduction } = require('./reproduction-auto.cjs');
+const { openAutomaticLogs } = require('./reproduction-auto-logs.cjs');
 const { createSourceSnapshots, listSources } = require('./reproduction-sources.cjs');
 const activity = require('./workbench-activity.cjs');
 const { readMarkerNeighborhood } = require('./reproduction-neighborhood.cjs');
 
-let singleton;
+let singleton, automatic;
 const isVideoEvidence = file => /^video\.(?:mp4|webm)$/.test(file.name);
+async function verifyDevice(deviceId, deviceRef) {
+  if (require('./device-platform.cjs').isHarmonyDevice(deviceId)) {
+    require('./device-registry.cjs').resolveDeviceRef(deviceId);
+    const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['shell', 'echo', 'AWB_READY'], { deviceRef, timeoutMs: 5000, maxBuffer: 1024 });
+    if (result.ok && String(result.stdout).trim() === 'AWB_READY') return;
+  } else {
+    const result = await require('./adb-runtime.cjs').runAdb(['-s', deviceId, 'get-state'], { timeoutMs: 5000, maxBuffer: 1024 });
+    if (result.ok && String(result.stdout).trim() === 'device') return;
+  }
+  throw new Error(tr('所选设备已离线，未切换到其他设备。'));
+}
+
+function assertAutomaticDevice(deviceId, pinned) {
+  try {
+    const current = require('./device-registry.cjs').resolveDeviceRef(deviceId);
+    if (current.generation === pinned.generation && current.transport === pinned.transport && current.targetKey === pinned.targetKey) return current;
+  } catch { /* A missing or unconfirmed connection is never silently replaced. */ }
+  throw Object.assign(new Error(tr('设备连接已变化，请重新开始采样。')), { code: 'AUTO_CAPTURE_CONNECTION' });
+}
+
+function getAutomatic() {
+  if (automatic) return automatic;
+  let activityId;
+  automatic = createAutoReproduction({
+    verifyDevice: async deviceId => {
+      const ref = require('./device-registry.cjs').resolveDeviceRef(deviceId);
+      await verifyDevice(deviceId, ref);
+      return assertAutomaticDevice(deviceId, ref);
+    },
+    openLogs: openAutomaticLogs,
+    samplePerformance: async (deviceId, pinned) => {
+      assertAutomaticDevice(deviceId, pinned);
+      const snapshot = await require('./performance-monitor.cjs').collectSnapshot(deviceId, false, { timeoutMs: 12000, includeFps: false });
+      assertAutomaticDevice(deviceId, pinned);
+      return snapshot;
+    },
+    saveClip: clip => getService().saveAutomatic(clip),
+    publish: state => {
+      require('./app-context.cjs').broadcastToAllWindows('reproduction:update', { auto: state });
+      if (!activityId && state.phase === 'starting') {
+        activityId = activity.begin({ id: `reproduction-auto:${randomUUID()}`, kind: 'reproduction', title: tr('自动留证'),
+          deviceId: state.deviceId, target: { page: 'reproduction', deviceId: state.deviceId }, cancel: () => automatic.stop() });
+      }
+      if (!activityId) return;
+      if (state.phase === 'idle') {
+        activity.finish(activityId, { status: state.error ? 'failed' : 'completed', stage: tr('自动留证已停止'), detail: state.error || '' });
+        activityId = null;
+      } else {
+        const stage = { starting: tr('正在准备'), monitoring: tr('等待异常'), capturing: tr('正在采集异常后证据'), saving: tr('正在保存'), stopping: tr('正在保存') }[state.phase];
+        activity.update(activityId, { stage });
+      }
+    },
+  });
+  return automatic;
+}
+
 function getService() {
   if (singleton) return singleton;
   const { app } = require('electron');
@@ -19,16 +77,7 @@ function getService() {
     recording: require('./screen-recording.cjs'), startLog: args => require('./recording-log.cjs').startRecordingLog(args),
     samplePerformance: async deviceId => require('./performance-monitor.cjs').collectSnapshot(deviceId, false, { timeoutMs: 12000 }),
     sourceSnapshots: createSourceSnapshots(sources),
-    verifyDevice: async deviceId => {
-      if (require('./device-platform.cjs').isHarmonyDevice(deviceId)) {
-        require('./device-registry.cjs').resolveDeviceRef(deviceId);
-        const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['shell', 'echo', 'AWB_READY'], { timeoutMs: 5000, maxBuffer: 1024 });
-        if (!result.ok || String(result.stdout).trim() !== 'AWB_READY') throw new Error(tr('所选设备已离线，未切换到其他设备。'));
-        return;
-      }
-      const result = await require('./adb-runtime.cjs').runAdb(['-s', deviceId, 'get-state'], { timeoutMs: 5000, maxBuffer: 1024 });
-      if (!result.ok || String(result.stdout).trim() !== 'device') throw new Error(tr('所选设备已离线，未切换到其他设备。'));
-    },
+    verifyDevice,
     broadcast: payload => require('./app-context.cjs').broadcastToAllWindows('reproduction:update', payload) });
   singleton.onChange(session => {
     const terminal = ['completed', 'partial', 'interrupted'].includes(session.status);
@@ -108,7 +157,11 @@ function register(ipcMain) {
   void getService().list().catch(() => {});
   const operations = {
     list: () => getService().list(), sources: () => ({ ok: true, ...listSources({ serial: require('./serial.cjs'), ssh: require('./ssh.cjs') }) }),
-    start: args => getService().start(args), mark: args => getService().mark(args), stop: args => getService().stop(args), retrySave: args => getService().retrySave(args), open: openSession,
+    start: args => getAutomatic().hasActive() ? { ok: false, error: tr('请先停止自动留证，再开始手动复现采集。') } : getService().start(args),
+    mark: args => getService().mark(args), stop: args => getService().stop(args), retrySave: args => getService().retrySave(args), open: openSession,
+    autoState: () => ({ ok: true, auto: getAutomatic().state() }),
+    autoStart: args => getService().hasActive() ? { ok: false, error: tr('请先结束手动复现采集，再开启自动留证。') } : getAutomatic().start(args),
+    autoStop: () => getAutomatic().stop(),
     read: async args => {
       const session = await getService().load(args?.id);
       if (args?.markerId) return { ok: true, neighborhood: await readMarkerNeighborhood(getService().store, session, args.markerId) };
@@ -123,13 +176,16 @@ function register(ipcMain) {
   });
 }
 async function confirmQuit(ask) {
-  if (!singleton?.hasActive() && !singleton?.hasUnpersisted()) return true;
+  if (!singleton?.hasActive() && !singleton?.hasUnpersisted() && !automatic?.hasActive()) return true;
   const answer = await ask({ type: 'question', title: tr('结束复现采集后退出？'), message: tr('将停止本次复现所拥有的采集并保存已有证据，不会断开其他会话。'),
     buttons: [tr('返回应用'), tr('结束采集并退出')], defaultId: 0, cancelId: 0 });
   if (answer.response !== 1) return false;
+  const stopped = await automatic?.stop();
+  if (stopped?.ok === false && !singleton?.hasUnpersisted()) throw new Error(stopped.error);
   const result = await singleton.stopCurrent();
   if (!result.ok) throw new Error(result.error);
   return true;
 }
 module.exports = { register, getService, openSession, analyzeSession, exportSession, confirmQuit,
-  hasActive: () => singleton?.hasActive() || singleton?.hasUnpersisted() || false, cleanup: async () => singleton?.cleanup() };
+  hasActive: () => singleton?.hasActive() || singleton?.hasUnpersisted() || automatic?.hasActive() || false,
+  cleanup: async () => { await automatic?.cleanup(); return singleton?.cleanup(); } };

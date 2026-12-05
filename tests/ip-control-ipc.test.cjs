@@ -8,17 +8,27 @@ const url = pathToFileURL(path.resolve('dist/index.html')).href;
 function fixture(history, recordOptions) {
   const handlers = new Map(), services = [];
   const contents = Object.assign(new EventEmitter(), { mainFrame: { url }, isDestroyed: () => false });
-  const owner = { webContents: contents, isDestroyed: () => false };
+  const owner = { webContents: contents, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false };
   const dispose = registerIpControl({ handle: (name, fn) => handlers.set(name, fn) }, {
-    getOwner: () => owner, appRoot: path.resolve('.'), isDev: false, history, ...recordOptions, createService({ onSuccessfulEndpoint }) {
+    getOwner: () => owner, appRoot: path.resolve('.'), isDev: false, history, ...recordOptions, createService({ onSuccessfulEndpoint, onViewChange }) {
       const calls = []; let close, opened = new Promise(resolve => { close = resolve; });
-      const service = { calls, onSuccessfulEndpoint, connect: () => opened, read: () => ({ ok: true }), send: args => { calls.push(args); return { ok: true }; },
+      const service = { calls, onSuccessfulEndpoint, onViewChange, connect: () => opened, read: () => ({ ok: true }), send: args => { calls.push(args); return { ok: true }; },
         dispose() { calls.push('dispose'); close({ ok: false, code: 'CANCELLED' }); } };
       services.push(service); return service;
     }
   });
   return { contents, services, dispose, invoke(name, args, event = { sender: contents, senderFrame: contents.mainFrame }) { return handlers.get('ip-control:' + name)(event, args); } };
 }
+test('an idle owner receives one wake without payload, unrelated reads do not disarm it, and stale owners never receive wakes', async t => {
+  const f = fixture(), events = []; t.after(f.dispose);
+  f.contents.send = (...args) => events.push(args);
+  await f.invoke('read', {wakeOnChange:true}); await f.invoke('read', {});
+  const signal = f.services[0].onViewChange;
+  signal(); signal(); assert.deepEqual(events, [['ip-control:view-changed']]);
+  await f.invoke('read', {wakeOnChange:true}); f.contents.emit('render-process-gone'); signal();
+  assert.equal(events.length, 1);
+});
+
 test('only the packaged main document has access: no socket for another window, subframe or unexpected document', async () => {
   const f = fixture();
   for (const event of [{ sender: {}, senderFrame: f.contents.mainFrame }, { sender: f.contents, senderFrame: { url } }]) {

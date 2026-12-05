@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { getLocale, tr, useLocale } from '../shared/i18n.js';
-import { serialTransactionName, serialTransactionStatus, serialTransactionValue, serialTransactionRecord, serialTransactionEvidence } from '../shared/serialTransactions.js';
+import { serialTransactionName, serialTransactionStatus, serialTransactionValue, serialTransactionRecord, serialTransactionEvidence, serialTxGuidance } from '../shared/serialTransactions.js';
 import SerialReplyCheckDetails from './SerialReplyCheckDetails.jsx';
 
 const HEIGHT = 308, ROW_HEIGHT = 90;
@@ -14,6 +14,7 @@ function replyCaption(status) {
   return '';
 }
 export default function SerialTransactionsView({ transactions, entries, following, theme, onRecord, onFollowing, resolveRecord, active = true,
+  diagnostics = false,
   label = tr('RS232 命令响应'), description = tr('显示最近 200 条已识别事务。写入端口不代表设备执行成功；状态以收到的协议回执为准。'),
   ambiguityHelp = tr('TCL 通用回执不含指令编号；超时或冲突后请重新连接，系统不会自动重发。') }) {
   const locale = useLocale(), region = useRef(null), [scrollTop, setScrollTop] = useState(0);
@@ -31,7 +32,10 @@ export default function SerialTransactionsView({ transactions, entries, followin
         : <div style={{ height: transactions.length * ROW_HEIGHT, position: 'relative' }}>{rows.map((item, index) => {
           const evidence = serialTransactionEvidence(item);
           const evicted = evidence.some(([, id]) => id && !record(id, item.sessionId));
-          const value = serialTransactionValue(item), status = serialTransactionStatus(item), verdict = item.replyCheck?.status;
+          const value = serialTransactionValue(item), status = serialTransactionStatus(item, diagnostics), verdict = item.replyCheck?.status;
+          const guidance = diagnostics ? serialTxGuidance(item) : null;
+          const observed = diagnostics && Number.isSafeInteger(item.observedRxBytes) && !['waiting', 'accepted', 'writing'].includes(item.status)
+            ? tr('等待窗口内接收 {0} B', { 0: item.observedRxBytes }) : '';
           const caption = item.protocol === 'tcl' && item.status === 'accepted' ? '' : replyCaption(verdict);
           const badge = verdict === 'pass' ? 'bg-emerald-700 text-white' : verdict === 'fail' ? 'bg-red-700 text-white' : `border border-current/20 ${theme.textMuted}`;
           return <article key={item.id} data-serial-transaction-id={item.id} data-serial-transaction-status={item.status} data-serial-reply-check-status={verdict} style={{ height: ROW_HEIGHT, top: (start + index) * ROW_HEIGHT, position: 'absolute' }} className="left-0 w-full min-w-0 space-y-1 border-b border-slate-400/15 px-3 py-2 text-xs">
@@ -39,8 +43,8 @@ export default function SerialTransactionsView({ transactions, entries, followin
               {caption && <button type="button" aria-haspopup="dialog" title={tr('查看回包校验详情')} disabled={!active} onClick={() => setSelection({ id: item.id, sessionId: item.sessionId })}
                 className={`max-w-[50%] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 ${badge}`}>{caption}</button>}
             </div>
-            <div className="flex min-w-0 items-center gap-2"><span className={`min-w-0 flex-1 truncate ${success.has(item.status) && verdict !== 'fail' ? 'text-emerald-500' : warning.has(item.status) ? 'text-amber-500' : theme.textMuted}`} title={status}>{status}</span><span className={`shrink-0 text-[10px] ${theme.textMuted}`}>{Number.isFinite(item.elapsedMs) ? `${item.elapsedMs} ms` : new Date(item.requestAt).toLocaleTimeString(getLocale())}</span></div>
-            <div className={`flex min-w-0 items-center gap-1 ${theme.textMuted}`}><span className="min-w-0 flex-1 truncate font-mono text-[10px]" title={value || undefined}>{value || (evicted ? tr('部分原始记录已移出当前缓存。') : '')}</span>
+            <div className="flex min-w-0 items-center gap-2"><span className={`min-w-0 flex-1 truncate ${success.has(item.status) && verdict !== 'fail' ? 'text-emerald-500' : warning.has(item.status) ? 'text-amber-500' : theme.textMuted}`} title={[status, guidance?.hint].filter(Boolean).join(' · ')}>{status}</span><span className={`shrink-0 text-[10px] ${theme.textMuted}`}>{Number.isFinite(item.elapsedMs) ? `${item.elapsedMs} ms` : new Date(item.requestAt).toLocaleTimeString(getLocale())}</span></div>
+            <div className={`flex min-w-0 items-center gap-1 ${theme.textMuted}`}><span className="min-w-0 flex-1 truncate font-mono text-[10px]" title={[value || observed, guidance?.hint].filter(Boolean).join(' · ') || undefined}>{value || observed || (evicted ? tr('部分原始记录已移出当前缓存。') : '')}</span>
               {evidence.map(([label, id]) => {
                 const available = !!record(id, item.sessionId);
                 return <button key={label} type="button" disabled={!available} onClick={() => onRecord(id, item.sessionId)} className="shrink-0 rounded border border-current/20 px-1.5 py-0.5 text-[11px] disabled:opacity-30" title={id && !available ? tr('部分原始记录已移出当前缓存。') : undefined} aria-label={tr('查看事务 {0} 的 {1} 原文', { 0: item.id, 1: label })}>{label}</button>;

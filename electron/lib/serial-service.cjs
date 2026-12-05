@@ -4,12 +4,15 @@ const { createSerialBuffer, RX_PENDING_IDLE_MS } = require('./serial-buffer.cjs'
 const { DEFAULT_CONFIG, normalizeConfig, encodeMessage } = require('./serial-policy.cjs');
 const { createSerialTerminalBuffer } = require('./serial-terminal-buffer.cjs');
 const { createSerialTransactions } = require('./serial-transactions.cjs');
+const singleCommands = require('./task-rs232-single.json');
+const { matchesSingleReport, singleReportConflictsTx } = require('./task-rs232-single.cjs');
 
 const BATCH_MS = 100;
 const OPEN_TIMEOUT_MS = 15000;
 const TERMINAL_QUEUE_BYTES = 64 * 1024;
 const TERMINAL_QUEUE_ITEMS = 256;
 const PORT_FIELDS = ['path', 'manufacturer', 'serialNumber', 'pnpId', 'locationId', 'vendorId', 'productId', 'friendlyName'];
+const REPORT_IDS = Object.keys(singleCommands).filter(id => singleCommands[id].kind === 'receive');
 
 function createSerialService({ listPorts: enumerate, createPort, onChange = () => {}, now = Date.now,
   writeTimeoutMs = 10000, closeTimeoutMs = 5000, maxEntries, maxBytes, mergeReceive = true, terminalReplayBytes }) {
@@ -17,7 +20,10 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   let observedWrite = null;
   const transactions = mergeReceive ? createSerialTransactions({ onChange: () => changed(), allowCustomReplyChecks: true }) : null;
   const buffer = createSerialBuffer({ now, maxEntries, maxBytes, mergeReceive, onEntry: entry => {
-    if (entry.direction === 'RX') transactions?.receive(entry);
+    if (entry.direction === 'RX') {
+      transactions?.receive(entry);
+      protocolTaskLease?.observer?.accept(entry);
+    }
     else if (observedWrite) transactions?.written(observedWrite, entry);
   } });
   const terminalBuffer = terminalReplayBytes === 0 ? null : createSerialTerminalBuffer({ maxBytes: terminalReplayBytes });
@@ -27,6 +33,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   let terminalPendingCount = 0;
   const state = { status: 'disconnected', path: '', config: { ...DEFAULT_CONFIG }, sessionId: '', error: '', sending: false };
   let active = null;
+  let protocolTaskLease = null;
   let revision = 0;
   let lastDataRevision = 0;
   let savedRevision = 0;
@@ -37,7 +44,8 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   let disposed = false;
 
   function metadata() {
-    return { ...state, config: { ...state.config }, revision, ...buffer.metadata(), ...transactions?.metadata(), unsaved: lastDataRevision > savedRevision };
+    return { ...state, config: { ...state.config }, revision, ...buffer.metadata(), ...transactions?.metadata(),
+      protocolTaskBusy: Boolean(protocolTaskLease), unsaved: lastDataRevision > savedRevision };
   }
 
   function snapshot() {
@@ -179,6 +187,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   function finishStream(session) {
     if (session.streamEnded) return;
     session.streamEnded = true;
+    if (protocolTaskLease?.session === session) protocolTaskLease.observer?.finish('session-ended');
     transactions?.endSession(session.id);
     clearTimeout(receiveIdleTimer);
     receiveIdleTimer = null;
@@ -213,6 +222,10 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       if (active !== session || session.cancelled || session.released || disposed) return;
       if (!Buffer.isBuffer(bytes) && !ArrayBuffer.isView(bytes)) return;
       const raw = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (transactions && raw.length) {
+        session.rawRxBytes += raw.length;
+        transactions.rawReceived(session.id, session.rawRxBytes);
+      }
       terminalBuffer?.append(raw);
       if (buffer.append({ sessionId: session.id, path: session.path, config: session.config, direction: 'RX', bytes: raw })) {
         changed({ data: true });
@@ -279,7 +292,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       id: randomUUID(), path, config: normalized, port: null,
       openPending: true, openSucceeded: false, cancelled: false, released: false,
       closed: false, failure: '', openAction: deferred(), nativeOpen: deferred(),
-      closePromise: null, closeSignal: null, write: null, streamEnded: false
+      closePromise: null, closeSignal: null, write: null, streamEnded: false, rawRxBytes: 0
     };
     active = session;
     terminalBuffer?.reset(session.id);
@@ -305,6 +318,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     if (session.released) return Promise.resolve(snapshot());
     if (session.closePromise) return session.closePromise;
     session.cancelled = true;
+    if (protocolTaskLease?.session === session) protocolTaskLease.observer?.finish('session-ended');
     flushReceive();
     session.openAction.reject(new Error(session.failure || tr("串口连接已取消，正在断开")));
     cancelWrite(session, tr("串口正在断开，发送结果无法确认；已发送的部分数据无法撤回"));
@@ -369,6 +383,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   function send(message) {
     try {
       assertRunning();
+      if (protocolTaskLease) throw new Error(tr('任务正在使用 RS232，请先停止任务再手动发送或清空记录。'));
       const session = active;
       if (!session || state.status !== 'connected' || session.cancelled) throw new Error(tr("请先连接串口后再发送"));
       if (message?.sessionId !== session.id) throw new Error(tr("串口连接会话已变化，请确认当前连接后重新发送"));
@@ -381,10 +396,19 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     } catch (error) { return Promise.reject(error); }
   }
 
-  function writeBytes(session, bytes, { terminal = false, protocolCommandId, customReplyCheck } = {}) {
+  function writeBytes(session, bytes, { terminal = false, protocolCommandId, customReplyCheck, leased = false, taskReceiptOnly = false, taskRawOnly = false } = {}) {
     if (terminal) buffer.sealRawReceive();
     else flushReceive();
-    const transactionId = terminal ? null : transactions?.begin({ sessionId: session.id, bytes, cursor: buffer.cursor(), time: now(), protocolCommandId, customReplyCheck });
+    const transactionId = terminal || taskRawOnly ? null : transactions?.begin({ sessionId: session.id, bytes, cursor: buffer.cursor(), time: now(),
+      protocolCommandId, customReplyCheck, taskReceiptOnly, rxStart: session.rawRxBytes });
+    if (leased && !taskRawOnly && !transactionId) return Promise.reject(new Error(tr('回包无法唯一关联；请核对连接并重新连接串口。')));
+    if (transactions) {
+      // A delayed reply to an earlier host send must not pass as a device-originated report.
+      session.reportConflicts ||= new Set();
+      const wire = bytes.toString('hex');
+      for (const id of REPORT_IDS) if (!session.reportConflicts.has(id) && singleReportConflictsTx(id, wire)) session.reportConflicts.add(id);
+      if (taskRawOnly) transactions.quarantineUnverifiedWrite(session.id, bytes);
+    }
     const action = deferred();
     let finished = false;
     const current = () => active === session && !session.cancelled && !session.released && state.status === 'connected';
@@ -414,11 +438,13 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       }
       buffer.sealRawReceive();
       observedWrite = transactionId;
-      try { buffer.append({ sessionId: session.id, path: session.path, config: session.config, direction: 'TX', bytes }); }
+      try { buffer.append({ sessionId: session.id, path: session.path, config: session.config, direction: 'TX', bytes,
+        unverifiedReply: Boolean(transactions && !transactionId) }); }
       finally { observedWrite = null; }
       state.sending = false;
       changed({ data: true });
-      action.resolve(terminal ? { bytes: bytes.length } : snapshot());
+      action.resolve(taskRawOnly ? { tx: { id: buffer.metadata().lastId, hex: bytes.toString('hex') } }
+        : leased ? transactionId : terminal ? { bytes: bytes.length } : snapshot());
     }
     const operation = { fail: (error, closeOnError) => complete(error, closeOnError) };
     session.write = operation;
@@ -442,8 +468,132 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     return action.promise;
   }
 
+  function taskTransactionOptions(query, sessionId) {
+    return { sessionId, bytes: Buffer.from(query.hex, 'hex'),
+      ...(query.customReplyCheck ? { customReplyCheck: query.customReplyCheck } : { protocolCommandId: query.commandId }),
+      taskReceiptOnly: !query.finalCheck && !query.rawOnly };
+  }
+
+  function protocolTaskConnection(queries = []) {
+    const blockedCommandIds = new Set();
+    if (transactions && state.status === 'connected' && queries.length) {
+      const { compileTaskCommand } = require('./task-rs232.cjs');
+      for (const step of new Set(queries)) {
+        const query = compileTaskCommand(step);
+        if (query && (query.receiveOnly ? active?.reportConflicts?.has(query.commandId) :
+          !query.rawOnly && transactions.isCheckedKeyQuarantined(taskTransactionOptions(query, state.sessionId)))) blockedCommandIds.add(query.commandId);
+      }
+    }
+    return { status: state.status, sessionId: state.sessionId, path: state.path, baudRate: state.config.baudRate,
+      busy: Boolean(protocolTaskLease || state.sending || transactions?.hasPending()), ...(queries.length ? { blockedCommandIds: [...blockedCommandIds] } : {}) };
+  }
+
+  function observeTaskReceive(owner, signal, timeoutMs, matches) {
+    const result = deferred();
+    const { session } = owner, cutoff = buffer.cursor();
+    let timer;
+    const cancel = () => observer.finish('cancelled');
+    const observer = {
+      accept(entry) {
+        if (entry.sessionId !== session.id || entry.kind === 'pending' || entry._order < cutoff || !matches(entry)) return;
+        observer.finish('pass', { id: entry.id, time: entry.time, hex: entry.hex });
+      },
+      finish(status, rx) {
+        if (owner.observer !== observer) return;
+        owner.observer = null;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        result.resolve({ status, rx });
+      },
+      expireAfter(duration) {
+        if (owner.observer !== observer) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => observer.finish('timeout'), duration);
+      },
+      promise: result.promise,
+    };
+    owner.observer = observer;
+    observer.expireAfter(timeoutMs);
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+    return observer;
+  }
+
+  const wireBinding = command => JSON.stringify([command.commandId, command.hex, command.snapshot || null, command.receiveOnly ? command.timeoutMs : null]);
+  function reserveProtocolTask(sessionId, confirmedPlan) {
+    assertRunning();
+    const session = active;
+    if (!transactions || !session || state.status !== 'connected' || session.cancelled || session.id !== sessionId) {
+      throw new Error(tr('串口连接已变化，未继续发送。'));
+    }
+    if (protocolTaskConnection().busy) throw new Error(tr('RS232 正在处理其他发送或测试，请等待完成后重试。'));
+    // The main process supplies this plan only after exact per-step confirmation.
+    const planned = confirmedPlan === undefined ? null : new Map(confirmedPlan.map(command =>
+      [command.stepId, { binding: wireBinding(command), remaining: command.attempts, initial: command.attempts, singleOnly: Boolean(command.singleOnly) }]));
+    if (planned && (planned.size !== confirmedPlan.length || [...planned.values()].some(ticket => !Number.isSafeInteger(ticket.remaining) ||
+      ticket.remaining < 1 || ticket.singleOnly && ticket.remaining !== 1) || [...planned.values()].reduce((count, ticket) => count + ticket.remaining, 0) > 100)) {
+      throw new Error(tr('RS232 压测最多发送 100 条查询；请设置固定轮数，轮次间隔为 1–60 秒。'));
+    }
+    const owner = { session, observer: null };
+    protocolTaskLease = owner;
+    changed();
+    const isCurrent = () => !disposed && protocolTaskLease === owner && active === session && state.status === 'connected' && !session.cancelled;
+    function plannedCommand(query, signal, receiveOnly) {
+      if (signal?.aborted || !isCurrent()) throw new Error(tr('串口连接已变化，未继续发送。'));
+      const allowed = require('./task-rs232.cjs').compileTaskCommand(query?.snapshot ? { type: 'rs232Query',
+        rs232CommandId: query.commandId, rs232Command: query.snapshot, timeoutMs: query.timeoutMs } : query?.commandId);
+      const ticket = planned?.get(query?.stepId);
+      if (!allowed || allowed.hex !== query.hex || Boolean(allowed.receiveOnly) !== receiveOnly || session.write || owner.observer ||
+        (planned ? !ticket?.remaining || ticket.binding !== wireBinding(allowed) || allowed.singleOnly && ticket.initial !== 1
+          : allowed.requiresConfirmation || allowed.singleOnly)) {
+        throw new Error(tr('这条 RS232 命令未包含在本次确认的运行计划中。'));
+      }
+      flushReceive();
+      if (signal?.aborted || !isCurrent()) throw new Error(tr('串口连接已变化，未继续发送。'));
+      return { allowed, ticket };
+    }
+    const uncertain = () => Object.assign(new Error(tr('回包无法唯一关联；请核对连接并重新连接串口。')), { code: 'SERIAL_REPLY_UNCERTAIN' });
+    return {
+      isCurrent,
+      async send(query, signal) {
+        const { allowed, ticket } = plannedCommand(query, signal, false);
+        const { bytes, ...options } = taskTransactionOptions(allowed, sessionId);
+        if (transactions.hasPending() || !allowed.rawOnly && !transactions.canBeginChecked({ bytes, ...options })) throw uncertain();
+        if (ticket) ticket.remaining--;
+        if (!allowed.rawOnly) return writeBytes(session, bytes, { ...options, leased: true });
+        const observation = observeTaskReceive(owner, signal, writeTimeoutMs + 500, entry => entry.hex.length > 0);
+        try {
+          const { tx } = await writeBytes(session, bytes, { leased: true, taskRawOnly: true });
+          // These are nearby bytes, not a verified reply to the reviewed command.
+          observation.expireAfter(500);
+          const observed = await observation.promise;
+          const status = signal?.aborted ? 'cancelled' : !isCurrent() ? 'session-ended' : 'sent';
+          return { status, tx, rx: observed.rx };
+        } finally { observation.finish('cancelled'); }
+      },
+      waitForReport(query, signal) {
+        const { allowed, ticket } = plannedCommand(query, signal, true);
+        if (transactions.hasPending() || session.reportConflicts?.has(allowed.commandId)) throw uncertain();
+        ticket.remaining--;
+        return observeTaskReceive(owner, signal, allowed.timeoutMs, entry => entry.kind === 'frame' && entry.protocol === 'xbh' &&
+          matchesSingleReport(allowed.commandId, entry.hex)).promise;
+      },
+      read: id => {
+        const evidence = transactions.evidence(id);
+        return evidence?.transaction.sessionId === sessionId ? evidence : null;
+      },
+      release: () => {
+        if (protocolTaskLease !== owner) return;
+        owner.observer?.finish('cancelled');
+        protocolTaskLease = null;
+        changed();
+      }
+    };
+  }
+
   function clear() {
     assertRunning();
+    if (protocolTaskLease) throw new Error(tr('任务正在使用 RS232，请先停止任务再手动发送或清空记录。'));
     clearTimeout(receiveIdleTimer);
     receiveIdleTimer = null;
     buffer.clear();
@@ -452,6 +602,19 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     lastDataRevision = revision;
     savedRevision = revision;
     return snapshot();
+  }
+
+  async function protocolSelfCheck(sessionId) {
+    const { compileTaskCommand, waitForSerialEvidence } = require('./task-rs232.cjs');
+    const query = compileTaskCommand('lango-005');
+    if (!query || query.requiresConfirmation || query.receiveOnly || query.rawOnly || !query.finalCheck) {
+      throw new Error(tr('获取电源状态的自检指令不可用。'));
+    }
+    const lease = reserveProtocolTask(sessionId);
+    try {
+      const id = await lease.send(query);
+      return await waitForSerialEvidence(lease, id);
+    } finally { lease.release(); }
   }
 
   function sealReceive() {
@@ -482,7 +645,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     if (active) await requestClose(active);
   }
 
-  return { listPorts, snapshot, metadata, connect, disconnect, send, terminalRead, terminalWrite,
+  return { listPorts, snapshot, metadata, connect, disconnect, send, terminalRead, terminalWrite, protocolTaskConnection, reserveProtocolTask, protocolSelfCheck,
     hasActiveConnection: () => !!active,
     clear, sealReceive, markSaved, needsQuitConfirmation, dispose };
 }

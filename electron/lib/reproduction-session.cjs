@@ -217,6 +217,41 @@ function createReproductionService({ directory, recording, startLog, samplePerfo
     try { await store.save(session); unsaved.delete(id); publish(session); return { ok: true, session }; }
     catch (error) { return { ok: false, error: clean(error.message, 1000), session: visible(record) }; }
   }
+  async function saveAutomatic(clip) {
+    await initialize();
+    const trigger = { crash: tr('检测到应用崩溃'), anr: tr('检测到应用无响应'), performance: tr('检测到持续性能异常') }[clip.kind];
+    const messages = {
+      before: tr('异常前监测时间不足 30 秒，已保存实际可用的前置数据。'),
+      after: tr('异常后采集不足 15 秒，已保存实际可用的数据。'),
+      connection: tr('设备日志连接中断，未自动重连。'),
+      'log-limit': tr('日志达到留证上限，部分记录未保留。'),
+      performance: tr('部分性能数据未能采集，不据此判断设备正常。'),
+    };
+    const session = { schemaVersion: 1, id: randomUUID(), title: `${tr('自动留证')} · ${clip.title}`.slice(0, 100), deviceId: clip.deviceId,
+      status: 'stopping', selection: { video: false, logs: true, performance: true, serial: [], ssh: [] }, startedAt: clip.startedAt,
+      endedAt: clip.endedAt, durationLimitMs: 45000, clockBasis: 'host-monotonic', files: [], automatic: true,
+      markers: [{ ...clip.marker, note: trigger }], warnings: clip.warnings.map(code => messages[code]).filter(Boolean) };
+    await store.create(session);
+    const clock = item => ({ at: item.at, offsetMs: item.mono - clip.originMono });
+    for (const [name, label, records] of [
+      ['device-timeline.jsonl', tr('设备日志'), clip.logs.map(item => ({ ...clock(item), sourceTime: 'host-receipt', text: item.text }))],
+      ['performance.jsonl', tr('性能采样'), clip.performance.map(item => ({ ...clock(item), sourceTime: 'host-sample', snapshot: item.snapshot }))],
+    ]) {
+      if (!records.length) { session.warnings.push(tr('缺少证据：{0}。', { 0: label })); continue; }
+      try {
+        const result = await store.writeAutomaticEvidence(session.id, name, records, 2 * 1024 * 1024);
+        if (result.bytes) session.files.push({ name, label, ...result });
+        if (result.truncated) session.warnings.push(tr('部分来源达到采集上限，已保留已有内容并标记不完整。'));
+      } catch { session.warnings.push(tr('证据写入失败：{0}。请检查本机存储。', { 0: label })); }
+    }
+    session.status = session.warnings.length ? 'partial' : 'completed';
+    try { await store.save(session); publish(session); return visible(session); }
+    catch (error) {
+      session.status = 'partial'; session.unsaved = true; session.warnings.push(clean(error.message, 1000));
+      unsaved.set(session.id, visible(session)); publish(session);
+      throw error;
+    }
+  }
   async function stopCurrent() {
     const pending = pendingStart;
     if (pending) pending.cancelled = true;
@@ -227,7 +262,7 @@ function createReproductionService({ directory, recording, startLog, samplePerfo
     return result;
   }
   async function cleanup() { closed = true; return stopCurrent(); }
-  return { start, mark, stop, stopCurrent, list, load, retrySave, cleanup, store, hasActive: () => Boolean(active || starting), hasUnpersisted: () => unsaved.size > 0,
+  return { start, mark, stop, stopCurrent, list, load, retrySave, saveAutomatic, cleanup, store, hasActive: () => Boolean(active || starting), hasUnpersisted: () => unsaved.size > 0,
     onChange: callback => { listeners.add(callback); return () => listeners.delete(callback); } };
 }
 module.exports = { createReproductionService, normalizeSelection };

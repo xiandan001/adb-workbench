@@ -38,7 +38,7 @@ function udpSocket(family) {
   const events = new EventEmitter(), socket = dgram.createSocket(family === 6 ? 'udp6' : 'udp4');
   let closed = false;
   socket.on('error', err => { if (!closed) events.emit('error', err); });
-  socket.on('message', data => { if (!closed) events.emit('datagram', data); });
+  socket.on('message', (data, remote) => { if (!closed) events.emit('datagram', data, remote); });
   socket.once('close', () => { if (!closed) events.emit('close'); });
   events.connect = ({ host, port, localPort }) => socket.bind({ port: localPort, exclusive: true }, () => {
     if (closed) return;

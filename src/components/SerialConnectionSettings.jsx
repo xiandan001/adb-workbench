@@ -6,7 +6,7 @@ import SelectMenu from './SelectMenu';
 const BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 const STATUS_TEXT = () => ({ disconnected: tr("未连接"), connecting: tr("连接中…"), connected: tr("已连接"), disconnecting: tr("断开中…"), error: tr("连接错误") });
 
-export default function SerialConnectionSettings({ theme, isDark, ports, selectedPath, onSelectPath, config, onConfig, status, activePath, pending, connectingRequest, cancelling, refreshing, onRefresh, onConnect, onDisconnect, advanced, onAdvanced, schemeControls, initializing = false, unsaved = false, occupied = false }) {
+export default function SerialConnectionSettings({ theme, isDark, ports, selectedPath, onSelectPath, config, onConfig, status, activePath, pending, connectingRequest, cancelling, refreshing, onRefresh, onConnect, onDisconnect, advanced, onAdvanced, schemeControls, connectionActions, initializing = false, unsaved = false, occupied = false }) {
   useLocale();
   const id = useId();
   const [customBaud, setCustomBaud] = useState(!BAUD_RATES.includes(config.baudRate));
@@ -50,6 +50,7 @@ export default function SerialConnectionSettings({ theme, isDark, ports, selecte
         {connected && activePath ? <span>{activePath}</span> : !busy && !initializing && status === 'disconnected' && <span>{tr("发现 {0} 个串口", { 0: ports.length })}</span>}
         {unsaved && <span>{tr(" · 有未保存记录")}</span>}
       </span>
+      {connectionActions}
       <button type="button" aria-expanded={advanced} aria-controls={`${id}-advanced`} onClick={() => onAdvanced(!advanced)}
         className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-emerald-500 ${theme.button.secondary}`}><SlidersHorizontal size={13} aria-hidden="true" />{tr("高级连接参数")}<ChevronDown size={12} className={advanced ? 'rotate-180' : ''} aria-hidden="true" /></button>
       {schemeControls}

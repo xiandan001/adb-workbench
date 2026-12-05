@@ -11,6 +11,7 @@ import {
   FileDiff,
   FileJson,
   FileText,
+  FolderOpen,
   Loader2,
   RefreshCw,
   Search,
@@ -23,6 +24,7 @@ import { isDarkTheme } from '../shared/theme';
 import { formatBytes, sortArtifacts, resolveArtifactPreviewRequest } from '../shared/artifactWorkspace';
 import SelectMenu from './SelectMenu';
 import ArtifactPreview from './ArtifactPreview';
+import EvidencePackagePreview from './EvidencePackagePreview';
 import ResultActionsMenu from './ResultActionsMenu';
 import { artifactTechnicalActions } from '../shared/resultActions.js';
 import useArtifactViewState from '../shared/useArtifactViewState.js';
@@ -64,6 +66,9 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   if (selectionScope !== deviceId) { setSelectionScope(deviceId); setSelectedIds(new Set()); }
   const [error, setError] = useState('');
   const [previewItem, setPreviewItem] = useState(null);
+  const [packageReview, setPackageReview] = useState(null);
+  const [openingPackage, setOpeningPackage] = useState(false);
+  const packageReader = useRef({ active: false, busy: false, id: '' });
   const handledPreviewRequest = useRef('');
 
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
@@ -90,15 +95,50 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   }, [refresh]);
 
   useEffect(() => {
+    const reader = packageReader.current;
+    reader.active = true;
+    return () => {
+      reader.active = false;
+      if (reader.id) { void window.electronAPI?.artifactCloseEvidencePackage?.({ id: reader.id }).catch(() => {}); reader.id = ''; }
+    };
+  }, []);
+
+  async function openEvidencePackage() {
+    const reader = packageReader.current;
+    if (!reader.active || reader.busy || reader.id) return;
+    reader.busy = true;
+    setOpeningPackage(true); setError('');
+    try {
+      const result = await window.electronAPI?.artifactOpenEvidencePackage?.();
+      if (!reader.active) {
+        if (result?.review?.id) await window.electronAPI?.artifactCloseEvidencePackage?.({ id: result.review.id });
+        return;
+      }
+      if (result?.cancelled) return;
+      if (!result?.ok || !result.review?.id) { setError(result?.error || tr('证据包读取失败，请重新选择卓控台导出的 ZIP。')); return; }
+      reader.id = result.review.id;
+      setPackageReview(result.review);
+    } catch { if (reader.active) setError(tr('证据包读取失败，请重新选择卓控台导出的 ZIP。')); }
+    finally { reader.busy = false; if (reader.active) setOpeningPackage(false); }
+  }
+
+  function closeEvidencePackage() {
+    const reader = packageReader.current;
+    if (reader.id) void window.electronAPI?.artifactCloseEvidencePackage?.({ id: reader.id }).catch(() => {});
+    reader.id = '';
+    setPackageReview(null);
+  }
+
+  useEffect(() => {
     const request = incomingArtifactRequest;
-    const result = resolveArtifactPreviewRequest(items, request, handledPreviewRequest.current, loading || !listReady || deleting || exporting);
+    const result = resolveArtifactPreviewRequest(items, request, handledPreviewRequest.current, loading || !listReady || deleting || exporting || openingPackage || packageReview);
     if (!result) return;
     handledPreviewRequest.current = result.key;
     const item = result.item;
     if (item) { setPreviewItem(item); setError(''); }
     else setError(tr('所选产物已不存在，请刷新列表后重试。'));
     onArtifactRequestHandled?.(request);
-  }, [incomingArtifactRequest, items, loading, listReady, deleting, exporting, onArtifactRequestHandled]);
+  }, [incomingArtifactRequest, items, loading, listReady, deleting, exporting, openingPackage, packageReview, onArtifactRequestHandled]);
 
   const filteredItems = useMemo(() => {
     void locale;
@@ -231,6 +271,10 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
             <p className={`text-xs mt-1 ${muted}`}>{tr("统一查看问题排查、巡检、性能和任务中心产物")}</p>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={openEvidencePackage} disabled={openingPackage || Boolean(previewItem || packageReview)}
+              className={`${buttonClass(isDark)} min-h-9 disabled:opacity-60`}>
+              {openingPackage ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <FolderOpen size={15} />}{openingPackage ? tr('正在打开证据包…') : tr('离线打开证据包')}
+            </button>
             <button
               onClick={refresh}
               disabled={loading || deleting}
@@ -369,6 +413,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
         </div>
       </section>
       {previewItem && <ArtifactPreview item={previewItem} isDark={isDark} onClose={() => setPreviewItem(null)} />}
+      {packageReview && <EvidencePackagePreview key={packageReview.id} review={packageReview} isDark={isDark} onClose={closeEvidencePackage} />}
     </div>
   );
 }

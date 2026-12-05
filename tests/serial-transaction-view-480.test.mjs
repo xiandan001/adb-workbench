@@ -76,6 +76,21 @@ test('TCL acceptance does not render a verdict badge before the custom final rep
   assert.match(html, />ACK1</);
 });
 
+test('RS232 diagnostics distinguish zero RX, unrelated RX, ACK-only, and older records without statistics', () => {
+  const Component = compileComponents(['SerialTransactionsView'], 'SerialTransactionsView');
+  const row = offset => ({ ...checkedRow(offset, 'timeout'), rxRecordId: 0 });
+  const rows = [{ ...row(1), observedRxBytes: 0 }, { ...row(2), observedRxBytes: 12 },
+    { ...row(3), observedRxBytes: 6, protocol: 'tcl', ackRecordId: 5 }, row(4)];
+  const html = renderToStaticMarkup(createElement(Component, { diagnostics: true, transactions: rows,
+    entries: [{ id: 1 }, { id: 5 }], following: true, theme: testTheme }));
+  assert.match(html, /未收到数据（0 B）/);
+  assert.match(html, /收到数据，未匹配回包/);
+  assert.match(html, /已接收（ACK），未收到最终回包/);
+  assert.match(html, /回包超时 · 无接收统计/);
+  assert.match(html, /等待窗口内接收 12 B/);
+  assert.doesNotMatch(html, />PASS<|>FAIL</);
+});
+
 test('exact check detail compares frame bytes while range detail compares a field value', () => {
   const Detail = compileComponents(['SerialReplyCheckDetails'], 'SerialReplyCheckDetails');
   const visible = item => renderToStaticMarkup(createElement(Detail, { item, theme: testTheme, locale: 'zh-CN',

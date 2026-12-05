@@ -4,6 +4,7 @@ const { writeSerialSnapshot } = require('./serial-export.cjs');
 const { serialStatusMetadata, serialConnectionStatus } = require('./connection-status.cjs');
 
 const WORKSPACES = ['rs232', 'terminal'];
+const taskError = (code, message) => Object.assign(new Error(message), { code });
 
 function createSerialController({ workspaces, getOwner, saveSnapshot }) {
   let subscribed = false;
@@ -15,10 +16,17 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
   let saving = false;
   let migrationReserved = false;
   const watched = new WeakSet();
-  const authorize = event => {
+  const authorize = (event, mainFrameOnly = false) => {
     const owner = getOwner();
     if (!owner || owner.isDestroyed() || event.sender !== owner.webContents) throw new Error(tr("请在主窗口操作串口"));
+    if (mainFrameOnly && (!event.senderFrame || event.senderFrame !== owner.webContents.mainFrame)) throw new Error(tr("请在主窗口操作串口"));
   };
+  function taskConnection(service, workspace) {
+    if (workspace !== 'rs232') throw taskError('SERIAL_TASK_WORKSPACE', tr('任务串口必须使用 RS232 工作区。'));
+    const connection = service.protocolTaskConnection?.();
+    if (!connection || connection.busy !== false) throw taskError('SERIAL_TASK_BUSY', tr('RS232 正在处理其他发送或测试，请等待完成后重试。'));
+    return connection;
+  }
   const watch = sender => {
     if (watched.has(sender)) return;
     watched.add(sender);
@@ -79,11 +87,11 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     return () => { migrationReserved = false; };
   }
   function register(ipcMain) {
-    const handle = (channel, operation, { fixedWorkspace, compact = false, requireWorkspace = false } = {}) => ipcMain.handle(channel, async (event, args) => {
+    const handle = (channel, operation, { fixedWorkspace, compact = false, requireWorkspace = false, taskTargetGuard = false, mainFrameOnly = false } = {}) => ipcMain.handle(channel, async (event, args) => {
       let authorized = false;
       let workspace;
       try {
-        authorize(event); authorized = true;
+        authorize(event, mainFrameOnly || (taskTargetGuard && args?.taskTarget === true)); authorized = true;
         if (requireWorkspace && args?.workspace === undefined) throw new Error(tr("请明确选择要操作的串口工作区"));
         workspace = fixedWorkspace || (args?.workspace === undefined ? 'rs232' : args.workspace);
         if (!WORKSPACES.includes(workspace)) throw new Error(tr("串口工作区无效"));
@@ -112,16 +120,37 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     }, { compact: true });
     handle('serial:connect', async (args, _event, workspace) => {
       if (migrationReserved) throw new Error(tr("数据导入已准备，请重启应用后再连接串口"));
-      await workspaces.get(workspace).connect(args);
+      const service = workspaces.get(workspace);
+      if (args?.taskTarget === true) {
+        const connection = taskConnection(service, workspace);
+        if (!['disconnected', 'error'].includes(connection.status) || service.hasActiveConnection()) {
+          throw taskError('SERIAL_TASK_CONNECTED', tr("请先断开并释放该工作区的当前串口"));
+        }
+      }
+      await service.connect(args);
       return { snapshot: workspaces.snapshot(workspace) };
-    }, { requireWorkspace: true });
-    handle('serial:disconnect', async (_args, _event, workspace) => {
-      await workspaces.get(workspace).disconnect(); return { snapshot: workspaces.snapshot(workspace) };
-    }, { requireWorkspace: true });
+    }, { requireWorkspace: true, taskTargetGuard: true });
+    handle('serial:disconnect', async (args, _event, workspace) => {
+      const service = workspaces.get(workspace);
+      if (args?.taskTarget === true) {
+        const connection = taskConnection(service, workspace);
+        if (connection.status !== 'connected' || !connection.sessionId || args.expectedSessionId !== connection.sessionId || !service.hasActiveConnection()) {
+          throw taskError('SERIAL_TASK_SESSION', tr('串口连接已变化，请刷新状态后重试。'));
+        }
+      }
+      await service.disconnect(); return { snapshot: workspaces.snapshot(workspace) };
+    }, { requireWorkspace: true, taskTargetGuard: true });
     handle('serial:send', async (args, _event, workspace) => {
       if (workspace !== 'rs232') throw new Error(tr("请在 RS232 调试工作区发送此类数据"));
       await workspaces.get(workspace).send(args); return { snapshot: workspaces.snapshot(workspace) };
     }, { requireWorkspace: true });
+    handle('serial:self-check', async args => {
+      if (migrationReserved) throw new Error(tr('数据导入已准备，请重启应用后再连接串口'));
+      if (!args || Object.keys(args).length !== 1 || typeof args.sessionId !== 'string' || !args.sessionId || args.sessionId.length > 64) {
+        throw new Error(tr('串口自检参数无效。'));
+      }
+      return { evidence: await workspaces.get('rs232').protocolSelfCheck(args.sessionId) };
+    }, { fixedWorkspace: 'rs232', compact: true, mainFrameOnly: true });
     handle('serial:terminal-read', args => workspaces.get('terminal').terminalRead(args), { fixedWorkspace: 'terminal', compact: true });
     handle('serial:terminal-write', args => workspaces.get('terminal').terminalWrite(args), { fixedWorkspace: 'terminal', compact: true });
     handle('serial:clear', (_args, _event, workspace) => {
@@ -164,10 +193,23 @@ function register(ipcMain, options = {}) {
 }
 function snapshot(workspace = 'rs232') { return workspaces?.snapshot(workspace) || { workspace, entries: [], status: 'disconnected', unsaved: false }; }
 function snapshots() { return Object.fromEntries(WORKSPACES.map(workspace => [workspace, snapshot(workspace)])); }
+function listProtocolPorts() { return workspaces?.get('rs232')?.listPorts() ?? Promise.resolve([]); }
+function protocolTaskConnection(queryIds) {
+  const service = workspaces?.get('rs232');
+  const connection = service?.protocolTaskConnection?.(queryIds) || { status: 'disconnected', sessionId: '', path: '', busy: false };
+  // A released session's ID remains available for old evidence, not as a live-handle indicator.
+  return { ...connection, active: service?.hasActiveConnection() === true };
+}
+function reserveProtocolTask(sessionId, confirmedPlan) {
+  const lease = workspaces?.get('rs232')?.reserveProtocolTask?.(sessionId, confirmedPlan);
+  if (!lease) throw new Error(tr('串口连接已变化，未继续发送。'));
+  return lease;
+}
 function needsQuitConfirmation() { return controller?.needsQuitConfirmation() || false; }
 function reserveForMigration() { return controller?.reserveForMigration() || (() => {}); }
 async function saveCurrent(workspace) { return controller?.saveCurrent(workspace); }
 async function saveAll() { return controller?.saveAll(); }
 async function cleanup() { await workspaces?.dispose(); }
 
-module.exports = { createSerialController, register, publish, snapshot, snapshots, needsQuitConfirmation, reserveForMigration, saveCurrent, saveAll, cleanup };
+module.exports = { createSerialController, register, publish, snapshot, snapshots, listProtocolPorts, protocolTaskConnection, reserveProtocolTask,
+  needsQuitConfirmation, reserveForMigration, saveCurrent, saveAll, cleanup };

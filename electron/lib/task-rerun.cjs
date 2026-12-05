@@ -108,6 +108,8 @@ function createTaskRerunService({ getRun, getOnlineDevices, verifyDevices = asyn
       if (!record || !['failed', 'cancelled', 'success'].includes(record.status)) throw invalid();
       if (!record.rerunSnapshot?.script) return { available: false, reason: tr('此运行没有可靠的原脚本快照，不能自动复跑；请在任务编辑器重新核对。') };
       const snapshot = validateSnapshot(record.rerunSnapshot);
+      if (snapshot.script.steps.some(step => step.type === 'ipControlQuery')) return { available:false, reason:tr('IP Control 连接或对端已改变，请重新核对。') };
+      if (snapshot.script.steps.some(step => step.type === 'rs232Query')) return { available: false, reason: tr('含 RS232 的运行请回到任务库，重新核对串口后运行。') };
       const platform = record.targetPlatform || 'android';
       if (!['android', 'harmony'].includes(platform) || (snapshot.script.targetPlatform || 'android') !== platform
         || (record.deviceRuns || []).some(run => devicePlatform(run.deviceId) !== platform)) throw invalid();

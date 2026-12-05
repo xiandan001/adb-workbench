@@ -3,11 +3,12 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { tr } = require('./localization.cjs');
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const FILES = new Set(['manifest.json', 'markers.json', 'performance.jsonl', 'serial-rs232.jsonl', 'serial-terminal.jsonl', 'device.log', 'video.mp4', 'video.webm']);
+const FILES = new Set(['manifest.json', 'markers.json', 'performance.jsonl', 'serial-rs232.jsonl', 'serial-terminal.jsonl', 'device.log', 'device-timeline.jsonl', 'video.mp4', 'video.webm']);
 const fileAllowed = name => FILES.has(name) || /^ssh-[a-f\d]{24}\.jsonl$/.test(name);
 const fail = () => new Error(tr('复现会话记录无效或不可读取，原文件已保留。'));
 function validateManifest(value) {
   if (!value || value.schemaVersion !== 1 || !UUID.test(value.id || '') || typeof value.title !== 'string' || value.title.length > 100
+    || value.automatic !== undefined && typeof value.automatic !== 'boolean'
     || typeof value.deviceId !== 'string' || value.deviceId.length > 512 || !Number.isFinite(value.startedAt) || !Number.isFinite(new Date(value.startedAt).getTime())
     || value.endedAt !== undefined && (!Number.isFinite(value.endedAt) || !Number.isFinite(new Date(value.endedAt).getTime()))
     || !['starting', 'recording', 'stopping', 'completed', 'partial', 'interrupted'].includes(value.status)
@@ -104,6 +105,17 @@ function createReproductionStore(directory) {
     await fs.appendFile(filename, content, { encoding: 'utf8', mode: 0o600 });
     return { bytes: current + bytes, truncated: false };
   }
+  async function writeAutomaticEvidence(id, name, records, maxBytes) {
+    if (!['device-timeline.jsonl', 'performance.jsonl'].includes(name)) throw fail();
+    const lines = []; let bytes = 0;
+    for (const value of records) {
+      const line = JSON.stringify(value) + '\n', size = Buffer.byteLength(line);
+      if (bytes + size > maxBytes) break;
+      lines.push(line); bytes += size;
+    }
+    if (bytes) await fs.writeFile(await filePath(id, name), lines.join(''), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    return { bytes, truncated: lines.length < records.length };
+  }
   async function readTail(id, name, maxBytes = 128 * 1024) {
     const filename = await filePath(id, name, true); const handle = await fs.open(filename, 'r');
     try {
@@ -113,6 +125,6 @@ function createReproductionStore(directory) {
       return { text: buffer.subarray(start, bytesRead).toString('utf8'), truncated: stat.size > maxBytes || bytesRead < buffer.length, bytes: stat.size };
     } finally { await handle.close(); }
   }
-  return { root, create, save, load, list, filePath, checkedDirectory, append, readTail };
+  return { root, create, save, load, list, filePath, checkedDirectory, append, readTail, writeAutomaticEvidence };
 }
 module.exports = { createReproductionStore, validateManifest, UUID, fileAllowed };

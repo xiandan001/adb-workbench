@@ -1,5 +1,5 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Copy, Pause, Play, X } from 'lucide-react';
 import SelectMenu from './SelectMenu';
 import { formatAscii, formatHex } from '../shared/serialFormat';
@@ -8,7 +8,7 @@ import { SUPPORTED_LOCALES } from '../shared/localeStore';
 import SerialTransactionsView from './SerialTransactionsView.jsx';
 import SerialRecordTabs from './SerialRecordTabs.jsx';
 import ResultActionsMenu from './ResultActionsMenu.jsx';
-import { serialTransactionRecord, serialTxTimeoutLabel } from '../shared/serialTransactions.js';
+import { serialTransactionRecord, serialTxGuidance } from '../shared/serialTransactions.js';
 import useSerialRecordView from '../shared/useSerialRecordView.js';
 
 const ROW_HEIGHT = 56;
@@ -39,7 +39,7 @@ function focusSerialRecord(node, id, top) {
   return Boolean(row);
 }
 
-function SerialEntryDetail({ entry, mode, theme, onClose, onCopy }) {
+function SerialEntryDetail({ entry, mode, theme, onClose, onCopy, guidance }) {
   useLocale();
   const dialog = useRef(null);
   const titleId = useId();
@@ -53,39 +53,23 @@ function SerialEntryDetail({ entry, mode, theme, onClose, onCopy }) {
     {entry.kind === 'frame' && entry.protocol === 'xbh' && <p className="mt-2 text-xs text-emerald-500">{tr("本条 FE / XBHCMD 报文的长度、固定标识与包尾已校验，为完整报文。")}</p>}
     {entry.kind === 'pending' && <p className="mt-2 text-xs text-amber-500">{tr("疑似协议报文尚未接收完整，等待后续字节补齐；当前原始数据已保留。")}</p>}
     {entry.direction === 'RX' && (!entry.kind || entry.kind === 'raw') && <p className={`mt-2 text-xs ${theme.textMuted}`}>{tr("原始接收数据，未识别为完整的 AB 或 FE / XBHCMD 报文；显示合并不代表完整协议报文。")}</p>}
+    {guidance && <div className="mt-3 rounded-lg border border-current/20 p-2.5 text-xs"><strong>{guidance.label}</strong>
+      {Number.isSafeInteger(guidance.observedRxBytes) && <span className={`ml-2 ${theme.textMuted}`}>{tr('等待窗口内接收 {0} B', { 0: guidance.observedRxBytes })}</span>}
+      <p className={`mt-1 leading-5 ${theme.textMuted}`}>{guidance.hint}</p></div>}
     <div className="mt-3 flex items-center justify-between"><span className="text-sm">{mode === 'hex' ? tr("HEX 原始字节") : mode === 'ascii' ? tr("ASCII（不可见字节显示转义）") : tr("UTF-8 文本")}</span><button type="button" className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs ${theme.button.secondary}`} onClick={() => onCopy(content)}><Copy size={13} />{tr("复制完整内容")}</button></div>
     <pre className={`mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg border p-3 text-xs ${theme.input}`}>{content || tr("（此记录没有完整 UTF-8 字符，请查看 HEX）")}</pre>
     {mode !== 'hex' && <details className="mt-3 text-xs"><summary className="cursor-pointer">{tr("查看对应 HEX 原始字节")}</summary><pre className="mt-2 whitespace-pre-wrap break-all">{formatHex(entry.hex)}</pre></details>}
   </dialog>;
 }
 
-export default function SerialDataView({ theme, isDark, snapshot, receiveMode, onMode, following, onFollowing, onSave, onClear, saving, busy, showToast, extraActions, active = true }) {
-  useLocale();
-  const id = useId();
-  const scrollRef = useRef(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [detailRef, setDetailRef] = useState(null);
-  const [highlighted, setHighlighted] = useState(null);
-  const pendingJump = useRef(null), live = useRef(null), clearAnchor = useRef(null);
-  const [confirmClear, setConfirmClear] = useState(null);
-  const { container, viewMode, wide, setViewMode } = useSerialRecordView();
-  if (!active && detailRef) setDetailRef(null);
-  if (!active && confirmClear) setConfirmClear(null);
-  const transactions = snapshot.transactions || [];
-  const entries = snapshot.entries;
-  const owner = snapshot.sessionId;
-  const detail = detailRef && detailRef.owner === owner ? resolveSerialRecord(entries, detailRef.id, detailRef.sessionId) : undefined;
-  const focused = highlighted && highlighted.owner === owner ? resolveSerialRecord(entries, highlighted.id, highlighted.sessionId) : undefined;
-  const highlightedId = focused?.id;
-  const showRaw = viewMode !== 'transactions';
-  const showReply = viewMode !== 'raw';
-  const rxVerdicts = new Map(), rxAcknowledged = new Set(), txTimeouts = new Map();
+function indexTransactions(transactions, showRaw) {
+  const rxVerdicts = new Map(), rxAcknowledged = new Set(), txGuidance = new Map();
   if (showRaw) for (const item of transactions) {
     const { sessionId, txRecordId, rxRecordId, ackRecordId, protocol, status, writeState, replyCheck } = item;
     if (!sessionId || writeState !== 'written') continue;
     if (Number.isSafeInteger(txRecordId) && txRecordId > 0) {
-      const timeout = serialTxTimeoutLabel(item);
-      if (timeout) txTimeouts.set(`${sessionId}:${txRecordId}`, timeout);
+      const guidance = serialTxGuidance(item);
+      if (guidance) txGuidance.set(`${sessionId}:${txRecordId}`, { ...guidance, observedRxBytes: item.observedRxBytes });
     }
     if (protocol === 'tcl' && Number.isSafeInteger(ackRecordId) && ackRecordId > 0 && status !== 'ambiguous') {
       rxAcknowledged.add(`${sessionId}:${ackRecordId}`);
@@ -95,8 +79,40 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
       rxVerdicts.set(`${sessionId}:${rxRecordId}`, replyCheck.status);
     }
   }
+  return { rxVerdicts, rxAcknowledged, txGuidance };
+}
+
+const EMPTY_TRANSACTIONS = [];
+export default function SerialDataView({ theme, isDark, snapshot, receiveMode, onMode, following, onFollowing, onSave, onClear, saving, busy, showToast, extraActions, active = true }) {
+  const locale = useLocale();
+  const id = useId();
+  const scrollRef = useRef(null);
+  const [scrollRow, setScrollRow] = useState(0);
+  const scrollFrame = useRef(null), pendingScroll = useRef(0);
+  const [detailRef, setDetailRef] = useState(null);
+  const [highlighted, setHighlighted] = useState(null);
+  const pendingJump = useRef(null), live = useRef(null), clearAnchor = useRef(null);
+  const [confirmClear, setConfirmClear] = useState(null);
+  const { container, viewMode, wide, setViewMode } = useSerialRecordView();
+  if (!active && detailRef) setDetailRef(null);
+  if (!active && confirmClear) setConfirmClear(null);
+  const transactions = snapshot.transactions || EMPTY_TRANSACTIONS;
+  const entries = snapshot.entries;
+  const owner = snapshot.sessionId;
+  const detail = detailRef && detailRef.owner === owner ? resolveSerialRecord(entries, detailRef.id, detailRef.sessionId) : undefined;
+  const focused = highlighted && highlighted.owner === owner ? resolveSerialRecord(entries, highlighted.id, highlighted.sessionId) : undefined;
+  const highlightedId = focused?.id;
+  const showRaw = viewMode !== 'transactions';
+  const showReply = viewMode !== 'raw';
+  const { rxVerdicts, rxAcknowledged, txGuidance } = useMemo(() => {
+    // Guidance is localized, so the same transaction snapshot may need fresh labels.
+    void locale;
+    return indexTransactions(transactions, showRaw);
+  }, [transactions, showRaw, locale]);
+  const guidanceFor = entry => txGuidance.get(`${entry.sessionId}:${entry.id}`) ||
+    (entry.unverifiedReply ? serialTxGuidance({ status: 'unconfigured', writeState: 'written' }) : null);
   const maximumScroll = Math.max(0, entries.length * ROW_HEIGHT - VIEW_HEIGHT);
-  const visibleTop = following ? maximumScroll : Math.min(scrollTop, maximumScroll);
+  const visibleTop = following ? maximumScroll : Math.min(scrollRow * ROW_HEIGHT, maximumScroll);
   const start = Math.max(0, Math.floor(visibleTop / ROW_HEIGHT) - 3);
   const rows = entries.slice(start, start + Math.ceil(VIEW_HEIGHT / ROW_HEIGHT) + 7);
   const button = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
@@ -117,7 +133,25 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
       if (target.owner === owner && resolveSerialRecord(entries, target.id, target.sessionId)) focusSerialRecord(node, target.id, target.top);
     }
     else if (following) node.scrollTop = node.scrollHeight;
-  }, [active, entries, following, showRaw, scrollTop, owner, highlightedId]);
+  }, [active, entries, following, showRaw, scrollRow, owner, highlightedId]);
+  useLayoutEffect(() => () => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+    scrollFrame.current = null;
+  }, [active, owner, showRaw]);
+  function onScroll(event) {
+    if (!active) return;
+    const el = event.currentTarget;
+    pendingScroll.current = Math.floor(el.scrollTop / ROW_HEIGHT);
+    if (following && el.scrollHeight - el.scrollTop - el.clientHeight > ROW_HEIGHT) {
+      // Freezing follow must reveal the user's current position in the same render.
+      setScrollRow(pendingScroll.current);
+      onFollowing(false);
+    }
+    if (scrollFrame.current === null) scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      setScrollRow(pendingScroll.current);
+    });
+  }
 
   const locateRecord = (recordId, sessionId) => {
     const current = live.current;
@@ -128,7 +162,9 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
     const targetTop = Math.max(0, Math.min(current.entries.indexOf(entry) * ROW_HEIGHT - ROW_HEIGHT, maxScroll));
     const target = { id: recordId, sessionId: entry.sessionId, owner };
     pendingJump.current = focusSerialRecord(scrollRef.current, recordId, targetTop) ? null : { ...target, top: targetTop };
-    setScrollTop(targetTop);
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+    scrollFrame.current = null;
+    setScrollRow(Math.floor(targetTop / ROW_HEIGHT));
     setHighlighted(target);
     if (viewMode === 'transactions') setViewMode('raw');
     if (following) onFollowing(false);
@@ -173,12 +209,13 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
     {saving && <p role="status" className="text-xs">{tr('保存中…')}</p>}
     {active && confirmClear && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs"><span className="flex-1 basis-64">{clearCurrent ? tr("清空后无法恢复，请先保存。只清理当前记录和统计，不发送命令或清理硬件缓冲。") : tr('收发记录已变化，请核对当前会话后重试。')}</span>{clearCurrent && <button type="button" disabled={busy} onClick={submitClear} className="rounded bg-amber-600 px-3 py-1.5 text-white disabled:opacity-40">{tr("确认清空")}</button>}<button type="button" onClick={closeClear} className={button}>{tr("取消")}</button></div>}
     <div className="serial-record-panes" data-split={showRaw && showReply}>
-    {showRaw && <section aria-label={tr('原始收发')} className="min-w-0 space-y-2">{showReply && <h4 className="text-xs font-medium">{tr('原始收发')}</h4>}<div ref={scrollRef} role="region" aria-label={tr("串口收发记录")} tabIndex={0} style={{ height: VIEW_HEIGHT }} onScroll={event => { if (!active) return; const element = event.currentTarget; setScrollTop(element.scrollTop); if (following && element.scrollHeight - element.scrollTop - element.clientHeight > ROW_HEIGHT) onFollowing(false); }} className={`serial-record-viewport overflow-auto rounded-lg border ${theme.input}`}>
+    {showRaw && <section aria-label={tr('原始收发')} className="min-w-0 space-y-2">{showReply && <h4 className="text-xs font-medium">{tr('原始收发')}</h4>}<div ref={scrollRef} role="region" aria-label={tr("串口收发记录")} tabIndex={0} style={{ height: VIEW_HEIGHT }} onScroll={onScroll} className={`serial-record-viewport overflow-auto rounded-lg border ${theme.input}`}>
       {!entries.length ? <div className={`flex h-full items-center justify-center px-5 text-center text-xs ${theme.textMuted}`}>{tr("暂无收发数据。连接串口后开始接收；发送操作不会自动执行。")}</div> : <div style={{ height: entries.length * ROW_HEIGHT, position: 'relative' }}>
         {rows.map((entry, index) => {
           const recordKey = entry.sessionId ? `${entry.sessionId}:${entry.id}` : '';
           const rxKey = entry.direction === 'RX' ? recordKey : '';
-          const timeout = entry.direction === 'TX' ? txTimeouts.get(recordKey) : undefined;
+          const guidance = entry.direction === 'TX' ? guidanceFor(entry) : undefined;
+          const timeout = guidance?.label;
           const acknowledged = rxAcknowledged.has(rxKey);
           const verdict = acknowledged ? undefined : rxVerdicts.get(rxKey);
           const label = acknowledged ? tr('已接收') : verdict?.toUpperCase();
@@ -188,12 +225,12 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
               <ChevronDown size={12} className="ml-auto shrink-0 -rotate-90" />
             </span>
             <span className={`block truncate font-mono text-xs ${timeout ? 'leading-[14px]' : 'mt-1'}`}>{preview(entryContent(entry, entry.id === highlightedId ? 'hex' : receiveMode, true)) || tr("（无完整文本，切换 HEX 查看）")}</span>
-            {timeout && <span data-serial-tx-timeout="true" className={`block truncate text-[11px] font-medium leading-[14px] ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>{timeout}</span>}
+            {guidance && <span title={guidance.hint} data-serial-tx-timeout={guidance.kind === 'timeout' ? 'true' : undefined} data-serial-tx-ambiguity={guidance.kind === 'ambiguous' ? 'true' : undefined} className={`block truncate text-[11px] font-medium leading-[14px] ${guidance.kind === 'info' ? theme.textMuted : guidance.kind === 'pass' ? (isDark ? 'text-emerald-300' : 'text-emerald-800') : guidance.kind === 'fail' ? (isDark ? 'text-red-300' : 'text-red-800') : (isDark ? 'text-amber-300' : 'text-amber-800')}`}>{guidance.label}</span>}
           </button>;
         })}
       </div>}
     </div>{focused && <p role="status" className="text-xs text-emerald-500">{tr('已定位到原始记录 {0}（HEX）', { 0: focused.id })}</p>}</section>}
-    {showReply && <section aria-label={tr('命令响应')} className="min-w-0 space-y-2">{showRaw && <h4 className="text-xs font-medium">{tr('命令响应')}</h4>}<SerialTransactionsView transactions={transactions} entries={entries} following={following} theme={theme} onRecord={locateRecord} onFollowing={onFollowing} active={active} resolveRecord={(recordId, sessionId) => resolveSerialRecord(entries, recordId, sessionId)} /></section>}
+    {showReply && <section aria-label={tr('命令响应')} className="min-w-0 space-y-2">{showRaw && <h4 className="text-xs font-medium">{tr('命令响应')}</h4>}<SerialTransactionsView diagnostics transactions={transactions} entries={entries} following={following} theme={theme} onRecord={locateRecord} onFollowing={onFollowing} active={active} resolveRecord={(recordId, sessionId) => resolveSerialRecord(entries, recordId, sessionId)} /></section>}
     </div>
     <div className={`flex flex-wrap justify-between gap-1 text-[11px] ${theme.textMuted}`}><span>{tr("接收 ")}{snapshot.rxBytes.toLocaleString(getLocale())}{tr(" B · 发送 ")}{snapshot.txBytes.toLocaleString(getLocale())}{tr(" B · 缓存 ")}{entries.length}{tr(" 条")}{snapshot.unsaved ? tr(" · 有未保存记录") : ''}</span><span>{following ? tr("跟随最新") : tr("已暂停滚动，仍持续接收")}{tr(" · 点击记录查看完整内容")}</span></div>
     {snapshot.evicted > 0 && <p role="status" className="text-xs text-amber-500">{tr("仅保留最近记录，较早的 {0} 条记录已移出缓存；保存仅包含当前缓存。", { 0: snapshot.evicted })}</p>}
@@ -201,6 +238,6 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
       <p>{tr("收发记录上限：{0} 条 / {1} MiB 原始字节；超限后保留最近记录。", { 0: SERIAL_VIEW_LIMIT.toLocaleString(getLocale()), 1: 64 })}</p>
       <p>{tr("AB 响应按长度与 CRC 校验分行，FE / XBHCMD 按长度、固定标识与包尾校验分行；未识别数据保留原样。")}{receiveMode === 'ascii' ? tr("ASCII 将不可见或高位字节显示为转义，原始数据保持不变。") : tr("文本不可读时可切换 HEX 查看原始字节。")}</p>
     </details>
-    {active && detail && <SerialEntryDetail entry={detail} mode={detail.id === highlightedId ? 'hex' : receiveMode} theme={theme} onClose={() => setDetailRef(null)} onCopy={copy} />}
+    {active && detail && <SerialEntryDetail entry={detail} mode={detail.id === highlightedId ? 'hex' : receiveMode} theme={theme} onClose={() => setDetailRef(null)} onCopy={copy} guidance={detail.direction === 'TX' ? guidanceFor(detail) : null} />}
   </section>;
 }

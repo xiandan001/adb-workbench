@@ -8,7 +8,7 @@ const icons = {
 };
 const tabId = page => `workbench-center-tab-${page}`;
 
-export default function WorkbenchCenterTabs({ center, activeTab, onChange, theme }) {
+export default function WorkbenchCenterTabs({ center, activeTab, onChange, onIntent, theme }) {
   if (!center) return null;
   const selectedColor = isDarkTheme(theme) ? 'text-emerald-300' : 'text-emerald-800';
 
@@ -29,7 +29,7 @@ export default function WorkbenchCenterTabs({ center, activeTab, onChange, theme
       const Icon = icons[id];
       return <button key={id} id={tabId(id)} type="button" role="tab" data-center-page={id}
         aria-selected={selected} aria-controls="workbench-center-panel" tabIndex={selected ? 0 : -1}
-        onClick={() => onChange(id)}
+        onPointerEnter={() => onIntent?.(id)} onFocus={() => onIntent?.(id)} onClick={() => onChange(id)}
         className={`inline-flex min-h-9 min-w-0 max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 ${
           selected ? `border-emerald-500/35 bg-emerald-500/10 font-semibold ${selectedColor}` : theme.button.secondary
         }`}>

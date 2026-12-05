@@ -21,11 +21,24 @@ function couldBeEmbeddedEcho(sentHex, receivedHex) {
   return false;
 }
 function createSerialTransactions({ now = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout, onChange = () => {}, allowCustomReplyChecks = false } = {}) {
-  const rows = [], dirty = new Map(), uncertain = new Set(); let sequence = 0, disposed = false;
+  const rows = [], dirty = new Map(), uncertain = new Set(), observingRaw = new Set(); let sequence = 0, disposed = false;
+  let revision = 0;
   // TCL's ACK and completion codes carry no request id or opcode.
   const key = row => JSON.stringify([row.sessionId, row.protocol === 'tcl' ? 'tcl' : rs232ReplyKey(row.group, row.opcode)]);
   const pending = row => ['writing', 'waiting', 'reply-before-write', 'accepted'].includes(row.status);
-  const mark = row => dirty.set(row.id, row);
+  const mark = row => {
+    revision++;
+    dirty.set(row.id, row);
+    if (row.rxStart !== undefined && pending(row) && !row.completedStatus) observingRaw.add(row);
+    else observingRaw.delete(row);
+  };
+  function rawReceived(sessionId, total) {
+    if (!observingRaw.size) return;
+    const received = now();
+    for (const row of observingRaw) if (row.sessionId === sessionId && received <= row.deadline && total >= row.rxStart) {
+      row.observedRxBytes = total - row.rxStart;
+    }
+  }
   const stopTimer = row => { if (row.timer) clearTimer(row.timer); row.timer = null; };
   const ambiguous = row => { row.status = 'ambiguous'; uncertain.add(row.matchKey); stopTimer(row); mark(row); };
   function waitFor(row, duration) {
@@ -33,7 +46,13 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
     row.deadline = now() + duration;
     const timer = setTimer(() => {
       if (disposed || row.timer !== timer || !pending(row) || row.rxRecord) return;
-      row.status = 'timeout'; uncertain.add(row.matchKey); mark(row);
+      if (row.taskReceiptRequestHex && row.ackRecord) {
+        // The command only promises ACK; completion is optional. End the
+        // observation after the duplicate-ACK grace, without a PASS verdict.
+        finishReply(row, null, 'acknowledged');
+      } else {
+        row.status = 'timeout'; uncertain.add(row.matchKey); mark(row);
+      }
       try { onChange(); } catch { /* Observation cannot alter the original serial operation. */ }
     }, duration);
     row.timer = timer;
@@ -43,6 +62,7 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
     return { id: row.id, sessionId: row.sessionId, commandId: row.commandId, valueKind: row.valueKind, opcode: row.opcode,
       status: row.status, writeState: row.writeState, requestAt: row.requestAt,
       txRecordId: row.txRecord?.id || 0, rxRecordId: row.rxRecord?.id || 0,
+      ...(row.rxStart !== undefined ? { observedRxBytes: row.observedRxBytes } : {}),
       ...(row.commandName ? { commandName: row.commandName } : {}),
       ...(row.protocol === 'tcl' ? { protocol: 'tcl', ackRecordId: row.ackRecord?.id || 0,
         completionRecordId: row.completionRecord?.id || 0, ...(row.result ? { resultBytes: row.result.bytes,
@@ -68,7 +88,7 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
       && (check.encoding !== 'ascii' || payload.every(byte => byte >= 0x20 && byte <= 0x7e));
     return { ...check, status: pass ? 'pass' : 'fail', actualHex: hex, actualBytes };
   }
-  function begin({ sessionId, bytes, cursor, time, protocolCommandId, customReplyCheck }) {
+  function begin({ sessionId, bytes, cursor, time, protocolCommandId, customReplyCheck, taskReceiptOnly = false, rxStart }) {
     if (disposed || typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(cursor)) return null;
     const rule = resolveRs232ReplyCheck(protocolCommandId, bytes);
     const custom = allowCustomReplyChecks && !protocolCommandId ? resolveCustomRs232ReplyCheck(customReplyCheck, bytes) : null;
@@ -99,13 +119,15 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
     const check = custom?.check ?? rule?.check ?? builtin?.check;
     const row = { id: ++sequence, sessionId, ...contract, ...(check ? { check } : {}), ...(custom ? { customIdentity: custom.identity } : {}),
       ...(builtin ? { builtin } : {}),
+      ...(taskReceiptOnly && contract.protocol === 'tcl' ? { taskReceiptRequestHex: Buffer.from(bytes).toString('hex').toUpperCase() } : {}),
+      ...(Number.isSafeInteger(rxStart) && rxStart >= 0 ? { rxStart, observedRxBytes: 0 } : {}),
       cursor, requestAt: time, started: now(), status: 'writing', writeState: 'writing' };
     row.matchKey = key(row);
     const peers = rows.filter(item => item.matchKey === row.matchKey && pending(item));
     rows.push(row); mark(row);
     if (peers.length || uncertain.has(row.matchKey)) { peers.forEach(ambiguous); ambiguous(row); }
     else waitFor(row, RESPONSE_TIMEOUT_MS);
-    while (rows.length > MAX_TRANSACTIONS) { const removed = rows.shift(); if (pending(removed)) uncertain.add(removed.matchKey); stopTimer(removed); dirty.delete(removed.id); }
+    while (rows.length > MAX_TRANSACTIONS) { const removed = rows.shift(); if (pending(removed)) uncertain.add(removed.matchKey); stopTimer(removed); dirty.delete(removed.id); observingRaw.delete(removed); }
     return row.id;
   }
   function finishReply(row, entry, status) {
@@ -117,11 +139,12 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
   function receiveTcl(row, entry, parsed) {
     const custom = row.customIdentity?.protocol === 'tcl';
     const checked = custom || row.builtin;
-    if (checked && (!Number.isSafeInteger(entry.id) || entry.id <= 0 || (row.ackRecord &&
+    const checkedRequest = custom ? row.customIdentity.hex : row.builtin?.requestHex || row.taskReceiptRequestHex;
+    if (checkedRequest && (!Number.isSafeInteger(entry.id) || entry.id <= 0 || (row.ackRecord &&
       entry._order <= (row.ackRecord._endOrder ?? row.ackRecord._order)))) return;
     // A reflected AA request can contain bytes that frame as a valid AB reply.
     // Such a subframe is not independently attributable to the device.
-    if (checked && couldBeEmbeddedEcho(custom ? row.customIdentity.hex : row.builtin.requestHex, entry.hex)) return;
+    if (checkedRequest && couldBeEmbeddedEcho(checkedRequest, entry.hex)) return;
     if (parsed.control === 'ack') {
       if (row.ackRecord) { ambiguous(row); return; }
       row.ackRecord = entry;
@@ -201,10 +224,43 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
     for (const row of rows) if (row.sessionId === sessionId && pending(row)) { row.status = 'session-ended'; stopTimer(row); mark(row); }
     for (const item of uncertain) if (JSON.parse(item)[0] === sessionId) uncertain.delete(item);
   }
+  function checkedMatchKey({ sessionId, bytes, protocolCommandId, customReplyCheck, taskReceiptOnly }) {
+    if (!protocolCommandId && allowCustomReplyChecks && customReplyCheck) {
+      const custom = resolveCustomRs232ReplyCheck(customReplyCheck, bytes);
+      return custom ? key({ sessionId, ...custom.identity }) : null;
+    }
+    const xbh = resolveRs232ReplyCheck(protocolCommandId, bytes) || resolveBuiltinXbh(protocolCommandId, bytes);
+    const contract = !xbh && tclRequestContract(bytes);
+    const tcl = contract && (resolveBuiltinTcl(protocolCommandId, contract, bytes) || taskReceiptOnly && contract.commandId === protocolCommandId);
+    if (!xbh && !tcl) return null;
+    return key(xbh ? { sessionId, group: xbh.group, opcode: xbh.opcode } : { sessionId, protocol: 'tcl' });
+  }
+  function canBeginChecked(command) {
+    const matchKey = checkedMatchKey(command);
+    return Boolean(matchKey && !uncertain.has(matchKey) && !rows.some(row => row.matchKey === matchKey && pending(row)));
+  }
+  function quarantineUnverifiedWrite(sessionId, bytes) {
+    const rejected = [...checkedRequestsIn(bytes, allowCustomReplyChecks)].map(code => JSON.stringify([sessionId, code]));
+    // Short and extended TCL host frames can both produce an unaddressed ACK.
+    if (bytes[0] === 0xaa || includesUncheckedTclRequest(bytes)) rejected.push(key({ sessionId, protocol: 'tcl' }));
+    for (const matchKey of rejected) {
+      uncertain.add(matchKey);
+      rows.filter(row => row.matchKey === matchKey && pending(row)).forEach(ambiguous);
+    }
+  }
+  function evidence(id) {
+    const row = rows.find(item => item.id === id);
+    if (!row) return null;
+    const record = value => value && { id: value.id, hex: value.hex, time: value.time };
+    return { transaction: project(row), tx: record(row.txRecord), rx: record(row.rxRecord),
+      ack: record(row.ackRecord), completion: record(row.completionRecord) };
+  }
   const metadata = () => ({ firstTransactionId: rows[0]?.id || 0, lastTransactionId: rows.at(-1)?.id || 0 });
   const snapshot = () => rows.map(project);
   const drainChanges = (reset = false) => { const output = reset ? snapshot() : [...dirty.values()].sort((a, b) => a.id - b.id).map(project); dirty.clear(); return output; };
-  const clear = () => { for (const row of rows) { if (pending(row)) uncertain.add(row.matchKey); stopTimer(row); } rows.length = 0; dirty.clear(); };
-  return { begin, receive, written, endSession, metadata, snapshot, drainChanges, clear, dispose() { disposed = true; clear(); uncertain.clear(); } };
+  const clear = () => { for (const row of rows) { if (pending(row)) uncertain.add(row.matchKey); stopTimer(row); } rows.length = 0; dirty.clear(); observingRaw.clear(); revision++; };
+  return { begin, receive, rawReceived, written, endSession, metadata, snapshot, drainChanges, canBeginChecked, quarantineUnverifiedWrite, evidence, getRevision: () => revision,
+    isCheckedKeyQuarantined: command => uncertain.has(checkedMatchKey(command)),
+    hasPending: () => rows.some(pending), clear, dispose() { disposed = true; clear(); uncertain.clear(); } };
 }
 module.exports = { createSerialTransactions, MAX_TRANSACTIONS, RESPONSE_TIMEOUT_MS };

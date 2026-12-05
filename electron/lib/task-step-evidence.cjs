@@ -7,6 +7,10 @@ const MAX_LOG_BYTES = 512 * 1024;
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 const SELECTOR_KEYS = ['taskId', 'deviceId', 'stepIndex', 'stepId', 'roundIndex'];
 
+function escapeTaskTableCell(value) {
+  return String(value ?? '').replaceAll('\\', '\\\\').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
+}
+
 function validTaskStepReference(input) {
   return input && typeof input === 'object' && !Array.isArray(input) &&
     Object.keys(input).length === SELECTOR_KEYS.length && SELECTOR_KEYS.every(key => Object.hasOwn(input, key)) &&
@@ -114,4 +118,4 @@ function taskEvidenceFileStem(prefix, deviceLabel, stamp) {
   return [prefix, deviceLabel, stamp, randomUUID()].filter(Boolean).join('-');
 }
 
-module.exports = { validTaskStepReference, readTaskStepEvidence, taskStepLogIdentity, taskEvidenceFileStem };
+module.exports = { validTaskStepReference, readTaskStepEvidence, taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell };

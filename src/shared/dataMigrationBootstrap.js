@@ -1,11 +1,11 @@
 import { tr } from './i18n.js';
-import { applyMigrationPreferences } from './dataMigrationStorage.js';
 
 export async function restoreStartupData(api = window.electronAPI, storage = localStorage) {
   if (!api?.migrationBootstrap) return;
   const state = await api.migrationBootstrap();
   if (!state?.ok) throw new Error(state?.error || tr("无法读取数据迁移状态"));
   if (!state.id || !state.preferences) return;
+  const { applyMigrationPreferences } = await import('./dataMigrationStorage.js');
   try {
     applyMigrationPreferences(state.preferences, storage, state.removePreferenceKeys || []);
     const done = await api.migrationAcknowledge({ id: state.id });

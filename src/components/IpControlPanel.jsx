@@ -33,15 +33,21 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
   useEffect(() => {
     const token = {}; owner.current = token; let current = null, inFlight, generation = 0;
     const api = window.electronAPI;
+    let timer, interval, wakes = 0;
+    const schedule = ms => {
+      if (interval === ms) return;
+      clearInterval(timer); interval = ms; timer = setInterval(poll, ms);
+    };
     const poll = () => {
       if (owner.current !== token || !activeRef.current || document.hidden) return;
       if (inFlight) return inFlight;
-      const ticket = generation, valid = () => owner.current === token && ticket === generation;
+      const ticket = generation, startWakes = wakes, valid = () => owner.current === token && ticket === generation;
       inFlight = (async () => {
         try {
           if (!api?.ipControlRead) { setReadError('UNAVAILABLE'); return; }
           let replace = !current || current.hasMore;
-          let result = await api.ipControlRead(replace ? {} : { after: current.nextAfter, sessionId: current.sessionId, recordEpoch: current.recordEpoch ?? 0 });
+          let result = await api.ipControlRead(replace ? {} : { after: current.nextAfter, sessionId: current.sessionId, recordEpoch: current.recordEpoch ?? 0,
+            ...(Number.isSafeInteger(current.transactionRevision) && { transactionRevision: current.transactionRevision, wakeOnChange: Boolean(api.onIpControlViewChanged) }) });
           if (!valid()) return;
           if (result?.code === 'INVALID_CURSOR') {
             replace = true; result = await api.ipControlRead({});
@@ -49,6 +55,8 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
           }
           if (!result?.ok) { setReadError(result?.code || 'UNAVAILABLE'); return; }
           current = mergeIpRead(current, result, replace);
+          const quiet = api.onIpControlViewChanged && !replace && !result.entries.length && result.transactions === undefined;
+          schedule(wakes !== startWakes || current.hasMore || current.status === 'connecting' ? 350 : quiet || !activeStatuses.has(current.status) ? 5000 : 350);
           if (activeStatuses.has(current.status) && IP_CONTROL_MODES.includes(current.mode)) setSelectedMode(current.mode);
           setReadError(''); setView(current);
         } catch { if (valid()) setReadError('UNAVAILABLE'); }
@@ -62,9 +70,10 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
       current = { ...current, recordEpoch: epoch, entries: [], transactions: [], dropped: 0, omitted: false, firstId: 0, lastId: 0, nextAfter: 0, hasMore: false };
       setView(current); void poll();
     };
-    refresh.current = poll; void poll(); const timer = setInterval(poll, 350);
+    refresh.current = poll; schedule(350); void poll();
+    const stopWake = api?.onIpControlViewChanged?.(() => { if (owner.current === token && activeRef.current && !document.hidden) { wakes++; schedule(350); void poll(); } });
     document.addEventListener('visibilitychange', poll);
-    return () => { owner.current = null; lock.current = null; refresh.current = null; resetRecords.current = null; clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
+    return () => { owner.current = null; lock.current = null; refresh.current = null; resetRecords.current = null; clearInterval(timer); stopWake?.(); document.removeEventListener('visibilitychange', poll); };
   }, []);
 
   const connecting = view?.status === 'connecting' || action === 'connect';

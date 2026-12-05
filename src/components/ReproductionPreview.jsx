@@ -11,7 +11,17 @@ export default function ReproductionPreview({ session, videoUrl, theme }) {
   const [duration, setDuration] = useState(0);
   const [neighborhood, setNeighborhood] = useState(null), [nearbyLoading, setNearbyLoading] = useState(false);
   const nearbyEpoch = useRef(0);
-  const lines = useMemo(() => content.text.split('\n'), [content.text]);
+  const lines = useMemo(() => {
+    const input = content.text.split('\n');
+    if (content.name !== 'device-timeline.jsonl') return input;
+    return input.map(line => {
+      try {
+        const record = JSON.parse(line);
+        if (record.sourceTime === 'host-receipt' && Number.isFinite(record.offsetMs) && typeof record.text === 'string') return `[${(record.offsetMs / 1000).toFixed(3)} s] ${record.text}`;
+      } catch { /* Keep the boundary of a truncated preview visible. */ }
+      return line;
+    });
+  }, [content.name, content.text]);
   useEffect(() => () => { epoch.current++; nearbyEpoch.current++; }, []);
   const readNearby = async marker => {
     const token = ++nearbyEpoch.current; setNearbyLoading(true); setError('');
@@ -42,7 +52,7 @@ export default function ReproductionPreview({ session, videoUrl, theme }) {
   return <section className="space-y-4" aria-label={tr('复现证据预览')}>
     {session.unsaved && <p role="alert" className="text-xs text-amber-500">{tr('采集已结束，但状态尚未写入磁盘。请重试保存后再退出。')}</p>}
     <div className={`rounded-xl border p-3 ${theme.card}`}><h4 className="font-semibold">{session.title}</h4><p className={`mt-1 break-all text-xs ${theme.textMuted}`}>{session.deviceId} · {formatDateTime(session.startedAt)}</p></div>
-    <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('标记使用本机时间，视频定位为近似偏移；不同来源的设备时钟未经同步。')}</p>
+    <p className={`text-xs leading-5 ${theme.textMuted}`}>{session.automatic ? tr('自动留证按本机接收和采样时间对齐；偏移量不表示设备时钟已经同步。') : tr('标记使用本机时间，视频定位为近似偏移；不同来源的设备时钟未经同步。')}</p>
     {videoUrl && <video ref={video} src={videoUrl} controls preload="metadata" onLoadedMetadata={() => setDuration(Number.isFinite(video.current?.duration) ? video.current.duration : 0)} onError={() => setError(tr('视频暂时无法播放，其他证据仍可查看或导出。'))} className="max-h-64 w-full rounded-xl bg-black" />}
     <div className="space-y-2"><h4 className="flex items-center gap-2 text-sm font-medium"><Clock size={15} />{tr('问题标记')}</h4>
       {!session.markers.length && <p className={`text-xs ${theme.textMuted}`}>{tr('尚未添加问题标记。')}</p>}

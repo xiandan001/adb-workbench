@@ -1,0 +1,145 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const { compileQuery, runSerialQuery, validateSerialPlan } = require('../electron/lib/task-rs232.cjs');
+const { createSerialService } = require('../electron/lib/serial-service.cjs');
+
+class MockPort extends EventEmitter {
+  writes = [];
+  reply = null;
+  isOpen = false;
+  open(done) { this.isOpen = true; done(); }
+  close(done) { this.isOpen = false; this.emit('close'); done(); }
+  write(bytes, done) { this.writes.push(bytes.toString('hex')); this.reply?.(this); done(); }
+  drain(done) { done(); }
+}
+
+const step = (rs232CommandId = 'lango-005') => ({ id: 'query', label: 'Read power', type: 'rs232Query', rs232CommandId });
+function tclResponse(body) {
+  let crc = 0xffff;
+  for (const value of Buffer.from(body, 'hex')) {
+    crc ^= value << 8;
+    for (let i = 0; i < 8; i++) crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 0xffff;
+  }
+  return Buffer.from(body + crc.toString(16).padStart(4, '0'), 'hex');
+}
+
+test('allowlist compiles only documented checked reads; stress requires fixed bounded rounds', () => {
+  const ids = require('../electron/lib/task-rs232-queries.json');
+  assert.ok(ids.every(id => compileQuery(id)));
+  assert.equal(compileQuery('tcl-015').hex, 'AA0657002395');
+  assert.equal(compileQuery('lango-099').hex, 'FE08584248434D440237CF');
+  for (const id of ['lango-001', 'lango-045', 'tcl-001', 'tcl-044', 'custom-b', '']) assert.equal(compileQuery(id), null);
+  const script = { mode: 'stress', loop: { count: 2, intervalMs: 1000 }, steps: [step()] };
+  assert.equal(validateSerialPlan(script).serialOnly, true);
+  for (const loop of [{ count: 1, durationMs: 1000 }, { count: 101 }, { count: 100.5 }, { count: 2, intervalMs: 100 }]) {
+    assert.throws(() => validateSerialPlan({ ...script, loop }), error => error.code === 'TASK_RS232_LIMIT');
+  }
+  assert.throws(() => validateSerialPlan({ ...script, steps: [step('tcl-001')] }), error => error.code === 'TASK_RS232_QUERY');
+});
+
+test('exclusive existing COM lease sends exact allowed bytes; ACK is not pass and final result keeps raw records', async t => {
+  const port = new MockPort();
+  const service = createSerialService({ listPorts: async () => [], createPort: () => port });
+  t.after(() => service.dispose());
+  const { sessionId } = await service.connect({ path: 'COM7' });
+  assert.throws(() => service.reserveProtocolTask('stale'));
+  const lease = service.reserveProtocolTask(sessionId);
+  assert.equal(service.protocolTaskConnection().busy, true);
+  await assert.rejects(service.send({ sessionId, mode: 'hex', content: '00', lineEnding: 'none' }));
+  assert.throws(() => service.clear());
+  await assert.rejects(lease.send({ commandId: 'lango-005', hex: '0000' }));
+  assert.deepEqual(port.writes, []);
+  port.reply = device => { device.emit('data', tclResponse('AB050A')); };
+  let finished = false;
+  const pending = runSerialQuery(lease, 'tcl-007').then(result => { finished = true; return result; });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(finished, false);
+  port.emit('data', tclResponse('AB077B0201'));
+  const result = await pending;
+  assert.equal(result.status, 'pass');
+  assert.match(result.output, /TX: AA067A00532F/);
+  assert.match(result.output, /ACK: AB050ADF4E/);
+  assert.match(result.output, /RX: AB077B0201/);
+  assert.equal(port.writes.length, 1);
+  lease.release();
+  assert.equal(service.protocolTaskConnection().busy, false);
+});
+
+test('cancel, disconnect and unverified results are never promoted to PASS', async t => {
+  const port = new MockPort();
+  const service = createSerialService({ listPorts: async () => [], createPort: () => port });
+  t.after(() => service.dispose());
+  const { sessionId } = await service.connect({ path: 'COM7' });
+  const lease = service.reserveProtocolTask(sessionId);
+  const abort = new AbortController(); abort.abort();
+  assert.equal((await runSerialQuery(lease, 'lango-005', abort.signal)).status, 'cancelled');
+  assert.equal(port.writes.length, 0);
+  const pending = runSerialQuery(lease, 'lango-005');
+  await service.disconnect();
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.stopRun, true);
+  assert.equal(port.writes.length, 1);
+  lease.release();
+});
+
+test('read-only preflight sees only requested command keys already quarantined by the pinned session', async t => {
+  const port = new MockPort();
+  const service = createSerialService({ listPorts: async () => [], createPort: () => port });
+  t.after(() => service.dispose());
+  const { sessionId } = await service.connect({ path: 'COM7' });
+  const command = { sessionId, mode: 'hex', content: compileQuery('lango-005').hex, lineEnding: 'none', protocolCommandId: 'lango-005' };
+  await service.send(command);
+  assert.equal(service.protocolTaskConnection(['lango-005']).busy, true);
+  await service.send(command); // Same-key overlap quarantines both unconfirmed exchanges.
+  assert.deepEqual(service.protocolTaskConnection(['lango-043', 'lango-005', 'lango-005']).blockedCommandIds, ['lango-005']);
+  assert.deepEqual(service.protocolTaskConnection(['lango-043']).blockedCommandIds, []);
+  assert.equal(port.writes.length, 2);
+  const lease = service.reserveProtocolTask(sessionId);
+  assert.equal((await runSerialQuery(lease, 'lango-005')).status, 'ambiguous');
+  assert.equal(port.writes.length, 2);
+  lease.release();
+  await service.disconnect();
+  await service.connect({ path: 'COM7' });
+  assert.deepEqual(service.protocolTaskConnection(['lango-005']).blockedCommandIds, []);
+  assert.equal(port.writes.length, 2);
+});
+
+test('real stress worker archives raw attempts and stops remaining rounds on protocol timeout', { timeout: 12000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-rs232-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const worker = new Worker(require.resolve('../electron/lib/task-center-worker.cjs'), { workerData: { defaultArtifactBaseDir: dir } });
+  t.after(() => worker.terminate());
+  let calls = 0;
+  const final = new Promise((resolve, reject) => {
+    worker.on('error', reject);
+    worker.on('message', message => {
+      if (message.type === 'workerError') reject(new Error(message.error));
+      if (message.type === 'bridge:request') {
+        calls++;
+        const ok = message.action === 'rs232Query' && message.payload.stepId === 'query' && calls === 1;
+        const result = ok ? { ok: true, status: 'pass', output: 'PASS\nTX: FE08\nRX: FE09' }
+          : { ok: false, status: 'timeout', stopRun: true, error: 'timeout', output: 'timeout\nTX: FE08' };
+        worker.postMessage({ type: 'bridge:response', id: message.id, ok: true, result });
+      }
+      if (message.type === 'done') resolve(message.task);
+    });
+  });
+  worker.postMessage({ action: 'run', task: { id: 'rs232-worker-test', scriptName: 'RS232', status: 'queued', artifactBaseDir: dir,
+    continueOnError: true, concurrency: 1, completedSteps: 0, failedSteps: 0, totalSteps: 3, serialTarget: { path: 'COM7', serialOnly: true },
+    script: { mode: 'stress', name: 'RS232', steps: [step()], loop: { count: 3, intervalMs: 1000 }, acceptance: { minSuccessRate: 100 } },
+    deviceRuns: [{ deviceId: 'RS232 COM7', steps: [] }] } });
+  const result = await final;
+  assert.equal(calls, 2);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error, 'timeout');
+  const report = JSON.parse(await fs.readFile(result.stressResultPath, 'utf8'));
+  assert.deepEqual(report.devices[0].rounds.map(round => round.steps[0].rs232Outcome), ['pass', 'timeout']);
+  const firstEvidence = await fs.readFile(result.deviceRuns[0].steps[0].artifact, 'utf8');
+  assert.match(firstEvidence, /TX: FE08\nRX: FE09/);
+});

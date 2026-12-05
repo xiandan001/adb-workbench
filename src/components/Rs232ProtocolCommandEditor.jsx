@@ -8,7 +8,7 @@ import SelectMenu from './SelectMenu.jsx';
 
 const CUSTOM_ID = /^custom-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export default function Rs232ProtocolCommandEditor({ initial, protocol, theme, isDark, categoryOptions = [], onSave, onCancel, onDirtyChange, onSavingChange, replyCheckEnabled = false, replySamples = [] }) {
+export default function Rs232ProtocolCommandEditor({ initial, protocol, theme, isDark, categoryOptions = [], onSave, onCancel, onDirtyChange, onSavingChange, replyCheckEnabled = false, replySamples = [], taskMode = false }) {
   useLocale();
   const [original] = useState(() => createProtocolCommandDraft(initial));
   const [draft, setDraft] = useState(original), [error, setError] = useState(''), [saving, setSaving] = useState(false);
@@ -62,7 +62,7 @@ export default function Rs232ProtocolCommandEditor({ initial, protocol, theme, i
     {parameterModel.valid ? <Rs232ProtocolParametersEditor parameters={parameterModel.parameters} theme={theme} disabled={saving} onChange={changeParameter} />
       : <p role="status" className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2.5 text-xs leading-5 text-amber-500">{tr('帧模板有误，修正后可配置参数选项。')}</p>}
     {replyCheckEnabled && CUSTOM_ID.test(draft.id) && <Rs232ReplyRuleEditor template={draft.template} rule={draft.replyCheck} onChange={value => change('replyCheck', value)}
-      replySamples={replySamples} theme={theme} isDark={isDark} disabled={saving} />}
+      replySamples={replySamples} theme={theme} isDark={isDark} disabled={saving} taskMode={taskMode} />}
     <label className={fieldGroup}><span className={labelClass}>{tr('命令备注')}</span><textarea disabled={saving} value={draft.note} maxLength={2000} rows={2} onChange={event => change('note', event.target.value)} className={`${field} max-h-40 resize-y`} /></label>
     <label className="flex items-start gap-2 text-xs leading-5"><input type="checkbox" disabled={saving} checked={draft.reviewed} onChange={event => change('reviewed', event.target.checked)} className="mt-1 accent-emerald-500" /><span>{tr('我已核对模板和参数。此标记只代表人工确认，不代表设备已验证。')}</span></label>
     {error && <p role="alert" className="break-words text-xs text-red-500">{error}</p>}

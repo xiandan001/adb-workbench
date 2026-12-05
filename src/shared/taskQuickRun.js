@@ -1,7 +1,14 @@
 import { tr } from './i18n.js';
 import { taskPlatformMismatch, adaptPristineBuiltin } from './taskPlatform.js';
 
+export function isSerialOnlyTask(script) {
+  const steps = script?.steps || [];
+  const protocol = step => step.type === 'rs232Query' || step.type === 'ipControlQuery';
+  return steps.some(protocol) && steps.every(step => protocol(step) || step.type === 'delay');
+}
+
 export function prepareSavedTaskRun({ script, deviceIds, devices, outputBaseDir = '' }) {
+  if (isSerialOnlyTask(script)) return { script: JSON.parse(JSON.stringify(script)), deviceIds: [], outputBaseDir, continueOnError: script.continueOnError, concurrency: 1 };
   if (!Array.isArray(deviceIds) || !deviceIds.length) throw new Error(tr('请至少选择一台在线设备'));
   const targets = [...new Set(deviceIds)];
   if (targets.some(id => !devices.some(device => device.id === id && device.status === 'device'))) {

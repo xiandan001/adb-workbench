@@ -12,6 +12,7 @@ const SETTINGS_FILE = 'settings.json';
 const QUALITY_CENTER_DIR = 'quality-center';
 
 function register(ipcMain) {
+  require('./evidence-review.cjs').registerEvidenceReview(ipcMain, { dialog, getMainWindow: () => require('./app-context.cjs').getMainWindow() });
   ipcMain.handle('artifacts:list', async () => {
     try {
       const items = await listArtifacts({ measure: true });
@@ -90,7 +91,7 @@ async function listArtifacts({ measure = false } = {}) {
   buckets.push(...await scanTroubleshooting(path.join(userData, 'troubleshooting')));
   buckets.push(...await scanInspection(uniquePaths([settings.inspectionPath, path.join(userData, 'inspection')])));
   buckets.push(...await scanPerformance(uniquePaths([settings.performancePath, path.join(userData, 'performance-monitor')])));
-  buckets.push(...await scanTaskCenter(uniquePaths([settings.taskCenterPath, path.join(userData, 'task-center-artifacts')])));
+  buckets.push(...await scanTaskCenter(uniquePaths([settings.taskCenterPath, path.join(userData, 'task-center-artifacts'), path.join(userData, 'task-center-recovery')])));
   buckets.push(...await scanRegression(uniquePaths([
     settings.qualityCenterPath ? path.join(settings.qualityCenterPath, 'regression-reports') : '',
     path.join(userData, QUALITY_CENTER_DIR, 'regression-reports'),

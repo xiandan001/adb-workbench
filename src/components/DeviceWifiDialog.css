@@ -4,6 +4,7 @@
   --wifi-surface: #f5f7fa;
   --wifi-muted: #58677b;
   --wifi-warning: #92400e;
+  --wifi-error: #b91c1c;
   --wifi-success: #047857;
   position: fixed;
   inset: 0;
@@ -28,6 +29,7 @@
   --wifi-surface: #27292b;
   --wifi-muted: #aeb5be;
   --wifi-warning: #fbbf70;
+  --wifi-error: #fca5a5;
   --wifi-success: #47e2b2;
   color-scheme: dark;
 }
@@ -159,6 +161,10 @@
 .wifi-password { display: grid; min-width: 0; gap: 5px; font-size: 13px; }
 .wifi-password-box { display: flex; align-items: center; gap: 5px; }
 .wifi-password-box input { flex: 1; min-width: 0; min-height: 35px; padding: 5px 9px; border: 1px solid var(--wifi-edge); border-radius: 7px; background: var(--wifi-surface); }
+.wifi-password-box input[aria-invalid="true"] { border-color: var(--wifi-error); }
+.wifi-password-error { display: flex; align-items: flex-start; gap: 6px; color: var(--wifi-warning); font-size: 12px; line-height: 1.4; }
+.wifi-password-error[data-invalid="true"] { color: var(--wifi-error); }
+.wifi-password-error svg { flex-shrink: 0; }
 .wifi-connect-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .wifi-connect-actions p { flex: 1; min-width: 0; }
 .wifi-connect-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 94px; min-height: 35px; padding: 5px 12px; border-radius: 8px; background: var(--wifi-accent); color: #fff; font-size: 13px; font-weight: 650; }

@@ -6,7 +6,7 @@ const UNRECOGNIZED_TCL = Buffer.of(0xaa);
 const MAX_CARRY = 16 * 1024;
 
 function createIpControlTransactions({ sessionId, mode, timing }) {
-  const transactions = createSerialTransactions(timing);
+  const transactions = createSerialTransactions({ ...timing, allowCustomReplyChecks: true });
   let scope = mode === 'tcp-server' ? '' : sessionId;
   let carry = EMPTY, origins = [], streamEnd = 0;
 
@@ -19,24 +19,23 @@ function createIpControlTransactions({ sessionId, mode, timing }) {
     resetStream();
   }
 
-  function begin(bytes, cursor, time) {
+  function begin(bytes, cursor, time, commandId) {
     if (!scope) return null;
-    // Only TCL is associated here. An unknown send may still make a pending
-    // generic TCL response ambiguous, including writes with embedded TCL bytes.
-    const request = bytes[0] === 0xaa ? bytes : bytes.includes(0xaa) ? UNRECOGNIZED_TCL : EMPTY;
-    return transactions.begin({ sessionId: scope, bytes: request, cursor, time });
+    return transactions.begin({ sessionId: scope, bytes, cursor: streamEnd + 1, time, protocolCommandId: commandId });
   }
 
-  function receiveSegment(segment, recordId) {
-    if (segment.kind !== 'frame' || segment.protocol === 'xbh') return;
+  function receiveSegment(segment, recordId, order) {
+    if (segment.kind !== 'frame') return;
     transactions.receive({ direction: 'RX', kind: 'frame', protocol: segment.protocol,
-      hex: segment.bytes.toString('hex'), id: recordId, _order: recordId, sessionId: scope });
+      hex: segment.bytes.toString('hex'), id: recordId, _order: order, sessionId: scope });
   }
 
   function processRow(row) {
     if (!scope || !row.data.length || (mode === 'tcp-server' && row.peer?.peerId !== scope)) return;
     if (mode === 'udp') {
-      for (const segment of splitSerialResponses(row.data, { final: true })) receiveSegment(segment, row.id);
+      for (const segment of splitSerialResponses(row.data, { final: true })) {
+        receiveSegment(segment, row.id, streamEnd + 1); streamEnd += segment.bytes.length;
+      }
       return;
     }
     let offset = streamEnd - carry.length, origin = 0;
@@ -47,10 +46,10 @@ function createIpControlTransactions({ sessionId, mode, timing }) {
     for (const segment of splitSerialResponses(bytes)) {
       while (origins[origin].end <= offset) origin++;
       if (segment.kind === 'pending' && segment.bytes.length < MAX_CARRY) carry = segment.bytes;
-      else receiveSegment(segment, origins[origin].id);
+      else receiveSegment(segment, origins[origin].id, offset + 1);
       offset += segment.bytes.length;
     }
-    if (!carry.length) resetStream();
+    if (!carry.length) origins = [];
     else if (origin) origins = origins.slice(origin);
   }
 
@@ -65,7 +64,9 @@ function createIpControlTransactions({ sessionId, mode, timing }) {
 
   return {
     begin, receive, setPeer, quarantine,
-    written: transactions.written,
+    written(id, row, failed) { transactions.written(id, row && { id: row.id, time: row.at, hex: row.data.toString('hex').toUpperCase() }, failed); },
+    evidence: transactions.evidence, hasPending: transactions.hasPending, getRevision: transactions.getRevision,
+    canBegin(command) { return transactions.canBeginChecked({ sessionId:scope, protocolCommandId:command.commandId, bytes:Buffer.from(command.hex,'hex') }); },
     snapshot: () => transactions.snapshot().map(row => ({ ...row, sessionId })),
     clear: () => { transactions.clear(); resetStream(); },
     end: () => setPeer(''),

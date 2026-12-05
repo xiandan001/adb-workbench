@@ -36,6 +36,25 @@ function fixture(options = {}) {
   return { sockets, service, start };
 }
 
+test('unchanged transaction revisions skip a full projection only for the exact session and epoch', async t => {
+  let wake = 0;
+  const { sockets, service, start } = fixture({ onViewChange: () => { wake++; } }); t.after(service.dispose);
+  const opening = start(); sockets[0].emit('connect'); await opening;
+  const first = service.read();
+  const cursor = { after:first.nextAfter, sessionId:first.sessionId, recordEpoch:first.recordEpoch, transactionRevision:first.transactionRevision };
+  assert.equal(Object.hasOwn(service.read(cursor), 'transactions'), false);
+  assert.ok(Array.isArray(service.read({ ...cursor, sessionId:'obsolete' }).transactions));
+  assert.ok(Array.isArray(service.read({ ...cursor, recordEpoch:cursor.recordEpoch + 1 }).transactions));
+  wake = 0;
+  const sent = service.send({sessionId:first.sessionId, hex:'FE08584248434D440208CF'});
+  sockets[0].finishWrite(); await sent;
+  sockets[0].emit('data', Buffer.from('FE09584248434D44020801CF','hex'));
+  const change = service.read(cursor);
+  assert.ok(wake > 0); assert.deepEqual(change.entries.map(e=>e.direction),['TX','RX']);
+  assert.equal(change.transactions[0].replyCheck.status, 'pass');
+  assert.notEqual(change.transactionRevision, first.transactionRevision);
+});
+
 test('rejects non-IP, invalid ports and malformed HEX before doing I/O', async t => {
   const { sockets, service, start } = fixture(); t.after(service.dispose);
   for (const host of ['not-a-host', '256.0.0.1', '', '/tmp/socket', null])

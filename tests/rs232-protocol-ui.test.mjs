@@ -273,19 +273,20 @@ test('raw view annotates only written timed-out TX records in their original ses
     direction: index === 6 ? 'RX' : 'TX', time: 1700000000000, path: 'COM_TEST_ONLY', bytes: 1, hex: '01' }));
   const entry = (txRecordId, overrides = {}) => ({ id: txRecordId, txRecordId, status: 'timeout', writeState: 'written', sessionId: 'serial-a', ...overrides });
   const transactions = [entry(1), entry(2, { protocol: 'tcl', commandId: 'tcl-007', ackRecordId: 7 }),
-    entry(3, { protocol: 'tcl', commandId: 'tcl-001', ackRecordId: 7 }), entry(4),
-    entry(5, { writeState: 'failed' }), entry(6, { protocol: 'tcl', commandId: 'tcl-007' })];
+    entry(3, { protocol: 'tcl', commandId: 'tcl-001', ackRecordId: 7, status: 'acknowledged' }), entry(4),
+    entry(5, { writeState: 'failed' }), entry(6, { protocol: 'tcl', commandId: 'tcl-007', observedRxBytes: 1 })];
   const raw = e.mount('SerialDataView', { theme, receiveMode: 'hex', following: false, snapshot: { sessionId: 'serial-a', entries, transactions, rxBytes: 1, txBytes: 6 } });
   await raw.drain();
   const row = id => nodes(raw.tree()).find(node => node.props?.['data-serial-entry-id'] === id);
   const badge = id => nodes(row(id)).find(node => node.props?.['data-serial-tx-timeout']);
-  for (const [id, label] of [[1, '回包超时'], [2, '等待执行结果超时'], [6, '等待接收回执超时']]) {
+  for (const [id, label] of [[1, '回包超时 · 无接收统计'], [2, '已接收（ACK），未收到最终回包'], [6, '收到数据，未匹配回包']]) {
     assert.equal(text(badge(id)), label);
-    assert.match(row(id).props['aria-label'], new RegExp(label));
+    assert.ok(row(id).props['aria-label'].includes(label));
     const rowNodes = nodes(row(id));
     assert.ok(rowNodes.indexOf(badge(id)) > rowNodes.findIndex(node => node.props?.className?.includes('font-mono')));
   }
   for (const id of [3, 4, 5, 7]) assert.equal(badge(id), undefined);
+  assert.match(text(row(3)), /已接收（ACK）/);
   assert.equal(nodes(raw.tree()).filter(node => node.props?.['data-serial-entry-id']).length, entries.length, 'no counterfeit RX records');
   assert.doesNotMatch(text(raw.tree()), /FAIL/);
 });

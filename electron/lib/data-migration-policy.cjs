@@ -133,6 +133,7 @@ function validateScript(script, allowEmpty = false) {
   uniqueIds(steps.map(step => {
     object(step, tr("脚本步骤"));
     text(step.id, 200, tr("步骤 ID"), false);
+    if (step.type === 'rs232Query' || step.type === 'ipControlQuery') invalid(tr('全量迁移不支持协议任务，请在测试中心导出或导入任务 JSON。'));
     if (!STEP_TYPES.has(step.type)) invalid(tr("脚本步骤类型"));
     if (step.type === 'launchApp' && script.targetPlatform !== 'harmony') invalid(tr('鸿蒙应用步骤平台'));
     if (step.longPressMode !== undefined && (script.targetPlatform !== 'harmony' || step.type !== 'longPress' || step.longPressMode !== 'native')) invalid(tr('原生长按模式'));

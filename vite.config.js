@@ -14,6 +14,7 @@ export default defineConfig({
   base: './',
   build: {
     rollupOptions: {
+      output: { codeSplitting: { groups: [{ name: 'icons', test: /node_modules[\\/]lucide-react[\\/]/ }] } },
       input: {
         main: resolve(__dirname, 'index.html'),
         'log-analyzer': resolve(__dirname, 'log-analyzer.html')
