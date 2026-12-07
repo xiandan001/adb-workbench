@@ -3,6 +3,17 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.14': {
+    title: 'v5.0.14',
+    date: '2026-12-07',
+    items: [
+      { type: 'improve', get text() { return tr('AI 日志助手分批显示设备日志，达到显示上限后仍会继续抓取。'); } },
+      { type: 'improve', get text() { return tr('日志清理合并为一个按钮，确认后同时清理当前设备的日志缓存和页面显示，可先保存会话。'); } },
+      { type: 'improve', get text() { return tr('设备文件支持逐级跳转、刷新和按名称筛选；Wi-Fi 管理会在短暂读取失败后自动重试一次。'); } },
+      { type: 'improve', get text() { return tr('RK 更换固件时不再重复校验整包；工具确认写入成功后即显示结果，不再等待设备重启。'); } },
+      { type: 'improve', get text() { return tr('优化应用性能'); } },
+    ],
+  },
   '5.0.13': {
     title: 'v5.0.13',
     date: '2026-12-05',

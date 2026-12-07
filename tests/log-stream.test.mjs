@@ -1,6 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendLogWindow, createLogBatchBuffer, LOG_VIEW_LIMIT } from '../src/shared/logStream.js';
+
+test('incremental append matches a fresh bounded tail for row/byte overflow, oversized rows and retained immutable inputs', () => {
+  let rows = [], serial = 0;
+  for (let batch = 0; batch < 80; batch++) {
+    const incoming = Array.from({ length: 1 + (batch % 11) }, () => ({ id: ++serial, raw: '界'.repeat((serial * 17) % 21) }));
+    const original = rows.slice(), expected = stream.boundLogWindow(rows.concat(incoming), { limit: 7, maxBytes: 45 });
+    const next = appendLogWindow(rows, incoming, 7, 45);
+    assert.deepEqual(next, expected.entries); assert.deepEqual(rows, original);
+    assert.equal(stream.boundLogWindow(next, { limit: 7, maxBytes: 45 }).bytes, expected.bytes);
+    rows = next;
+  }
+  const unbounded = Array.from({ length: 8 }, (_, id) => ({ id, raw: 'x' }));
+  stream.boundLogWindow(unbounded, { limit: 5, maxBytes: 8 });
+  assert.deepEqual(appendLogWindow(unbounded, [{id: 8, raw: 'xxxx'}], 5, 8).map(row=>row.id), [4,5,6,7,8]);
+});
 import * as stream from '../src/shared/logStream.js';
 
 function fixture(options = {}) {
@@ -38,6 +53,18 @@ test('a burst of 1000 IPC batches schedules one bounded display update', () => {
   assert.equal(results[0].entries.at(-1), LOG_VIEW_LIMIT - 1);
   assert.equal(results[0].truncated, false);
   assert.equal(timers.size, 0);
+});
+
+test('display cadence counts time already spent collecting upstream instead of waiting two full windows', () => {
+  let at = 0;
+  const { buffer, results, timers, tick } = fixture({ now: () => at });
+  buffer.push([1]); buffer.flush();
+  at = 80; buffer.push([2]);
+  assert.equal([...timers.values()][0].delay, 20);
+  at = 90; buffer.push([3]); assert.equal(timers.size, 1);
+  at = 100; tick(); assert.deepEqual(results.at(-1).entries, [2, 3]);
+  at = 450; buffer.push([4]); assert.equal([...timers.values()][0].delay, 0);
+  tick(); assert.deepEqual(results.at(-1).entries, [4]);
 });
 
 test('pending chunks preserve newest order and signal count or upstream truncation', () => {

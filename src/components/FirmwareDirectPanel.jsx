@@ -126,8 +126,9 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
   const fixedMode = modes.length === 1 && modes[0] === defaultMode;
   const ready = file?.ok && typeof file.firmwareId === 'string' && file.firmwareId.length > 0;
   const verification = ready ? file.verification : null;
-  const quickPackage = platform === 'mtk' && verification?.phase === 'review-required' && verification.quickReview === true;
-  const quickReview = quickPackage || (platform === 'mtk' && direct.mtkFastReview === true && verification?.phase !== 'review-required');
+  const quickPackage = verification?.phase === 'review-required' && verification.quickReview === true;
+  const supportsQuickReview = platform === 'rk' ? direct.rkFastReview === true : direct.mtkFastReview === true;
+  const quickReview = quickPackage || (supportsQuickReview && verification?.phase !== 'review-required');
   const sessionReview = quickReview || direct.sessionReviewRequired === true || verification?.phase === 'review-required';
   const dismissedReviewJob = sessionReview && currentJob?.phase === 'failed' && typeof currentJob.id === 'string' && sessionReviewExpired(currentJob.code) &&
     verification?.reviewedJobId === currentJob.id;
@@ -144,14 +145,14 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
     ? verification.fingerprint : '';
   const modeVerified = verification?.phase === 'passed' && verification.modes.includes(mode);
   const preparation = job?.phase === 'preparing' && job.preparation;
-  const preparationLabel = quickPackage && preparation === 'checking-environment' ? phaseLabels.preparing
+  const preparationLabel = quickPackage && platform === 'mtk' && preparation === 'checking-environment' ? phaseLabels.preparing
     : Object.hasOwn(preparationLabels, preparation) ? preparationLabels[preparation] : null;
   const writing = job?.phase === 'writing';
   const formatting = writing && job.progressStage === 'formatting';
   const verifying = job?.phase === 'verifying';
-  const mtkWritten = platform === 'mtk' && job?.phase === 'written' && !job.code;
+  const writeSucceeded = job?.phase === 'written' && !job.code;
   const writeStage = writing && Object.hasOwn(writeStageLabels, job.progressStage) ? writeStageLabels[job.progressStage]() : '';
-  const status = mtkWritten ? tr('固件写入成功') : writeStage || (preparationLabel ? preparationLabel()
+  const status = writeSucceeded ? tr('固件写入成功') : writeStage || (preparationLabel ? preparationLabel()
     : Object.hasOwn(phaseLabels, job?.phase) ? phaseLabels[job.phase](job) : '');
   const percent = verifying ? 100 : validPercent(job?.percent);
   const preparationPercent = validPercent(job?.preparationPercent);
@@ -266,7 +267,8 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
       role={verification?.phase === 'failed' ? 'alert' : 'status'} className={`space-y-1 break-words rounded-md border border-current/10 px-2.5 py-2 text-xs leading-5 ${verification?.phase === 'failed' ? accent : theme.textMuted}`}>
       {verification?.phase === 'checking' && <p className="flex items-start gap-2">
         <Loader2 size={14} aria-hidden="true" className="mt-0.5 shrink-0 animate-spin text-emerald-500" />
-        {quickReview ? tr('正在检查固件及依赖文件，尚未写入设备。') : tr('正在重新校验整包固件，尚未写入设备。')}
+        {quickReview ? (platform === 'rk' ? tr('正在检查固件结构，尚未写入设备。') : tr('正在检查固件及依赖文件，尚未写入设备。'))
+          : tr('正在重新校验整包固件，尚未写入设备。')}
       </p>}
       {!sessionReview && verification?.phase === 'passed' && <>
         <p>{tr('当前固件已通过整包校验。开始刷机前还会再次核对。')}</p>
@@ -275,7 +277,8 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
       {sessionReview && verification?.phase !== 'checking' && verification?.phase !== 'failed' && <>
         {reviewExpired && <p className={accent}>{quickReview ? tr('固件检查已失效，请重新检查。') : tr('本次核对已失效，请重新核对固件。')}</p>}
         {verification?.phase === 'review-required' && <>
-          <p>{quickPackage ? tr('固件结构及依赖已检查，刷机前仍需确认固件来源、板卡和模式。')
+          <p>{quickPackage ? (platform === 'rk' ? tr('结构检查通过。开始后会在复制时校验一次整包；写入前请核对指纹、板卡和模式。')
+            : tr('固件结构及依赖已检查，刷机前仍需确认固件来源、板卡和模式。'))
             : reviewed ? tr('已确认本次固件及刷机模式。开始刷机前还会再次核对。')
               : tr('当前固件已通过整包校验，请核对本次使用的板卡和模式。')}</p>
           <p>{tr('目标板卡：{0}', { 0: verification.board })}</p>
@@ -337,9 +340,9 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
     {status && <div className="space-y-2 border-t border-current/10 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0" role="status">
-          <p className={`flex items-center gap-2 text-sm font-medium ${mtkWritten ? (dark ? 'text-emerald-300' : 'text-emerald-700') : ''}`}>
+          <p className={`flex items-center gap-2 text-sm font-medium ${writeSucceeded ? (dark ? 'text-emerald-300' : 'text-emerald-700') : ''}`}>
             {running && <Loader2 size={15} aria-hidden="true" className="shrink-0 animate-spin text-emerald-500" />}
-            {mtkWritten && <CheckCircle2 size={15} aria-hidden="true" className="shrink-0" />}
+            {writeSucceeded && <CheckCircle2 size={15} aria-hidden="true" className="shrink-0" />}
             {status}
           </p>
           {job.targetLabel && <p className={`mt-0.5 break-words text-xs ${theme.textMuted}`}>{job.targetLabel}</p>}
@@ -357,7 +360,7 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
       {preparation === 'staging-firmware' && <>
         <progress className="h-2 w-full accent-cyan-500" max={100} value={preparationPercent} aria-label={tr('固件准备进度')} />
         <p className={`flex flex-wrap justify-between gap-2 text-xs ${theme.textMuted}`}>
-          <span>{tr('正在准备文件，尚未写入设备。')}</span>
+          <span>{platform === 'rk' && quickReview ? tr('正在复制固件并计算 SHA-256，尚未写入设备。') : tr('正在准备文件，尚未写入设备。')}</span>
           {preparationPercent !== undefined && <span>{preparationPercent}%</span>}
         </p>
       </>}

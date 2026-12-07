@@ -229,7 +229,7 @@ app.whenReady().then(async () => {
     getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev
   });
   window.register(diagnosticIpc);
-  settings.register(diagnosticIpc);
+  settings.register(diagnosticIpc, ctx.getMainWindow);
   localization.register(diagnosticIpc);
   startupSettings.register(diagnosticIpc);
   history.register(diagnosticIpc);

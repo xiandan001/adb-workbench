@@ -286,14 +286,16 @@ test('leaving a restored MTK review before validation finishes never opens a lat
   ui.unmount();
 });
 
-test('MTK quick checks revalidate each picker ticket and never open a separate review dialog', async () => {
+for (const [platform, modes, fileName] of [
+  ['mtk', ['download-only', 'format-all-download'], 'flash.xml'], ['rk', ['upgrade'], 'update.img'],
+]) test(`${platform} quick checks revalidate each picker ticket and never open a separate review dialog`, async () => {
   const calls = [];
   let next = 0;
   let finish;
-  const quickReview = { ok: true, reviewRequired: true, quickReview: true, modes: ['download-only', 'format-all-download'], board: 'IFPD-G520' };
+  const quickReview = { ok: true, reviewRequired: true, quickReview: true, modes, board: 'IFPD-G520' };
   const api = {
     firmwareStatus: async () => vendorStatus('installed'),
-    firmwareChooseFile: async () => ({ ok: true, fileName: 'flash.xml', filePath: 'C:/firmware/flash.xml', firmwareId: 'picked-' + ++next }),
+    firmwareChooseFile: async () => ({ ok: true, fileName, filePath: 'C:/firmware/' + fileName, firmwareId: 'picked-' + ++next }),
     firmwareDirectValidateFile: (_platform, { firmwareId }) => {
       calls.push(firmwareId);
       if (firmwareId !== 'picked-2') return Promise.resolve(quickReview);
@@ -301,11 +303,11 @@ test('MTK quick checks revalidate each picker ticket and never open a separate r
     },
     firmwareDirectReviewFile: () => assert.fail('Quick check must not request a separate review'),
   };
-  const ui = mount(api, { platformHint: 'mtk', requestId: 'mtk' });
+  const ui = mount(api, { platformHint: platform, requestId: platform });
   await ui.view().act('file');
   await flush();
   assert.deepEqual(JSON.parse(JSON.stringify(ui.view().file.verification)), {
-    phase: 'review-required', modes: ['download-only', 'format-all-download'], board: 'IFPD-G520', quickReview: true,
+    phase: 'review-required', modes, board: 'IFPD-G520', quickReview: true,
   });
 
   await ui.view().act('file');
@@ -318,7 +320,7 @@ test('MTK quick checks revalidate each picker ticket and never open a separate r
   assert.equal(ui.view().file.verification.quickReview, true);
   assert.deepEqual(calls, ['picked-1', 'picked-2', 'picked-3']);
 
-  assert.equal(await ui.view().act('review', 'format-all-download', { checkOnly: true, jobId: 'expired' }), true);
+  assert.equal(await ui.view().act('review', modes.at(-1), { checkOnly: true, jobId: 'expired' }), true);
   assert.equal(ui.view().file.verification.reviewedJobId, 'expired');
   assert.equal(ui.view().file.verification.approvedMode, undefined);
   assert.equal(Object.hasOwn(ui.view().file.verification, 'fingerprint'), false);

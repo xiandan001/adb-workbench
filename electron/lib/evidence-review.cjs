@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { openEvidenceZip, assetPath, invalid } = require('./evidence-zip.cjs');
 const { validateManifest } = require('./reproduction-store.cjs');
 const { tr } = require('./localization.cjs');
-const { createEvidenceTimeline, readContextLines, TIMELINE_READ_LIMIT } = require('./evidence-timeline.cjs');
+const { createEvidenceTimeline, readContextLines, indexContextLines, TIMELINE_READ_LIMIT } = require('./evidence-timeline.cjs');
 
 const TEXT_LIMIT = 512 * 1024;
 const IMAGE_LIMIT = 8 * 1024 * 1024;
@@ -109,6 +109,7 @@ async function openEvidenceReview(filename) {
   const zip = await openEvidenceZip(filename);
   let closed = false;
   let inFlight = null;
+  let cached = null; // One CRC-verified, size-limited text member per open package; never shared across sessions.
   try {
     const { metadata, entries } = await readPackageManifest(zip);
     const lineReferences = new Map();
@@ -128,7 +129,16 @@ async function openEvidenceReview(filename) {
         await last?.operation.catch(() => {});
         controller.signal.throwIfAborted();
         if (line !== undefined) {
-          const selected = readContextLines(await readTimelineText(zip, name, TIMELINE_READ_LIMIT, controller.signal), line);
+          if (cached?.name === name) {
+            try { await zip.verify(); } catch (error) { cached = null; throw error; }
+          } else {
+            cached = null;
+            const text = await readTimelineText(zip, name, TIMELINE_READ_LIMIT, controller.signal);
+            controller.signal.throwIfAborted();
+            cached = { name, text, offsets: indexContextLines(text) };
+          }
+          controller.signal.throwIfAborted();
+          const selected = readContextLines(cached.text, line, cached.offsets);
           if (!selected) throw invalid();
           return { kind: 'text', ...selected, highlightedLine: line, truncated: false };
         }
@@ -145,6 +155,7 @@ async function openEvidenceReview(filename) {
     return { metadata, read, close: async () => {
       if (closed) return;
       closed = true;
+      cached = null;
       const current = inFlight;
       current?.controller.abort();
       await current?.operation.catch(() => {});

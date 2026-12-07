@@ -42,6 +42,17 @@ test('byte cap counts UTF-8 and rejects oversized records with explicit truncati
   assert.deepEqual(store.toArray().map(entry => entry.raw), ['new']);
 });
 
+test('bounded tail preserves order after wraparound and is independent of clear and reuse', () => {
+  const store = createLogCaptureBuffer({ maxEntries: 5, maxBytes: 100 });
+  for (let n = 0; n < 8; n++) store.push({ raw: String(n) });
+  const old = store.toTailArray(3);
+  assert.deepEqual(old.map(e => e.raw), ['5', '6', '7']);
+  assert.deepEqual(store.toTailArray(0), []);
+  store.clear(); store.push({ raw: 'next' });
+  assert.deepEqual(old.map(e => e.raw), ['5', '6', '7']);
+  assert.deepEqual(store.toTailArray(3).map(e => e.raw), ['next']);
+});
+
 function captureHarness({ maxBytes } = {}) {
   const handlers = new Map();
   const timers = new Map();
@@ -162,6 +173,26 @@ test('byte-limited batches and backend state report discarded history even below
   assert.equal((await h.handlers.get('log:getState')()).truncated, false);
 });
 
+test('first complete stdout chunk bypasses the timer once; later chunks use the normal batching window', async () => {
+  const h = captureHarness();
+  const started = await h.api.startLogCapture({ deviceId: 'A' });
+  const out = h.processes[0].stdout;
+  out.write('fir');
+  assert.equal(h.batches().length, 0);
+  out.write('st\r\nsecond\n');
+  assert.deepEqual(h.batches()[0].entries.map(e => e.raw), ['first', 'second']);
+  assert.equal(h.batches()[0].captureId, started.captureId);
+  assert.equal(h.timers.size, 0);
+  out.write('third\n');
+  assert.equal(h.batches().length, 1); assert.equal(h.timers.size, 1);
+  const meta = await h.handlers.get('log:getState')({}, { metadataOnly: true });
+  assert.equal(Object.hasOwn(meta, 'entries'), false);
+  assert.equal(meta.running, true); assert.equal(meta.sourceIdentity, started.sourceIdentity);
+  assert.deepEqual((await h.handlers.get('log:getState')()).entries.map(e => e.raw), ['first', 'second', 'third']);
+  await h.api.stopLogCapture();
+  assert.deepEqual(h.batches()[1].entries.map(e => e.raw), ['third']);
+});
+
 test('capture stop flushes the tail and an old child exit cannot flush or stop its replacement', async () => {
   const h = captureHarness();
   await h.handlers.get('adb:startLog')({}, { deviceId: 'old-device' });
@@ -170,22 +201,23 @@ test('capture stop flushes the tail and an old child exit cannot flush or stop i
   await h.handlers.get('adb:startLog')({}, { deviceId: 'new-device' });
   const current = h.processes[1];
   current.stdout.write('10-21 12:00:00.000 1 2 I Tag: current\n');
+  current.stdout.write('10-21 12:00:00.000 1 2 I Tag: tail\n');
   old.emit('exit');
   assert.equal(h.api.getLogcatProc(), current);
-  assert.equal(h.batches().length, 0);
+  assert.equal(h.batches().length, 2);
   assert.equal(h.timers.size, 1);
   assert.equal(h.intervals.size, 1);
-  assert.equal(h.diagnosed.at(-1).index, 0);
+  assert.equal(h.diagnosed.at(-1).index, 1);
   await h.handlers.get('adb:stopLog')();
-  assert.equal(h.batches().length, 1);
-  assert.equal(h.batches()[0].entries[0].deviceId, 'new-device');
-  assert.equal(h.batches()[0].entries[0].message, 'current');
+  assert.deepEqual(h.batches().map(b => [b.deviceId, b.entries[0].message]), [
+    ['old-device', 'old'], ['new-device', 'current'], ['new-device', 'tail'],
+  ]);
   assert.equal(h.api.getLogcatProc(), null);
   assert.equal(h.timers.size, 0);
   assert.equal(h.intervals.size, 0);
   current.emit('exit');
   h.tick();
-  assert.equal(h.batches().length, 1);
+  assert.equal(h.batches().length, 3);
 });
 
 test('MCP capture uses the same bounded batcher and ignores an old process exit', async () => {
@@ -209,18 +241,19 @@ test('MCP capture uses the same bounded batcher and ignores an old process exit'
   await call('capture_start', { deviceId: 'TEST-DEVICE' });
   const old = h.processes[0];
   old.stdout.write('10-21 12:00:00.000 1 2 I Tag: mcp-tail\n');
-  assert.equal(h.batches().length, 0);
+  assert.equal(h.batches().length, 1);
   await call('capture_stop', {});
   assert.equal(h.batches()[0].entries[0].deviceId, 'TEST-DEVICE');
   await call('capture_start', { deviceId: 'TEST-DEVICE' });
   const current = h.processes[1];
   current.stdout.write('10-21 12:00:00.000 1 2 I Tag: replacement\n');
   old.emit('exit');
-  assert.equal(h.batches().length, 1);
+  assert.equal(h.batches().length, 2);
   assert.equal(h.api.getLogcatProc(), current);
-  assert.equal(h.timers.size, 1);
+  assert.equal(h.timers.size, 0);
   assert.equal((await h.handlers.get('log:getState')()).deviceId, 'TEST-DEVICE');
-  current.emit('exit');
+  current.emit('close', 0);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.batches().length, 2);
   assert.equal(h.batches()[1].entries[0].message, 'replacement');
   assert.equal(h.intervals.size, 0);

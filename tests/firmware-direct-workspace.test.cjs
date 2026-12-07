@@ -844,11 +844,12 @@ test('cold MTK never writes an unconfirmed, ambiguous, reassigned or cross-platf
   }
 });
 
-function coldRkFixture({ malformed = false, checkboxChecked = true, sessionReview = false, stagedDigest = 'c'.repeat(64) } = {}) {
+function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = false, sessionReview = fastRk,
+  stagedDigest = 'c'.repeat(64), ask } = {}) {
   const profiles = sessionReview ? sessionProfiles : legacyProfiles;
   const def = profiles.find(row => row.platform === 'rk');
-  const handlers = new Map(), calls = [], frame = {}, owner = {};
-  let inventory = { ok: true, adb: [], rk: [], mtk: [] }, scan, saved, cliReady = true;
+  const handlers = new Map(), calls = [], prompts = [], frame = {}, owner = {};
+  let inventory = { ok: true, adb: [], rk: [], mtk: [] }, scan, saved, cliReady = true, sourceCurrent = true, sealCurrent = true;
   const rk = { id: 'rk-device', location: 'PCIROOT(0)#USBROOT(0)#USB(2)', identity: 'rk-device', vid: '2207', pid: '350e',
     mode: 'loader', locationId: '10', label: 'fixture RK' };
   const fakeFlow = opts => createFirmwareDirectFlow({ ...opts, setTimer: next => { scan = next; return 1; }, clearTimer() {} });
@@ -859,7 +860,7 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, sessionRevie
     rkBindings: { read: async () => saved, remember: async value => { saved = value; return true; } },
     runAdb: async args => ({ ok: true, stdout: args[0] === 'devices' ?
       'List of devices attached\nrk-anchor device product:IFPD3576_Pro transport_id:3\n' : 'IFPD3576_Pro\nrk3576\n1\n' }),
-    ask: async () => { calls.push('confirm'); return { response: 1, checkboxChecked }; },
+    ask: async opts => { calls.push('confirm'); prompts.push(opts); return ask ? ask(opts) : { response: 1, checkboxChecked }; },
     backend: {
       inspect: async () => { calls.push('tool-verified'); return { ok: true, tool: { version: def.toolVersion } }; },
       listRk: async () => { calls.push('vendor-list'); return cliReady ? { ok: true, devices: inventory.rk } : { ok: false }; },
@@ -876,19 +877,32 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, sessionRevie
     targetProvider: { queryDirectUsb: async () => { calls.push('usb-checked'); return inventory; },
       reconcileRkTargets: rows => rows },
     firmware: {
-      prepareDirectFirmware: async () => ({ path: 'C:/update.img', chip: def.chip, sha256: 'c'.repeat(64),
-        contentSha256: 'd'.repeat(64), files: [{ path: 'C:/update.img', identity: 'fixture' }] }),
-      preflightFirmware: async () => { calls.push('structure'); return malformed ? { ok: false, code: 'unsupported-format' } : { ok: true, chip: def.chip }; },
-      prepareStagedDirectFirmware: async (_p, _f, { onProgress }) => {
-        calls.push('one-pass-staging'); onProgress({ copiedBytes: 5, totalBytes: 10 });
-        return { firmware: { path: 'C:/sealed/update.img', chip: def.chip, sha256: stagedDigest, contentSha256: def.contentSha256 }, release: () => calls.push('release') };
+      prepareDirectFirmware: async () => {
+        assert.equal(fastRk, false, 'fast selection must not hash the whole image');
+        return { path: 'C:/update.img', chip: def.chip, sha256: 'c'.repeat(64),
+          contentSha256: 'd'.repeat(64), files: [{ path: 'C:/update.img', identity: 'fixture' }] };
       },
-      revalidateDirectFirmware: async () => true,
+      ...(fastRk ? { prepareRkQuickReview: async selected => {
+        calls.push('quick-source');
+        return { path: selected, chip: malformed ? 'wrong-chip' : def.chip, files: [{ path: selected, identity: 'fixture' }] };
+      } } : {}),
+      preflightFirmware: async () => { calls.push('structure'); return malformed ? { ok: false, code: 'unsupported-format' } : { ok: true, chip: def.chip }; },
+      prepareStagedDirectFirmware: async (_p, selected, { onProgress, expectedSource }) => {
+        if (fastRk) assert.deepEqual(expectedSource.files, [{ path: selected, identity: 'fixture' }]);
+        calls.push('one-pass-staging'); onProgress({ copiedBytes: 5, totalBytes: 10 });
+        return { firmware: { path: 'C:/sealed/update.img', chip: def.chip, sha256: stagedDigest,
+          contentSha256: fastRk ? 'd'.repeat(64) : def.contentSha256, files: [{ path: 'C:/sealed/update.img', identity: 'sealed' }] },
+          release: () => calls.push('release') };
+      },
+      revalidateDirectFirmware: async record => record.path === 'C:/sealed/update.img' ? sealCurrent : sourceCurrent,
     },
   });
   const call = (verb, payload) => handlers.get('firmware:direct:' + verb)({ senderFrame: frame }, 'rk', payload);
   const id = api.rememberFile('rk', 'C:/update.img', frame);
-  return { call, calls, arm: extra => call('arm', { firmwareId: id, mode: 'upgrade', coldStart: true, ...extra }),
+  return { call, calls, prompts, select: name => api.rememberFile('rk', name, frame),
+    loseOwner: () => { owner.isDestroyed = () => true; },
+    setIntact: (source, sealed) => { sourceCurrent = source; sealCurrent = sealed; },
+    arm: extra => call('arm', { firmwareId: id, mode: 'upgrade', coldStart: true, ...extra }),
     validateFile: () => call('validate-file', { firmwareId: id }),
     reviewFile: () => call('review-file', { firmwareId: id, mode: 'upgrade' }),
     attach: platform => { inventory = { ...inventory, rk: platform === 'rk' ? [rk] : [],
@@ -898,6 +912,126 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, sessionRevie
     tick: async () => { scan?.(); await flush(); },
   };
 }
+
+test('RK fast selection is local only; A/B/A use independent tickets and wrong chip cannot arm', async () => {
+  const f = coldRkFixture({ fastRk: true });
+  assert.equal((await f.call('state')).rkFastReview, true);
+  const review = await f.validateFile();
+  assert.deepEqual(review, { ok: true, reviewRequired: true, modes: ['upgrade'], board: 'IFPD3576_Pro', quickReview: true });
+  assert.equal((await f.reviewFile()).code, 'flash-firmware-review-required');
+  const b = f.select('C:/other.img');
+  assert.equal((await f.call('validate-file', { firmwareId: b })).quickReview, true);
+  const a = f.select('C:/update.img');
+  assert.equal((await f.call('validate-file', { firmwareId: a })).quickReview, true);
+  assert.equal((await f.arm({ firmwareId: b })).ok, false);
+  assert.equal((await f.arm()).ok, false);
+  assert.deepEqual(f.calls, Array(3).fill('quick-source'));
+  const wrong = coldRkFixture({ fastRk: true, malformed: true });
+  assert.equal((await wrong.validateFile()).code, 'flash-profile-no-match');
+  assert.equal((await wrong.arm()).ok, false);
+  assert.deepEqual(wrong.calls, ['quick-source']);
+});
+
+test('RK fast review seals once, prompts for the exact image SHA then separately confirms target on both start paths', async () => {
+  for (const coldStart of [true, false]) {
+    const f = coldRkFixture({ fastRk: true });
+    await f.validateFile();
+    if (!coldStart) f.attach('adb');
+    await f.arm({ coldStart });
+    await flush();
+    assert.equal((await f.call('state')).job.phase, 'waiting');
+    assert.equal(f.prompts.length, coldStart ? 1 : 2);
+    assert.ok(f.prompts[0].checkboxLabel);
+    assert.match(f.prompts[0].detail, /IFPD3576_Pro/);
+    assert.match(f.prompts[0].detail, /update\.img/);
+    assert.match(f.prompts[0].detail, /d{64}/);
+    assert.doesNotMatch(f.prompts[0].detail, /c{64}/);
+    assert.ok(f.calls.indexOf('one-pass-staging') < f.calls.indexOf('confirm'));
+    assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'));
+    f.attach('rk');
+    await f.tick();
+    if (coldStart) {
+      const job = (await f.call('state')).job;
+      assert.equal(job.phase, 'choice-required');
+      await f.call('choose', { jobId: job.id, targetId: job.candidates[0].id });
+    }
+    await flush();
+    assert.equal(f.calls.filter(v => v === 'one-pass-staging').length, 1);
+    assert.equal(f.prompts.length, 2);
+    assert.ok(f.calls.lastIndexOf('confirm') < f.calls.indexOf('chip-checked'));
+    assert.ok(f.calls.indexOf('chip-checked') < f.calls.indexOf('write'));
+    assert.equal(f.calls.filter(v => v === 'release').length, 1);
+  }
+});
+
+test('RK changes or cancellation during sealed review never authorize hardware, and retry asks again', async () => {
+  for (const action of ['unchecked', 'reselect', 'cancel', 'owner-lost', 'changed-source', 'changed-seal']) {
+    let answer;
+    const f = coldRkFixture({ fastRk: true, ask: () => new Promise(resolve => { answer = resolve; }) });
+    await f.validateFile();
+    await f.arm();
+    await flush();
+    const job = (await f.call('state')).job;
+    assert.equal(job.phase, 'confirming');
+    if (action === 'reselect') f.select('C:/other.img');
+    if (action === 'cancel') await f.call('cancel', job.id);
+    if (action === 'owner-lost') f.loseOwner();
+    if (action.startsWith('changed')) f.setIntact(action !== 'changed-source', action !== 'changed-seal');
+    answer({ response: 1, checkboxChecked: action !== 'unchecked' });
+    await flush();
+    const end = (await f.call('state')).job;
+    assert.equal(end.phase, action.startsWith('changed') ? 'failed' : 'cancelled', action);
+    if (action.startsWith('changed')) assert.equal(end.code, 'flash-firmware-changed');
+    assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'));
+    assert.equal(f.calls.filter(v => v === 'release').length, 1);
+    if (action === 'unchecked') {
+      await f.arm(); await flush();
+      assert.equal(f.prompts.length, 2);
+      assert.equal((await f.call('state')).job.phase, 'confirming');
+      answer({ response: 0 }); await flush();
+      assert.equal(f.calls.filter(v => v === 'release').length, 2);
+    }
+  }
+});
+
+test('RK refuses a replaced source before staging and a changed sealed image after target selection', async () => {
+  const f = coldRkFixture({ fastRk: true });
+  await f.validateFile();
+  f.setIntact(false, true);
+  await f.arm(); await flush();
+  assert.equal((await f.call('state')).job.code, 'flash-firmware-changed');
+  assert.equal(f.calls.includes('one-pass-staging'), false);
+  f.setIntact(true, true);
+  await f.validateFile();
+  await f.arm(); await flush();
+  f.attach('rk'); await f.tick();
+  const choice = (await f.call('state')).job;
+  f.setIntact(true, false);
+  await f.call('choose', { jobId: choice.id, targetId: choice.candidates[0].id });
+  await flush();
+  assert.equal((await f.call('state')).job.code, 'flash-plan-changed');
+  assert.equal(f.calls.filter(v => v === 'release').length, 1);
+  assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'));
+});
+
+test('declining RK target confirmation releases that seal; another start requires new trust', async () => {
+  let i = 0;
+  const f = coldRkFixture({ fastRk: true, ask: () => ({ response: ++i === 2 ? 0 : 1, checkboxChecked: true }) });
+  await f.validateFile();
+  await f.arm(); await flush();
+  f.attach('rk'); await f.tick();
+  const choice = (await f.call('state')).job;
+  await f.call('choose', { jobId: choice.id, targetId: choice.candidates[0].id }); await flush();
+  assert.equal((await f.call('state')).job.phase, 'cancelled');
+  assert.equal(f.calls.filter(v => v === 'release').length, 1);
+  assert.equal(f.calls.includes('write'), false);
+  f.attach(null);
+  await f.arm(); await flush();
+  assert.equal(f.prompts.length, 3);
+  assert.match(f.prompts[2].detail, /d{64}/);
+  assert.equal(f.calls.filter(v => v === 'one-pass-staging').length, 2);
+  await f.call('cancel', (await f.call('state')).job.id);
+});
 
 test('RK cold waits without ADB and chooses only its live Loader, then runs one confirmation and guarded write', async () => {
   const f = coldRkFixture();

@@ -7,7 +7,7 @@ import SerialSendPanel from './SerialSendPanel';
 import SerialSelfCheck, { SerialSelfCheckButton } from './SerialSelfCheck.jsx';
 import AiContextButton from './AiContextButton';
 import { appendSerialHistory, defaultSerialPreferences, normalizePreferences, readSerialHistory, readSerialPreferences, saveSerialPreferences } from '../shared/serialSettings';
-import { applySerialWorkspaceDelta, applySerialWorkspaceSnapshot, createSerialDiscovery, emptySerialWorkspaces, readSerialWorkspace, SERIAL_WORKSPACES, updateSerialWorkspace } from '../shared/serialWorkspace';
+import { applySerialWorkspaceDelta, applySerialWorkspaceSnapshot, createSerialDiscovery, emptySerialWorkspaces, readSerialWorkspace, reconcileSerialSendReceipt, SERIAL_WORKSPACES, updateSerialWorkspace } from '../shared/serialWorkspace';
 import { isDarkTheme } from '../shared/theme';
 import { readSerialTerminalStyle, saveSerialTerminalStyle } from '../shared/serialTerminalStyle';
 import SerialSchemeControls from './SerialSchemeControls';
@@ -66,6 +66,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
   const handledWorkset = useRef('');
   const actionRef = useRef({ rs232: null, terminal: null });
   const aliveRef = useRef(false);
+  const receiptCheck = useRef({ timer: null, receipt: null });
   const refreshRef = useRef(null);
   const snapshotRef = useRef(null);
   const preferencesRef = useRef(preferences);
@@ -155,6 +156,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
 
   useEffect(() => {
     aliveRef.current = true;
+    const check = receiptCheck.current;
     let disposed = false;
     let timer;
     let subscriptionGeneration = 0;
@@ -235,6 +237,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     return () => {
       disposed = true;
       aliveRef.current = false;
+      clearTimeout(check.timer); check.timer = null; check.receipt = null;
       subscriptionGeneration++;
       clearInterval(timer);
       discovery.dispose();
@@ -305,6 +308,16 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     if (target.status !== 'connected' || !target.sessionId || target.sending || actionRef.current.rs232) return;
     const result = await act('rs232', 'send', () => window.electronAPI.serialSend({ workspace: 'rs232', ...message, sessionId: target.sessionId }));
     if (!result?.success) return;
+    if (aliveRef.current && result.receipt?.sessionId === target.sessionId) {
+      // IPC events and invoke replies can be observed in either order. Allow a normal batch before repairing a gap.
+      const check = receiptCheck.current;
+      check.receipt = result.receipt;
+      if (check.timer === null) check.timer = setTimeout(() => {
+        check.timer = null;
+        const receipt = check.receipt; check.receipt = null;
+        if (aliveRef.current && !document.hidden) setSnapshots(current => reconcileSerialSendReceipt(current, receipt));
+      }, 200);
+    }
     try {
       const nextHistory = appendSerialHistory(message);
       if (aliveRef.current) setHistory(nextHistory);

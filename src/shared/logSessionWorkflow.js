@@ -20,7 +20,7 @@ export async function saveBeforeRestore({ snapshot, id, requestId, expectedSourc
   if (!result?.ok) throw new Error(result?.error || tr('会话读取失败，当前内容未替换。'));
   if (!isCurrent()) return null;
   if (result.sourceIdentity && typeof api.logGetState === 'function') {
-    const actual = await api.logGetState();
+    const actual = await api.logGetState({ metadataOnly: true });
     if (!isCurrent()) return null;
     if (actual?.sourceIdentity !== result.sourceIdentity) throw new Error(tr('日志来源已变化，未恢复会话；当前内容保持不变。'));
   }

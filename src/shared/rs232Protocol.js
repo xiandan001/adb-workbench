@@ -49,20 +49,33 @@ function tokensFor(template, isTcl) {
   return tokens;
 }
 
-export function listProtocolCommands(preferences = defaultProtocolPreferences()) {
-  const current = normalizeProtocolPreferences(preferences), removed = new Set(current.removed), overrides = new Map(current.overrides.map(entry => [entry.id, entry]));
-  const materialize = (base, override) => {
-    const command = { ...(base ? structuredClone(base) : {}), ...override };
-    command.builtin = Boolean(base); command.modified = Boolean(override);
-    command.needsReview = !base || base.needsReview || command.template !== base.template || Boolean(command.parameterOverrides?.length);
-    command.referenceOnly = base?.referenceOnly === true; command.reviewed = override?.reviewed === true;
-    if (!base && /^AA(?:\s|$)/iu.test(command.template.trim())) command.protocol = 'tcl';
-    if (!base || command.name !== base.name) delete command.labels;
-    if (!base || command.template !== base.template) delete command.parameters;
-    return command;
-  };
-  return [...catalogCommands.filter(base => !removed.has(base.id)).map(base => materialize(base, overrides.get(base.id))),
-    ...current.overrides.filter(entry => !builtins.has(entry.id)).map(entry => materialize(null, entry))];
+function materialize(base, override) {
+  const command = { ...base, ...override };
+  command.builtin = Boolean(base); command.modified = Boolean(override);
+  command.needsReview = !base || base.needsReview || command.template !== base.template || Boolean(command.parameterOverrides?.length);
+  command.referenceOnly = base?.referenceOnly === true; command.reviewed = override?.reviewed === true;
+  if (!base && /^AA(?:\s|$)/iu.test(command.template.trim())) command.protocol = 'tcl';
+  if (!base || command.name !== base.name) delete command.labels;
+  if (!base || command.template !== base.template) delete command.parameters;
+  return command;
+}
+
+let defaultView;
+export const builtinProtocolCommand = id => builtins.get(id);
+export function protocolCommandView(preferences = defaultProtocolPreferences()) {
+  const current = normalizeProtocolPreferences(preferences);
+  // Catalog children are already frozen. Cache only static built-ins, never mutable preferences.
+  defaultView ??= Object.freeze(catalogCommands.map(base => Object.freeze(materialize(base))));
+  if (!current.overrides.length && !current.removed.length) return defaultView;
+  const removed = new Set(current.removed), overrides = new Map(current.overrides.map(entry => [entry.id, entry]));
+  return Object.freeze([...defaultView.filter(base => !removed.has(base.id)).map(base => overrides.has(base.id)
+    ? freeze(materialize(builtins.get(base.id), overrides.get(base.id))) : base),
+  ...current.overrides.filter(entry => !builtins.has(entry.id)).map(entry => freeze(materialize(null, entry)))]);
+}
+
+export function listProtocolCommands(preferences) {
+  // Older callers own their nested command objects and can safely edit them.
+  return structuredClone(protocolCommandView(preferences));
 }
 
 function protocolParameters({ base, template, isTcl, overrides }, tokens) {

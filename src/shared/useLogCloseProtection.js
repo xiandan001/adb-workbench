@@ -40,7 +40,7 @@ export default function useLogCloseProtection({ documentId, sourceIdentity = '',
     await current.onStop?.({ captureId: identity?.captureId, deviceId: identity?.deviceId, sourceIdentity: current.sourceIdentity });
     if (!stillCurrent(value)) throw new Error(tr('日志内容已切换，关闭操作已取消；当前内容保持不变。'));
     let snapshot = latest.current.getSnapshot('loaded');
-    const actual = await window.electronAPI.logGetState();
+    const actual = await window.electronAPI.logGetState(current.paused ? { metadataOnly: true } : undefined);
     if (!stillCurrent(value) || actual?.source !== snapshot.source || actual?.deviceId !== snapshot.deviceId
       || current.sourceIdentity && actual.sourceIdentity !== current.sourceIdentity
       || identity?.source === 'realtime' && identity.captureId && actual.captureId !== identity.captureId) throw new Error(tr('日志内容已切换，关闭操作已取消；当前内容保持不变。'));

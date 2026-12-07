@@ -185,7 +185,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
     if (result?.ok && result.reviewRequired === true) {
       const eligible = modes.filter(value => reviewModes[type]?.has(value));
       const fingerprint = fingerprintOf(result);
-      const quickReview = type === 'mtk' && result.quickReview === true;
+      const quickReview = result.quickReview === true;
       if (eligible.length && (quickReview || fingerprint) && typeof result.board === 'string' && result.board.trim()) {
         verification = {
           phase: 'review-required', modes: eligible, board: result.board, ...(quickReview ? { quickReview: true } : { fingerprint }),
@@ -202,7 +202,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
 
   async function reviewPickedFile(api, type, mode, options) {
     const file = states[type]?.file;
-    const checkOnly = type === 'mtk' && options?.checkOnly === true;
+    const checkOnly = options?.checkOnly === true;
     const scope = reviewScope.current, ticket = recentRequest.current[type];
     const current = () => alive.current && scope?.active && scope.platform === type && reviewScope.current === scope &&
       recentRequest.current[type] === ticket;

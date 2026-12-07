@@ -128,21 +128,25 @@ function parseSavedProfiles(stdout) {
 }
 
 function commandFailure(result, fallback) {
-  if (result?.code === 'DEVICE_UNAVAILABLE' || result?.code === 'READ_ONLY' || result?.code === 'UNSUPPORTED') return result.code;
+  if (result?.code === 'DEVICE_UNAVAILABLE' || result?.code === 'READ_ONLY' || result?.code === 'UNSUPPORTED' || result?.code === 'STATUS_FAILED') return result.code;
   if (UNSUPPORTED_COMMAND.test(result?.stdout || '') || UNSUPPORTED_COMMAND.test(result?.stderr || '')) return 'UNSUPPORTED';
   return result?.ok === true ? '' : fallback;
 }
 
 function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSavedWifi, openWifiSettings, readWifiConnectivity, readWifiPasswordState, sleep = delay }) {
   const pending = new Set();
+  // The connected details panel opens just after the first status event. Keep only
+  // its parsed link, for one matching read; never cache a write permission or a password.
+  let openingLink = null;
 
   async function withTarget(args, writable, fallback, action) {
     const deviceId = args?.deviceId;
     if (typeof deviceId !== 'string' || !deviceId || deviceId.length > 255 || CONTROL.test(deviceId)) return failures('DEVICE_UNAVAILABLE');
     if (writable && pending.has(deviceId)) return failures('BUSY');
-    if (writable) pending.add(deviceId);
+    if (writable) { pending.add(deviceId); openingLink = null; }
     try {
-      const target = await resolveTarget(deviceId);
+      const target = await resolveTarget(deviceId, { writable });
+      if (target?.code === 'STATUS_FAILED') return failures('STATUS_FAILED');
       if (!target || target.id !== deviceId) return failures('DEVICE_UNAVAILABLE');
       if (writable && target.canWrite !== true) return failures('READ_ONLY');
       return await action(target);
@@ -154,28 +158,32 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
     }
   }
 
-  async function readStatus(target, withLink = false) {
-    const result = await runWifi(target, ['status']);
-    const code = commandFailure(result, 'UNSUPPORTED');
+  async function readStatus(target, withLink = false, foreground = false) {
+    const result = await runWifi(target, ['status'], { foreground });
+    const code = commandFailure(result, 'STATUS_FAILED');
     if (code) return failures(code);
     const status = parseStatus(result.stdout || '');
-    if (!status) return failures('UNSUPPORTED');
+    if (!status) return failures('STATUS_FAILED');
     const response = { ok: true, canWrite: target.canWrite === true, ...status };
     if (withLink && status.connectionKnown && status.ssid) response.link = readStatusLink(result.stdout, status);
     return response;
   }
 
   async function readDetails(target) {
-    const before = await readStatus(target, true);
+    const first = openingLink;
+    const reuse = first && first.id === target.id && target.transportId && first.transportId === target.transportId &&
+      performance.now() - first.at < 1500 && !pending.has(target.id);
+    openingLink = null;
+    const before = reuse ? first.status : await readStatus(target, true, true);
     if (!before.ok) return before;
     if (!before.link) return failures(before.connectionKnown ? 'NOT_CONNECTED' : 'DETAILS_FAILED');
     const basic = { ok: true, details: before.link.details };
     if (!before.link.details.bssid || !readWifiConnectivity) return basic;
     let result;
-    try { result = await readWifiConnectivity(target); } catch { return basic; }
+    try { result = await readWifiConnectivity(target); } catch { /* basic status is still available */ }
     if (result?.code === 'DEVICE_UNAVAILABLE') return failures(result.code);
     const extra = result?.ok && readCurrentNetworkLink(result.stdout || '', before.link);
-    if (!extra) return basic;
+    if (!extra && !reuse) return basic;
     const after = await readStatus(target, true);
     if (!after.ok) return after;
     if (!after.link) return failures(after.connectionKnown ? 'NOT_CONNECTED' : 'DETAILS_FAILED');
@@ -183,17 +191,17 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
     return { ok: true, details: { ...after.link.details, ...extra } };
   }
 
-  async function listScanResults(target) {
-    const result = await runWifi(target, ['list-scan-results']);
+  async function listScanResults(target, foreground = false) {
+    const result = await runWifi(target, ['list-scan-results'], { foreground });
     const code = commandFailure(result, 'SCAN_FAILED');
     if (code) return failures(code);
     const scan = parseScanResults(result.stdout || '');
     return scan ? { ok: true, ...scan } : failures('SCAN_FAILED');
   }
 
-  async function listSavedProfiles(target) {
+  async function listSavedProfiles(target, foreground = false) {
     try {
-      const result = await runWifi(target, ['list-networks']);
+      const result = await runWifi(target, ['list-networks'], { foreground });
       const code = commandFailure(result, 'SAVED_NETWORK_UNAVAILABLE');
       const profiles = code ? null : parseSavedProfiles(result.stdout || '');
       if (!profiles) return failures(code === 'DEVICE_UNAVAILABLE' ? code : 'SAVED_NETWORK_UNAVAILABLE');
@@ -203,10 +211,12 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
     }
   }
 
-  async function markSavedNetworks(target, networks) {
-    if (!networks.length) return networks;
-    const saved = await listSavedProfiles(target);
+  function annotateSavedNetworks(networks, saved) {
     return saved.ok ? networks.map(network => saved.profiles.get(`${network.security}\0${network.ssid}`) ? { ...network, saved: true } : network) : networks;
+  }
+
+  async function markSavedNetworks(target, networks) {
+    return networks.length ? annotateSavedNetworks(networks, await listSavedProfiles(target)) : networks;
   }
 
   async function confirmNetwork(target, ssid, security) {
@@ -245,7 +255,24 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
   }
 
   return {
-    status: args => withTarget(args, false, 'DEVICE_UNAVAILABLE', readStatus),
+    view: (args, onStatus) => withTarget(args, false, 'STATUS_FAILED', async target => {
+      const { link, ...status } = await readStatus(target, true, true);
+      if (!status.ok || !status.enabled) return status;
+      if (link?.details.bssid && target.transportId && readWifiConnectivity && !pending.has(target.id)) {
+        openingLink = { id:target.id, transportId:target.transportId, at:performance.now(), status:{...status,link} };
+      }
+      onStatus?.(status);
+      try {
+        const scan = await listScanResults(target, true);
+        if (!scan.ok) return scan.code === 'DEVICE_UNAVAILABLE' ? scan : { ...status, scanError: scan.code };
+        if (!scan.networks.length) return { ...status, networks: [] };
+        onStatus?.({ ...status, networks: scan.networks });
+        const saved = await listSavedProfiles(target, true);
+        if (saved.code === 'DEVICE_UNAVAILABLE') return saved;
+        return { ...status, networks: annotateSavedNetworks(scan.networks, saved) };
+      } catch { return { ...status, scanError: 'SCAN_FAILED' }; }
+    }),
+    status: args => withTarget(args, false, 'STATUS_FAILED', target => readStatus(target, false, true)),
     details: args => withTarget(args, false, 'DETAILS_FAILED', readDetails),
     openSettings: args => withTarget(args, true, 'UNSUPPORTED', async target => {
       const code = commandFailure(await openWifiSettings?.(target), 'UNSUPPORTED');

@@ -10,7 +10,7 @@ import AiOutboundPreviewHost from './AiOutboundPreviewHost';
 import LogFilterHandoff from './LogFilterHandoff';
 import useLogWorksetMemory from '../shared/useLogWorksetMemory';
 import { captureLogMarker, logEntryIdentity, MAX_LOG_MARKERS } from '../shared/logMarkers';
-import { appendLogWindow, boundLogWindow, createLogBatchBuffer } from '../shared/logStream';
+import { appendLogWindow, boundLogWindow, createLogBatchBuffer, LOG_VIEW_LIMIT } from '../shared/logStream';
 // 日志诊断规则库面板
 import DiagnosticRuleLibrary from './DiagnosticRuleLibrary';
 import LogWorkbenchToolbar from './LogWorkbenchToolbar.jsx';
@@ -133,12 +133,16 @@ export default function LogAnalyzer({ theme }) {
   const [devices, setDevices] = useState([]);
   const [deviceId, setDeviceId] = useState('');
   const [running, setRunning] = useState(false);
+  const [deviceClearable, setDeviceClearable] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
+  const [startingCapture, setStartingCapture] = useState(false);
   // runningRef: 在事件回调（useEffect 内）中同步读取捕获状态，判断是否应切换到 clean 状态
   const runningRef = useRef(false);
   const captureSessionRef = useRef({ captureId: '', deviceId: '', source: 'realtime' });
   const [source, setSource] = useState('realtime');
   const [entries, setEntries] = useState([]);
   const logBatchBufferRef = useRef(null);
+  const awaitingLogPaint = useRef(null);
   const markerContextRef = useRef({ entries: [], deviceId: '', count: 0 });
   const loadedWindowRef = useRef([]);
   const [truncated, setTruncated] = useState(false);
@@ -435,10 +439,11 @@ export default function LogAnalyzer({ theme }) {
   }, [applyContext]);
 
   const restoreSession = (session, response) => {
+    setDeviceClearable(false);
     const restoredId = crypto.randomUUID();
     const identity = typeof response?.sourceIdentity === 'string' ? response.sourceIdentity : '';
     sourceEventRevision.current++;
-    logBatchBufferRef.current?.reset();
+    awaitingLogPaint.current = null; logBatchBufferRef.current?.reset();
     aiStreamEpochRef.current += 1;
     aiHistoryReadOnlyRef.current = session.aiTurns.length > 0;
     searchSessionRef.current += 1;
@@ -560,11 +565,29 @@ export default function LogAnalyzer({ theme }) {
   const queryScopeKey = documentId + (smartSearching || smartSearchResult ? ':search:' + searchViewId : ':loaded');
   const viewEngine = useLogViewEngine({ entries: viewSource, filter: deferredFilter, timeRange, paused, scopeKey: queryScopeKey,
     rules: autoDiagnoseEnabled ? enabledRules : [] });
+  const deferLogDisplay = useRef(false);
+  useLayoutEffect(() => {
+    deferLogDisplay.current = viewEngine.pending && !paused && viewSource === entries;
+  }, [viewEngine.pending, paused, viewSource, entries]);
+  useLayoutEffect(() => {
+    const target = awaitingLogPaint.current;
+    if (!target) return;
+    const release = () => { if (awaitingLogPaint.current === target) awaitingLogPaint.current = null; };
+    if (paused || viewEngine.error || viewSource !== entries) { release(); return; }
+    if (viewEngine.windowRows !== target) return; // Old/empty worker reply, not the admitted prefix.
+    if (!viewEngine.rows.length || document.visibilityState === 'hidden') { release(); return; }
+    let task;
+    const frame = requestAnimationFrame(() => { task = setTimeout(release, 0); });
+    const fallback = setTimeout(release, 150); // Background/minimized windows may not receive a frame.
+    return () => { cancelAnimationFrame(frame); clearTimeout(task); clearTimeout(fallback); };
+  }, [entries, paused, viewSource, viewEngine.error, viewEngine.rows, viewEngine.windowRows]);
   const filtered = viewEngine.rows, counts = viewEngine.counts;
   const sourceTransitionBusy = loading || importState?.status === 'reading';
   const queryBlocked = sourceTransitionBusy || viewEngine.selectionPending || Boolean(viewEngine.error) || deferredFilter !== filter || filterTextInput !== (filter.text || '');
   const analysisBlocked = queryBlocked || !conversationReady;
   const snapshotTruncated = truncated || viewEngine.omittedRows > 0 || Boolean(smartSearching || smartSearchResult);
+  const clearTargetId = deviceClearable && source === 'realtime' && !restoredSessionName && deviceId === captureDeviceId &&
+    devices.some(row => row.id === deviceId && row.status === 'device') ? captureDeviceId : '';
   const documentKey = useMemo(() => logDocumentKey({ documentId, entries, markers, aiTurns, aiRevision, filter, buffers: scopeBuffers, timeRange }),
     [documentId, entries, markers, aiTurns, aiRevision, filter, scopeBuffers, timeRange]);
   const hasUnsaved = Boolean(entries.length || markers.length || aiTurns.length) && documentKey !== savedDocumentKey;
@@ -573,7 +596,7 @@ export default function LogAnalyzer({ theme }) {
   useLayoutEffect(() => {
     latestDocument.current = { name: restoredSessionName || tr('日志分析 {0}', { 0: new Date().toLocaleString(getLocale()) }), documentId, documentKey, hasUnsaved, aiRevision,
       entries, windowRows: viewEngine.windowRows, filtered, source, sourceIdentity, sourceLabel, deviceId: captureDeviceId, filter: { ...filter, text: filterTextInput || undefined },
-      buffers: scopeBuffers, aiTurns: aiTurnsRef.current, evidence, markers, timeRange, truncated: snapshotTruncated, paused, selectedIssue, queryBlocked };
+      buffers: scopeBuffers, aiTurns: aiTurnsRef.current, evidence, markers, timeRange, truncated: snapshotTruncated, paused, selectedIssue, queryBlocked, clearTargetId };
   });
   const close = useLogCloseProtection({ documentId, sourceIdentity, reviewKey, dirty: hasUnsaved, ready: initialLogStateLoaded, getSnapshot,
     getCaptureIdentity: () => captureSessionRef.current, onStop: stopCaptureAndImport, onStopAi: stopAllAnalysis,
@@ -717,11 +740,12 @@ export default function LogAnalyzer({ theme }) {
   useEffect(() => {
     let disposed = false;
     mountedRef.current = true;
-    const batchBuffer = createLogBatchBuffer(({ entries: batch, truncated: batchTruncated }) => {
-      const previous = loadedWindowRef.current, rows = appendLogWindow(previous, batch);
+    const batchBuffer = createLogBatchBuffer(({ entries: batch, truncated: batchTruncated, replaceWindow }, paced) => {
+      const previous = replaceWindow ? [] : loadedWindowRef.current, rows = appendLogWindow(previous, batch);
       if (batchTruncated || rows.length < previous.length + batch.length) setTruncated(true);
+      awaitingLogPaint.current = paced ? rows : null;
       loadedWindowRef.current = rows; setEntries(rows);
-    });
+    }, { deferDisplay: () => deferLogDisplay.current || awaitingLogPaint.current !== null });
     logBatchBufferRef.current = batchBuffer;
 
     let hydratingPackets = { key: '', rows: [], truncated: false };
@@ -753,8 +777,14 @@ export default function LogAnalyzer({ theme }) {
         if (importFlightRef.current && !importRequestRef.current) { pendingImportReset.current = payload; return; }
         if (!importRequestRef.current || payload.requestId !== importRequestRef.current) return;
       }
-      sourceEventRevision.current++; batchBuffer.reset(); hydratingPackets = { key: '', rows: [], truncated: false };
-      if (payload.reason !== 'cleared') resetAnalysis();
+      sourceEventRevision.current++; awaitingLogPaint.current = null;
+      if (payload.reason === 'capture-started' && payload.source === 'realtime') batchBuffer.beginCapture();
+      else batchBuffer.reset();
+      hydratingPackets = { key: '', rows: [], truncated: false };
+      if (payload.reason === 'cleared') {
+        // Finished searches are also list sources; their old rows must not survive a clear.
+        setSmartSearchResult(null); setSmartSearchIncremental([]); setSmartSearchMatchedIds(new Set());
+      } else { resetAnalysis(); setDeviceClearable(false); }
       const bounded = boundLogWindow(payload.entries || []), rows = bounded.entries, identity = typeof payload.sourceIdentity === 'string' ? payload.sourceIdentity : '';
       captureSessionRef.current = { source: payload.source, deviceId: payload.deviceId || '', captureId: payload.captureId || '', sourceIdentity: identity, buffers: payload.buffers || [] };
       const requested = startingSettings.current?.deviceId === payload.deviceId ? startingSettings.current : null;
@@ -792,12 +822,14 @@ export default function LogAnalyzer({ theme }) {
         if (!state || !['realtime', 'file'].includes(state.source)) throw new Error(tr('日志状态读取失败，请重试；当前内容保持不变。'));
         const identity = typeof state.sourceIdentity === 'string' ? state.sourceIdentity : '';
         captureSessionRef.current = { source: state.source, deviceId: state.deviceId || '', captureId: state.captureId || '', sourceIdentity: identity, buffers: state.buffers || [] };
+        setDeviceClearable(state.canClearBoth === true);
         const actualBuffers = Array.isArray(state.buffers) ? state.buffers : state.source === 'file' ? [] : compatibleFor(state.deviceId || '', readTargetView(state.deviceId || '', state.source).buffers);
         setScopeBuffers(actualBuffers);
         if (state.source === 'realtime' && state.deviceId) { setBuffers(actualBuffers); preparedBufferTarget.current = state.deviceId; }
         setSource(state.source); setCaptureDeviceId(state.deviceId || ''); setSourceIdentity(identity);
         setRunning(state.running === true); runningRef.current = state.running === true;
         if (state.deviceId) setDeviceId(state.deviceId);
+        awaitingLogPaint.current = null;
         const bounded = boundLogWindow(state.entries || []), rows = bounded.entries;
         setEntries(rows); loadedWindowRef.current = rows; setTruncated(state.truncated === true || bounded.omittedRows > 0);
         setSourceLabel(state.sourceLabel || (state.source === 'file' ? state.import?.fileName || tr('日志文件') : state.deviceId ? tr('设备 {0}', { 0: state.deviceId }) : ''));
@@ -818,6 +850,7 @@ export default function LogAnalyzer({ theme }) {
         const current = captureSessionRef.current;
         if (value.source !== 'realtime' || current.source !== 'realtime' || value.captureId !== current.captureId || value.deviceId !== current.deviceId
           || value.sourceIdentity && current.sourceIdentity && value.sourceIdentity !== current.sourceIdentity) return;
+        if (typeof value.canClearBoth === 'boolean') setDeviceClearable(value.canClearBoth);
         runningRef.current = value.running === true; setRunning(value.running === true);
         if (value.omittedLines) { setTruncated(true); setNote(tr('已跳过 {0} 条超长日志，当前显示与归档可能不完整。', { 0: value.omittedLines })); }
         if (!value.running) { setNote(value.error || tr('日志采集已结束。')); setNoteType(value.error ? 'error' : 'info'); }
@@ -834,7 +867,9 @@ export default function LogAnalyzer({ theme }) {
         const current = captureSessionRef.current;
         if (current.source !== payload.source || current.captureId !== payload.captureId || current.deviceId !== payload.deviceId
           || payload.sourceIdentity && current.sourceIdentity && payload.sourceIdentity !== current.sourceIdentity) return;
+        const firstPacket = !loadedWindowRef.current.length && payload.entries?.length > 0;
         batchBuffer.push(payload);
+        if (firstPacket && !batchBuffer.isCapture) batchBuffer.flush();
       });
       listen('onLogImportState', value => {
         if (ignoredImports.current.has(value.requestId)) return;
@@ -1036,7 +1071,7 @@ export default function LogAnalyzer({ theme }) {
       mountedRef.current = false; aiStreamEpochRef.current++;
       if (refreshLogStateRef.current === loadInitialState) refreshLogStateRef.current = null;
       if (commitResetRef.current === commitReset) commitResetRef.current = null;
-      batchBuffer.reset();
+      awaitingLogPaint.current = null; batchBuffer.reset();
       if (logBatchBufferRef.current === batchBuffer) logBatchBufferRef.current = null;
       logListenersRef.current.forEach(off => off && off());
       aiListenersRef.current.forEach(off => off && off());
@@ -1113,9 +1148,12 @@ export default function LogAnalyzer({ theme }) {
     try { const values = await window.electronAPI?.adbListDevices?.(); if (mountedRef.current && Array.isArray(values)) setDevices(values.map(device => ({ ...device, status: 'device', label: device.model ? device.model + ' · ' + device.id : device.id }))); }
     catch (failure) { setNote(failure.message); setNoteType('error'); }
   }
-  function changeText(value) {
+  function changeText(value, phase) {
     filterTouched.current = true; setFilterTextInput(value); clearTimeout(filterDebounceRef.current);
-    filterDebounceRef.current = setTimeout(() => setFilter(previous => ({ ...previous, text: value || undefined })), 300);
+    if (phase === 'composing') return;
+    const commit = () => setFilter(previous => previous.text === (value || undefined) ? previous : { ...previous, text: value || undefined });
+    if (phase === 'commit' || !value) commit();
+    else filterDebounceRef.current = setTimeout(commit, 150);
   }
   function resetFilters() { clearTimeout(filterDebounceRef.current); setFilter(emptyFilter); setFilterTextInput(''); setTimeRange({ kind: 'all' }); }
   function toggleBuffer(id) {
@@ -1175,7 +1213,7 @@ export default function LogAnalyzer({ theme }) {
     try {
       if (!await confirmReplacement(tr('开始新的日志抓取'))) return;
       startFlightRef.current = true; const operation = ++sourceActionEpoch.current;
-      setLoading(true); setNote(tr('启动中…'));
+      setLoading(true); setStartingCapture(true); setNote(tr('启动中…'));
       const saved = readTargetView(target, 'realtime'), prepared = preparedContext.current?.deviceId === target ? preparedContext.current : null;
       const sameScope = source === 'realtime' && (!captureDeviceId || captureDeviceId === target);
       const nextFilter = prepared?.filter || (sameScope ? normalizeLogFilter(filter) : saved.hasSavedView ? saved.filter : {});
@@ -1186,13 +1224,17 @@ export default function LogAnalyzer({ theme }) {
       const response = await window.electronAPI.adbStartLog(request);
       if (!mountedRef.current || operation !== sourceActionEpoch.current) return;
       if (!response?.ok) throw new Error(response?.error || tr('日志启动失败，请检查所选设备连接和调试授权。'));
-      const actual = await window.electronAPI.logGetState();
+      const actual = await window.electronAPI.logGetState({ metadataOnly: true });
       if (!mountedRef.current || operation !== sourceActionEpoch.current) return;
       if (!actual.running || actual.captureId !== response.captureId || actual.deviceId !== target) throw new Error(actual.captureError || tr('日志采集未能持续运行，请检查所选设备。'));
       captureSessionRef.current = { captureId: response.captureId, deviceId: target, source: 'realtime', sourceIdentity: actual.sourceIdentity || '' };
+      setDeviceClearable(actual.canClearBoth === true);
       setSourceIdentity(actual.sourceIdentity || ''); setRunning(true); runningRef.current = true; setArchiveState(actual.archive || response.archive || null); setNote(undefined);
     } catch (failure) { if (mountedRef.current) { setNote(failure.message); setNoteType('error'); } }
-    finally { startFlightRef.current = false; replaceFlightRef.current = false; if (mountedRef.current) setLoading(false); }
+    finally {
+      startFlightRef.current = false; replaceFlightRef.current = false;
+      if (mountedRef.current) { setLoading(false); setStartingCapture(false); }
+    }
   }
   async function stopCapture(expected) {
     if (stopPromiseRef.current) return stopPromiseRef.current;
@@ -1241,23 +1283,38 @@ export default function LogAnalyzer({ theme }) {
     finally { replaceFlightRef.current = false; if (mountedRef.current) setLoading(false); }
   }
   async function onClear() {
-    if (replaceFlightRef.current || aiAnalyzingRef.current || smartSearchingRef.current || importFlightRef.current) return;
-    replaceFlightRef.current = true;
+    const reviewed = latestDocument.current, identity = { ...captureSessionRef.current };
+    const target = reviewed?.clearTargetId, revision = sourceEventRevision.current;
+    const busy = () => aiAnalyzingRef.current || smartSearchingRef.current || importFlightRef.current || startFlightRef.current;
+    if (!target || replaceFlightRef.current || busy() || identity.source !== 'realtime' || identity.deviceId !== target ||
+        !identity.captureId || !identity.sourceIdentity) return;
+    const current = () => mountedRef.current && !busy() && revision === sourceEventRevision.current &&
+      latestDocument.current?.documentId === reviewed.documentId && latestDocument.current?.clearTargetId === target &&
+      captureSessionRef.current.captureId === identity.captureId && captureSessionRef.current.sourceIdentity === identity.sourceIdentity;
+    replaceFlightRef.current = true; setClearingLogs(true);
     try {
-      if (!await confirmReplacement(tr('清空本机显示'))) return;
-      const revision = sourceEventRevision.current, identity = { ...captureSessionRef.current };
-      const result = await window.electronAPI.logClear({ source: identity.source, deviceId: identity.deviceId || undefined });
-      if (result?.ok === false) throw new Error(result.error || tr('清空本机显示失败，原文已保留。'));
-      if (revision === sourceEventRevision.current) commitResetRef.current?.({ source: identity.source, captureId: identity.captureId, deviceId: identity.deviceId, sourceIdentity: result.sourceIdentity || identity.sourceIdentity, reason: 'cleared', entries: [] });
-      setNote(tr('仅清空本机显示，未清理设备历史；标记和冻结的分析证据仍保留。'));
-    } catch (failure) { setNote(failure.message); setNoteType('error'); }
-    finally { replaceFlightRef.current = false; }
-  }
-  async function clearDeviceBuffers() {
-    const target = captureDeviceId || deviceId;
-    if (!target || !await confirmAppMessage({ type: 'warning', title: tr('清理设备日志缓存'), message: tr('此操作会清理设备 {0} 的系统日志缓存，可能影响其他调试工具。', { 0: target }), detail: tr('本机当前视图、标记和已保存会话不会删除。'), confirmLabel: tr('确认清理设备缓存') })) return;
-    try { const response = await window.electronAPI.logClearDevice({ deviceId: target, confirmed: true }); if (!response?.ok) throw new Error(response?.error || tr('设备日志清理失败，本机证据已保留。')); setNote(tr('设备日志缓存已清理，本机当前视图保持不变。')); }
-    catch (failure) { setNote(failure.message); setNoteType('error'); }
+      const buttons = reviewed.hasUnsaved ? [tr('取消'), tr('保存并清理'), tr('直接清理')] : [tr('取消'), tr('确认清理')];
+      const { response } = await showAppMessage({ type: 'warning', title: tr('清理日志'),
+        message: tr('清理设备 {0} 的系统日志缓存，并清空当前页面？', { 0: target }),
+        detail: tr('设备缓存清理后无法恢复，其他调试工具也会受影响。已保存的会话和归档文件不会删除；抓取中的新日志会继续显示。'),
+        buttons, defaultId: 0, cancelId: 0 });
+      if (!Number.isInteger(response) || response <= 0 || response >= buttons.length) return;
+      if (!current()) throw new Error(tr('日志来源已变化，操作已取消，请重新核对。'));
+      if (reviewed.hasUnsaved && response === 1) {
+        const snapshot = getSnapshot(), saved = await window.electronAPI.logSessionSave(snapshot);
+        if (!saved?.ok) throw new Error(saved?.error || tr('会话保存失败，当前内容未替换。'));
+        if (!current()) throw new Error(tr('日志来源已变化，操作已取消，请重新核对。'));
+        sessionSaved(snapshot);
+      }
+      const result = await window.electronAPI.logClearBoth({ deviceId: target, captureId: identity.captureId, sourceIdentity: identity.sourceIdentity, confirmed: true });
+      if (!result?.ok) throw new Error(result?.deviceCleared ? tr('设备缓存已清理，但当前页面未清空。') : result?.error || tr('设备日志清理失败，本机证据已保留。'));
+      if (!mountedRef.current) return;
+      if (current()) commitResetRef.current?.({ ...identity, sourceIdentity: result.sourceIdentity, reason: 'cleared', entries: [] });
+      if (captureSessionRef.current.sourceIdentity === result.sourceIdentity) {
+        setNote(tr('已清理设备日志缓存和当前显示。')); setNoteType('info');
+      }
+    } catch (failure) { if (mountedRef.current) { setNote(failure.message); setNoteType('error'); } }
+    finally { replaceFlightRef.current = false; if (mountedRef.current) setClearingLogs(false); }
   }
   function onExport() { if (!queryBlocked && filtered.length) setExportOpen(true); }
   async function onCopyAll() {
@@ -1555,10 +1612,8 @@ export default function LogAnalyzer({ theme }) {
         archive={viewPreferences.archive} archiveState={archiveState} onArchiveChange={viewPreferences.setArchive}
         onArchiveFolder={() => window.electronAPI?.logOpenArchiveDirectory?.().then(result => { if (!result?.ok) { setNote(result?.error || tr('无法打开归档目录。')); setNoteType('error'); } }).catch(failure => { setNote(failure.message); setNoteType('error'); })}
         shownCount={filtered.length} onExport={onExport} onCopy={onCopyAll} copiedDisabled={copying || !filtered.length || queryBlocked}
-        moreActions={[
-          { id: 'clear-local', label: tr('清空本机显示'), disabled: !entries.length || aiAnalyzing || smartSearching, onSelect: onClear },
-          { id: 'clear-device', label: tr('清理设备日志缓存'), danger: true, disabled: !captureDeviceId && !deviceId, onSelect: clearDeviceBuffers }
-        ]}
+        onClear={onClear} clearDisabled={!clearTargetId || aiAnalyzing || smartSearching || clearingLogs}
+        clearTitle={!clearTargetId ? tr('仅可清理当前已连接设备的实时日志。') : undefined}
         sessionControls={<LogSessionManager portalDialog returnFocus={returnToSessions} isDark={isDark} disabled={!initialLogStateLoaded || sourceTransitionBusy || Boolean(close.request) || viewEngine.selectionPending} canRestore={!running && !aiAnalyzing && !smartSearching && importState?.status !== 'reading' && !loading && !close.request}
           getSnapshot={getSnapshot} sourceIdentity={sourceIdentity} onRestore={restoreSession} onSaved={sessionSaved} onMessage={setNote} hasUnsaved={hasUnsaved}
           defaultName={restoredSessionName || tr('日志分析 {0}', { 0: new Date().toLocaleString(getLocale()) })}
@@ -1585,6 +1640,7 @@ export default function LogAnalyzer({ theme }) {
         sourceIdentity={[restoredSessionName, source === 'file' ? sourceLabel : captureDeviceId || sourceLabel].filter(Boolean).join(' · ') || tr('尚未加载日志')}
         captureState={source === 'realtime' ? running ? 'running' : 'stopped' : undefined} paused={paused}
         entriesCount={viewEngine.windowRows.length} shownCount={filtered.length} truncated={snapshotTruncated} hasUnsaved={hasUnsaved}
+        atLiveLimit={source === 'realtime' && running && !smartSearching && !smartSearchResult && viewEngine.windowRows.length === LOG_VIEW_LIMIT}
         archiveNotice={archiveNotice} archiveWarning={Boolean(archiveState?.partial)}
         diagnosticIssue={Boolean(diagnosticError)} sourceMismatch={Boolean(captureDeviceId && deviceId && captureDeviceId !== deviceId)}
         notice={note && noteType !== 'error' && note !== tr('已停止抓取') ? note : undefined}
@@ -1676,8 +1732,7 @@ export default function LogAnalyzer({ theme }) {
             {!initialLogStateLoaded && !hydrateError ? (
               <div className={`flex flex-col items-center justify-center h-full ${isDark ? 'text-cyan-400' : 'text-cyan-600'}`}>
                 <Loader2 size={32} className="mb-3 animate-spin" />
-                <p className="font-bold">{tr("正在读取日志文件…")}</p>
-                <p className="text-xs mt-2 opacity-60">{tr("文件较大时可能需要数秒，请稍候")}</p>
+                <p className="font-bold">{tr('正在读取日志状态…')}</p>
               </div>
             ) : smartSearching && smartSearchIncremental.length === 0 ? (
               <div className={`flex flex-col items-center justify-center h-full ${isDark ? 'text-violet-400' : 'text-violet-600'}`}>
@@ -1690,11 +1745,23 @@ export default function LogAnalyzer({ theme }) {
                 )}
                 <p className="text-xs mt-3 opacity-60">{tr("AI 正在分块分析日志，结果将逐步显示…")}</p>
               </div>
+            ) : filtered.length === 0 && !smartSearchResult && (running || startingCapture) && !viewSource.length ? (
+              <div role="status" data-log-empty="waiting" className={`flex flex-col items-center justify-center h-full ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                <Terminal size={32} aria-hidden="true" className="mb-3 opacity-60" />
+                <p>{startingCapture && !running ? tr('正在启动日志抓取…') : tr('抓取中，等待设备返回首条日志…')}</p>
+                <p className="text-xs mt-1">{tr('可在设备上操作以产生日志，无需重复开始。')}</p>
+              </div>
+            ) : filtered.length === 0 && viewSource.length > 0 && !viewEngine.error && (paused || viewEngine.pending && !viewEngine.windowRows.length) ? (
+              <div role="status" data-log-empty="processing" className={`flex flex-col items-center justify-center h-full text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                {paused ? tr('查看已暂停，可点击「跟随最新」查看新日志。') : tr('已收到日志，正在更新列表…')}
+              </div>
             ) : filtered.length === 0 ? (
               <div className={`flex flex-col items-center justify-center h-full ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>
                 <Terminal size={32} className="mb-3 opacity-50" />
                 <p>{viewSource.length ? tr('没有符合当前条件的日志') : smartSearchResult ? tr('本次搜索没有匹配记录') : tr('暂无日志')}</p>
                 <p className="text-xs mt-1">{viewSource.length || smartSearchResult ? tr('可修改或重置筛选；原始日志没有被删除。') : tr('可点击"开始抓取"或"打开 .log"')}</p>
+                {viewSource.length > 0 && hasFilters && !viewEngine.selectionPending && <button type="button"
+                  className={`mt-3 ${compactButton}`} onClick={resetFilters}>{tr('清除筛选')}</button>}
               </div>
             ) : (
               <div className="relative" style={{ minWidth: columnMinimum, height: `${virtualLogRows.totalHeight}px`, transitionProperty: 'none' }}>
@@ -2190,7 +2257,7 @@ const LogRow = memo(function LogRow({ entry, isDark, colWidths, highlighted, mar
 
 // 轻量 Markdown 渲染组件（用于 AI 分析结果展示）
 // 使用增量解析 + useDeferredValue 避免长文本时 UI 卡死
-function AiMarkdownRender({ content, isDark }) {
+const AiMarkdownRender = memo(function AiMarkdownRender({ content, isDark }) {
   const locale = useLocale();
   // useDeferredValue: 让 React 在空闲时才渲染 Markdown，不阻塞用户交互
   const deferredContent = useDeferredValue(content);
@@ -2296,7 +2363,7 @@ function AiMarkdownRender({ content, isDark }) {
       <div ref={endRef} />
     </div>
   );
-}
+});
 
 function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

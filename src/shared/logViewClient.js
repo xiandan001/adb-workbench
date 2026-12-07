@@ -1,34 +1,106 @@
 import { tr } from './i18n.js';
 import { createLogQuery, LOG_WORKBENCH_LIMIT } from './logWorkbenchModel.js';
-import { boundLogWindow } from './logStream.js';
+import { boundLogWindow, logWindowAppend } from './logStream.js';
 
 const empty = () => ({ rows: [], windowRows: [], matchingIds: [], counts: { V: 0, D: 0, I: 0, W: 0, E: 0, F: 0, A: 0 }, issues: [], total: 0,
   pending: false, selectionPending: false, error: '', errorCode: '', pendingCount: 0, timeWarnings: [], unknownTimeCount: 0, ungroupedIssueCount: 0, omittedRows: 0 });
 const browserWorker = () => typeof Worker === 'function' ? new Worker(new URL('../workers/log-view-worker.js', import.meta.url), { type: 'module' }) : null;
 const querySignature = config => JSON.stringify([config.filter || {}, config.timeRange || { kind: 'all' }, config.rules || []]);
+
+// Only used while paused. Preserve the original ID-based count even if an imported
+// window replaces rows, or an ID is removed and reappears in the same batch.
+function pausedAdditions(initial) {
+  const counts = new Map();
+  const add = id => counts.set(id, (counts.get(id) || 0) + 1);
+  let previous = initial;
+  for (const row of previous) add(row.id);
+  return rows => {
+    const delta = logWindowAppend(previous, rows);
+    const start = delta?.kept ?? 0;
+    let added = 0;
+    for (let i = start; i < rows.length; i++) if (!counts.has(rows[i].id)) added++;
+    if (!delta) counts.clear();
+    else for (let i = 0; i < delta.head; i++) {
+      const id = previous[i].id, n = counts.get(id) - 1;
+      if (n) counts.set(id, n); else counts.delete(id);
+    }
+    for (let i = start; i < rows.length; i++) add(rows[i].id);
+    previous = rows;
+    return added;
+  };
+}
+
 export function createLogViewController({ createWorker = browserWorker, timeoutMs = 1200 } = {}) {
   let state = empty(), worker = null, generation = 0, revision = 0, requestId = 0, timer = null, fallbackTimer = null;
   let indexedRows = [], latestRows = [], lastGoodRows = [], paused = false, scope = null, filter = {}, rules = [], timeRange, queryKey = '', blockedKey = '', dirty = false, inflight = null, disposed = false;
   const rowMap = new Map(), positions = new Map(), listeners = new Set(); let sequence = 0;
   let hasGood = false, acceptedScope = null, acceptedQueryKey = '';
   let sourceOmittedRows = 0;
+  let acceptedRequest = null, deferredProjection = null;
+  let replacement = 0, countPausedRows = null;
   const publish = patch => { if (!disposed) { state = { ...state, ...patch }; for (const listener of listeners) listener(); } };
   function stop() {
     clearTimeout(timer); clearTimeout(fallbackTimer); timer = null; fallbackTimer = null; generation++; inflight = null; dirty = false;
+    acceptedRequest = null; deferredProjection = null;
     if (worker) { worker.onmessage = null; worker.onerror = null; worker.terminate(); worker = null; }
   }
   function failure(code, message) { blockedKey = queryKey; stop(); publish({ pending: false, errorCode: code, error: message }); }
-  function accepted(result, rows) {
+  function accepted(result, rows, resultRequest = null) {
+    const delta = Array.isArray(result.addedIds);
+    if (delta && (result.baseRequest !== acceptedRequest || !Number.isSafeInteger(result.droppedMatches) ||
+        result.droppedMatches < 0 || result.droppedMatches > state.matchingIds.length)) {
+      acceptedRequest = null; dispatch(); return;
+    }
+    const extend = (before, added) => {
+      if (!result.droppedMatches && !added.length) return before;
+      const kept = before.length - result.droppedMatches, next = new Array(kept + added.length);
+      for (let i = 0; i < kept; i++) next[i] = before[result.droppedMatches + i];
+      for (let i = 0; i < added.length; i++) next[kept + i] = added[i];
+      return next;
+    };
+    const ids = delta ? extend(state.matchingIds, result.addedIds) : result.ids;
+    const matched = result.total === rows.length && ids.length === rows.length ? rows
+      : delta ? extend(state.rows, result.addedIds.map(id => rowMap.get(id))) : ids.map(id => rowMap.get(id)).filter(Boolean);
+    acceptedRequest = resultRequest;
     lastGoodRows = rows; hasGood = true; acceptedScope = scope; acceptedQueryKey = queryKey;
-    publish({ ...result, omittedRows: Math.max(result.omittedRows || 0, sourceOmittedRows), pending: false, selectionPending: false, error: '', errorCode: '', matchingIds: result.ids, rows: result.ids.map(id => rowMap.get(id)).filter(Boolean), windowRows: rows,
+    publish({ ...result, ids, omittedRows: Math.max(result.omittedRows || 0, sourceOmittedRows), pending: false, selectionPending: false, error: '', errorCode: '', matchingIds: ids, rows: matched, windowRows: rows,
       issues: result.issues.map(group => Object.freeze({ ...group, representative: rowMap.get(group.representativeId), context: Object.freeze(group.contextIds.map(id => rowMap.get(id)).filter(Boolean)) })) });
+  }
+  function currentPrefix(sent) {
+    // A pure append does not invalidate a completed snapshot of the same filter.
+    // Evictions, replacements and moving time windows must still wait for a fresh result.
+    return sent.replacement === replacement && sent.rows.length > 0 &&
+      sent.queryKey === queryKey && (!timeRange || timeRange.kind === 'all');
   }
   function receive(message, owner) {
     if (disposed || owner !== worker || message.generation !== generation || !inflight || message.requestId !== inflight.requestId) return;
     clearTimeout(timer); timer = null; const sent = inflight; inflight = null;
     if (message.type === 'error') { failure(message.code || 'QUERY_FAILED', message.code === 'RULE_INVALID' ? tr('日志诊断规则无效，请修改或停用规则；上一视图已保留。') : tr('日志过滤失败，请修改条件后重试；上一视图已保留。')); return; }
-    if (dirty || sent.revision !== revision || sent.queryKey !== queryKey) { dirty = false; dispatch(); return; }
-    accepted(message.result, sent.rows);
+    let result = message.result;
+    // A newer batch can arrive while the worker is replying. Carry the wire
+    // baseline forward, but never publish stale counts, rows or evidence.
+    if (deferredProjection && result.baseRequest === deferredProjection.request) {
+      const previous = deferredProjection.result;
+      if (previous.ids) {
+        result = { ...result, ids: previous.ids.slice(result.droppedMatches).concat(result.addedIds) };
+        delete result.addedIds; delete result.droppedMatches; delete result.baseRequest;
+      } else {
+        const retained = state.matchingIds.length - previous.droppedMatches;
+        result = { ...result, baseRequest: previous.baseRequest,
+          droppedMatches: previous.droppedMatches + Math.min(retained, result.droppedMatches),
+          addedIds: previous.addedIds.slice(Math.max(0, result.droppedMatches - retained)).concat(result.addedIds) };
+      }
+    }
+    if (dirty || sent.revision !== revision || sent.queryKey !== queryKey) {
+      dirty = false;
+      if (currentPrefix(sent)) {
+        deferredProjection = null; accepted(result, sent.rows, sent.requestId);
+      } else deferredProjection = { result, request: sent.requestId };
+      if (!inflight) dispatch();
+      return;
+    }
+    deferredProjection = null;
+    accepted(result, sent.rows, sent.requestId);
   }
   function ensureWorker() {
     if (worker) return true;
@@ -50,7 +122,11 @@ export function createLogViewController({ createWorker = browserWorker, timeoutM
       for (const end = Math.min(sent.rows.length, offset + 100); offset < end; offset++) query.visit(sent.rows[offset], offset);
       if (offset < sent.rows.length) { fallbackTimer = setTimeout(chunk, 0); return; }
       clearTimeout(timer); timer = null; inflight = null;
-      if (dirty || sent.revision !== revision || sent.queryKey !== queryKey) { dirty = false; dispatch(); return; }
+      if (dirty || sent.revision !== revision || sent.queryKey !== queryKey) {
+        dirty = false;
+        if (currentPrefix(sent)) accepted(query.finish(), sent.rows);
+        dispatch(); return;
+      }
       accepted(query.finish(), sent.rows);
     };
     fallbackTimer = setTimeout(chunk, 0);
@@ -58,19 +134,21 @@ export function createLogViewController({ createWorker = browserWorker, timeoutM
   function dispatch() {
     if (disposed || blockedKey === queryKey && blockedKey) return;
     if (inflight) { dirty = true; return; }
-    const sent = { requestId: ++requestId, revision, queryKey, rows: indexedRows };
+    const sent = { requestId: ++requestId, revision, replacement, queryKey, rows: indexedRows };
     publish({ pending: true, selectionPending: !hasGood || acceptedScope !== scope || acceptedQueryKey !== queryKey, error: '', errorCode: '' }); inflight = sent;
     timer = setTimeout(() => { if (inflight === sent) {
       const ruleTimeout = !filter.regex && rules.some(rule => rule.enabled === true);
       failure(ruleTimeout ? 'RULE_TIMEOUT' : 'QUERY_TIMEOUT', ruleTimeout ? tr('日志规则匹配超时，已终止独立线程并保留上一视图；请修改或停用相关规则。') : tr('日志过滤超时，已终止独立线程并保留上一视图；请缩小范围或修改正则。'));
     } }, timeoutMs);
     try {
-      if (ensureWorker()) worker.postMessage({ type: 'query', generation, revision, requestId: sent.requestId, filter, timeRange, rules });
+      if (ensureWorker()) worker.postMessage({ type: 'query', generation, revision, requestId: sent.requestId,
+        baseRequest: deferredProjection?.request ?? acceptedRequest, filter, timeRange, rules });
       else fallback(sent);
     } catch { failure('WORKER_FAILED', tr('日志过滤线程已停止，上一视图已保留，请重试。')); }
   }
   function sync(rows, reset = false) {
     if (reset) {
+      replacement++;
       rowMap.clear(); positions.clear(); sequence = 0;
       for (const row of rows) { if (!row || !(typeof row.id === 'string' || Number.isFinite(row.id))) continue; positions.set(row.id, sequence++); rowMap.set(row.id, row); }
       indexedRows = rows; revision++;
@@ -79,13 +157,17 @@ export function createLogViewController({ createWorker = browserWorker, timeoutM
     }
     // The normal ring path retains object identities in order. Check overlap by reference,
     // not by numeric/sorted IDs, then touch only evicted/new records in the maps and IPC.
+    if (indexedRows === rows) return false;
     if (!reset && indexedRows.length && rows.length) {
-      const start = indexedRows.indexOf(rows[0]), retained = start < 0 ? 0 : indexedRows.length - start;
+      const delta = logWindowAppend(indexedRows, rows);
+      const start = delta ? delta.head : indexedRows.indexOf(rows[0]), retained = start < 0 ? 0 : indexedRows.length - start;
       if (retained > 0 && retained <= rows.length && rows[retained - 1] === indexedRows.at(-1)) {
-        let same = true; for (let index = 0; index < retained; index++) if (rows[index] !== indexedRows[start + index]) { same = false; break; }
+        let same = true;
+        if (!delta) for (let index = 0; index < retained; index++) if (rows[index] !== indexedRows[start + index]) { same = false; break; }
         if (same) {
           const removedIds = indexedRows.slice(0, start).map(row => row.id), upsertRows = rows.slice(retained);
           if (!removedIds.length && !upsertRows.length) return false;
+          if (removedIds.length || upsertRows.some(row => rowMap.has(row.id))) replacement++;
           for (const id of removedIds) { rowMap.delete(id); positions.delete(id); }
           for (const row of upsertRows) { if (!positions.has(row.id)) positions.set(row.id, sequence++); rowMap.set(row.id, row); }
           indexedRows = rows; revision++;
@@ -106,6 +188,7 @@ export function createLogViewController({ createWorker = browserWorker, timeoutM
     reset ||= reorder;
     const changed = reset || upsertRows.length > 0 || removedIds.length > 0;
     if (!changed) return false;
+    replacement++;
     if (reset) { rowMap.clear(); positions.clear(); sequence = 0; }
     for (const id of removedIds) { rowMap.delete(id); positions.delete(id); }
     for (const row of reset ? rows : upsertRows) { if (!positions.has(row.id)) positions.set(row.id, sequence++); rowMap.set(row.id, row); }
@@ -123,13 +206,16 @@ export function createLogViewController({ createWorker = browserWorker, timeoutM
     if (changedQuery) { if (inflight) stop(); blockedKey = ''; }
     filter = { ...(config.filter || {}) }; rules = config.rules || []; timeRange = config.timeRange ? { ...config.timeRange } : undefined; queryKey = nextKey;
     if (nextPaused) {
-      if (!paused) { stop(); paused = true; if (hasGood) sync(lastGoodRows, true); else sync(nextRows, true); const frozenIds = new Set(indexedRows.map(row => row.id)); publish({ pendingCount: nextRows.filter(row => !frozenIds.has(row.id)).length }); }
-      else if (nextRows !== latestRows) { const previousIds = new Set(latestRows.map(row => row.id)); publish({ pendingCount: state.pendingCount + nextRows.filter(row => !previousIds.has(row.id)).length }); }
+      if (!paused) {
+        stop(); paused = true; sync(hasGood ? lastGoodRows : nextRows, true);
+        countPausedRows = pausedAdditions(indexedRows);
+        publish({ pendingCount: indexedRows === nextRows ? 0 : countPausedRows(nextRows) });
+      } else if (nextRows !== latestRows) publish({ pendingCount: state.pendingCount + countPausedRows(nextRows) });
       latestRows = nextRows;
       if (changedQuery || changedScope || !hasGood) dispatch();
       return;
     }
-    const resumed = paused; paused = false; latestRows = nextRows;
+    const resumed = paused; paused = false; countPausedRows = null; latestRows = nextRows;
     const changedRows = sync(nextRows, changedScope || resumed);
     if (resumed) publish({ pendingCount: 0 });
     if (changedRows || changedQuery || changedScope) dispatch();

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, Code2, Pencil, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { getLocale, tr, useLocale } from '../shared/i18n.js';
 import { trapAppMessageFocus, confirmAppMessage } from '../shared/appMessageDialog.js';
-import { listProtocolCommands, getProtocolParameters, buildProtocolCommand, getProtocolDisplayName, getProtocolCategoryLabel } from '../shared/rs232Protocol.js';
+import { protocolCommandView, builtinProtocolCommand, getProtocolParameters, buildProtocolCommand, getProtocolDisplayName, getProtocolCategoryLabel } from '../shared/rs232Protocol.js';
 import { defaultProtocolPreferences, readProtocolPreferences, saveProtocolPreferences, upsertProtocolCommand, removeProtocolCommand, restoreProtocolCommand } from '../shared/rs232ProtocolPreferences.js';
 import SelectMenu from './SelectMenu.jsx';
 import Rs232ProtocolCommandEditor from './Rs232ProtocolCommandEditor.jsx';
@@ -90,15 +90,14 @@ export default function Rs232ProtocolPanel({ theme, isDark, onClose, onUse, repl
   const [boot] = useState(() => { try { return { preferences: readProtocolPreferences(), error: '' }; } catch (failure) { return { preferences: defaultProtocolPreferences(), error: failure.message }; } });
   const [preferences, setPreferences] = useState(boot.preferences), [error, setError] = useState(''), [persistenceError, setPersistenceError] = useState(boot.error);
   const memory = useRs232ProtocolMemory();
-  const [restored] = useState(() => restoreProtocolSelection(memory.value, memoryScope, listProtocolCommands(boot.preferences)));
+  const commands = useMemo(() => protocolCommandView(preferences), [preferences]);
+  const [restored] = useState(() => restoreProtocolSelection(memory.value, memoryScope, commands));
   const searchKey = searchStorageKey(memoryScope.workspace);
   const [query, setQuery] = useState(() => readSearch(searchKey)), [category, setCategory] = useState(restored.category), [selectedId, setSelectedId] = useState(restored.selectedId), [values, setValues] = useState(restored.values);
   const changeSearch = value => { const next = value.slice(0, SEARCH_LIMIT); setQuery(next); saveSearch(searchKey, next); };
   const [editor, setEditor] = useState(null), [using, setUsing] = useState(false), [showRemoved, setShowRemoved] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false), [editorSaving, setEditorSaving] = useState(false), [confirming, setConfirming] = useState(false);
   const busy = using || editorSaving || confirming;
-  const commands = useMemo(() => listProtocolCommands(preferences), [preferences]);
-  const originals = useMemo(() => new Map(listProtocolCommands(defaultProtocolPreferences()).map(command => [command.id, command])), []);
   const selected = commands.find(command => command.id === selectedId) || null;
   const selectedCoverage = Array.isArray(replySamples) ? replyCoverage(selected) : null;
   const tcl = selected?.protocol === 'tcl';
@@ -229,10 +228,10 @@ export default function Rs232ProtocolPanel({ theme, isDark, onClose, onUse, repl
                 {coverage && !command.referenceOnly && <span data-protocol-reply-coverage={coverage.status} className={`shrink-0 rounded bg-current/5 px-1.5 ${coverage.status === 'automatic' ? 'text-emerald-600 dark:text-emerald-300' : ''}`}>{coverageLabel(coverage.status)}</span>}</span>
             </button>; }) : <p className={`px-3 py-6 text-center text-xs ${theme.textMuted}`}>{tr('没有匹配命令，试试更短的关键词。')}</p>}
           </div>
-          {preferences.removed.length > 0 && <div><button type="button" disabled={busy} onClick={() => setShowRemoved(value => !value)} aria-expanded={showRemoved} className={`text-xs underline ${theme.textMuted}`}>{tr('已删除的内置命令（{0}）', { 0: preferences.removed.length })}</button>{showRemoved && <div className="mt-2 flex max-h-32 flex-wrap gap-2 overflow-auto">{preferences.removed.map(id => <button key={id} type="button" disabled={busy} onClick={() => restore(id)} className={button}><RotateCcw size={12} />{getProtocolDisplayName(originals.get(id), locale) || id}</button>)}</div>}</div>}
+          {preferences.removed.length > 0 && <div><button type="button" disabled={busy} onClick={() => setShowRemoved(value => !value)} aria-expanded={showRemoved} className={`text-xs underline ${theme.textMuted}`}>{tr('已删除的内置命令（{0}）', { 0: preferences.removed.length })}</button>{showRemoved && <div className="mt-2 flex max-h-32 flex-wrap gap-2 overflow-auto">{preferences.removed.map(id => <button key={id} type="button" disabled={busy} onClick={() => restore(id)} className={button}><RotateCcw size={12} />{getProtocolDisplayName(builtinProtocolCommand(id), locale) || id}</button>)}</div>}</div>}
         </section>
         <div className={`min-w-0 rounded-xl border border-slate-400/20 p-4 ${isDark ? 'bg-[#202124]/50' : 'bg-slate-50/60'}`}>
-          {editor ? <Rs232ProtocolCommandEditor key={editor.id} initial={editor} protocol={originals.get(editor.id)?.protocol} theme={theme} isDark={isDark} categoryOptions={categories.map(value => ({ value, label: categoryLabel(value) }))} onSave={save} onCancel={cancelEditor} onDirtyChange={dirty} onSavingChange={saving} replySamples={replySamples} replyCheckEnabled={Array.isArray(replySamples)} /> : selected ? <section className="min-w-0 space-y-4" aria-label={tr('协议命令详情')}>
+          {editor ? <Rs232ProtocolCommandEditor key={editor.id} initial={editor} protocol={builtinProtocolCommand(editor.id)?.protocol} theme={theme} isDark={isDark} categoryOptions={categories.map(value => ({ value, label: categoryLabel(value) }))} onSave={save} onCancel={cancelEditor} onDirtyChange={dirty} onSavingChange={saving} replySamples={replySamples} replyCheckEnabled={Array.isArray(replySamples)} /> : selected ? <section className="min-w-0 space-y-4" aria-label={tr('协议命令详情')}>
             <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className={`text-xs ${theme.textMuted}`}>{categoryLabel(selected.category)}</p><h3 data-protocol-command-title tabIndex={-1} className="mt-1 break-words text-lg font-semibold">{getProtocolDisplayName(selected, locale)}</h3></div><div className="flex flex-wrap gap-1"><button type="button" disabled={busy} onClick={() => edit(selected)} className={button}><Pencil size={13} />{tr('编辑')}</button><button type="button" disabled={busy} onClick={remove} className={button}><Trash2 size={13} />{tr('删除')}</button>{selected.builtin && selected.modified && <button type="button" disabled={busy} onClick={() => restore(selected.id)} className={button}><RotateCcw size={13} />{tr('恢复内置原样')}</button>}</div></div>
             {selected.modified && selected.reviewed && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('人工确认仅代表模板已核对，未验证当前设备或固件。')}</p>}
             {Array.isArray(replySamples) && selected.replyCheck && <p className="inline-flex rounded-md bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-300">{tr('已配置回包校验')}</p>}

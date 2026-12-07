@@ -106,7 +106,7 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
       if (typeof args?.active !== 'boolean') throw new Error(tr("串口订阅状态无效"));
       subscribed = args.active; subscriber = event.sender;
       watch(subscriber);
-      return { snapshots: workspaces.snapshots() };
+      return subscribed ? { snapshots: workspaces.snapshots() } : {};
     });
     handle('serial:connection-status-subscribe', (args, event) => {
       if (typeof args?.active !== 'boolean') throw new Error(tr('连接状态订阅参数无效'));
@@ -142,8 +142,9 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     }, { requireWorkspace: true, taskTargetGuard: true });
     handle('serial:send', async (args, _event, workspace) => {
       if (workspace !== 'rs232') throw new Error(tr("请在 RS232 调试工作区发送此类数据"));
-      await workspaces.get(workspace).send(args); return { snapshot: workspaces.snapshot(workspace) };
-    }, { requireWorkspace: true });
+      const { sessionId, revision } = await workspaces.get(workspace).send(args, { receiptOnly: true });
+      return { receipt: { workspace, sessionId, revision } };
+    }, { requireWorkspace: true, compact: true });
     handle('serial:self-check', async args => {
       if (migrationReserved) throw new Error(tr('数据导入已准备，请重启应用后再连接串口'));
       if (!args || Object.keys(args).length !== 1 || typeof args.sessionId !== 'string' || !args.sessionId || args.sessionId.length > 64) {

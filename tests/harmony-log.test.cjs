@@ -86,21 +86,26 @@ test('local clear is non-destructive and confirmed native clear keeps evidence o
   h.children[0].stdout.write('11-09 12:34:56.123 12 13 W A03200/Tag: retained\n');
   assert.equal((await h.api.clearLogs({ source: 'realtime', deviceId: 'hdc:OTHER' })).ok, false);
   assert.equal(h.api.getLogStore().realtime.length, 1);
-  const clearDevice = h.handlers.get('log:clearDevice');
-  h.failClear(true); assert.equal((await clearDevice(h.event, { deviceId: 'hdc:LOG-A', confirmed: true })).ok, false); assert.equal(h.api.getLogStore().realtime.length, 1);
-  h.failClear(false); h.api.setCurrentLogSource('file', 'another-device');
-  assert.equal((await clearDevice(h.event, { deviceId: 'hdc:LOG-A', confirmed: true })).ok, true);
+  const clear = h.handlers.get('log:clearBoth');
+  const { captureId, sourceIdentity } = await h.handlers.get('log:getState')();
+  const request = { deviceId: 'hdc:LOG-A', captureId, sourceIdentity, confirmed: true };
+  h.failClear(true); assert.equal((await clear(h.event, request)).ok, false); assert.equal(h.api.getLogStore().realtime.length, 1);
+  h.failClear(false); assert.equal((await clear(h.event, request)).ok, true);
   assert.deepEqual(h.reads.at(-1), { id: 'hdc:LOG-A', args: ['shell', 'hilog', '-r'] });
-  assert.equal(h.api.getLogStore().realtime.length, 1);
-  assert.equal((await h.api.clearLogs({ source: 'realtime', deviceId: 'hdc:LOG-A' })).ok, true);
   assert.equal(h.api.getLogStore().realtime.length, 0);
+  h.api.setCurrentLogSource('file', 'another-device');
+  const commands = h.reads.length; assert.equal((await clear(h.event, request)).ok, false);
+  assert.equal(h.reads.length, commands);
 });
 
 test('late exit from the previous process cannot announce that the newer capture stopped', async () => {
   const h = captureFixture(); await h.api.startLogCapture({ deviceId: 'hdc:LOG-A' }); const old = h.children[0];
   const current = await h.api.startLogCapture({ deviceId: 'android-fixture' });
-  old.emit('exit', 1); assert.equal(h.events.filter(event => event.channel === 'log:capture-state').length, 0);
-  h.children[1].emit('exit', 1); const event = h.events.find(event => event.channel === 'log:capture-state');
+  const stops = () => h.events.filter(event => event.channel === 'log:capture-state' && event.payload.running === false);
+  old.emit('close', 1); assert.equal(stops().length, 0);
+  h.children[1].emit('exit', 1); h.children[1].stdout.write('before streams closed\n'); h.children[1].emit('close', 1);
+  await new Promise(resolve => setImmediate(resolve));
+  const [event] = stops();
   assert.equal(event.payload.captureId, current.captureId); assert.equal(event.payload.deviceId, 'android-fixture'); assert.equal(event.payload.running, false);
 });
 

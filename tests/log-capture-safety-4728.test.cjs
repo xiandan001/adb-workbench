@@ -1,6 +1,41 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const harness = require('./helpers/log-capture-harness.cjs');
+
+test('status-only only reads counters, while reopen and AI preview request bounded tails', async () => {
+  const { createLogCaptureBuffer } = require('../electron/lib/log-capture-buffer.cjs');
+  const reads = [];
+  const h = harness({ './log-capture-buffer.cjs': { createLogCaptureBuffer(options) {
+    const store = createLogCaptureBuffer(options);
+    if (options.maxEntries === 200000) {
+      store.toArray = () => { throw new Error('unexpected full snapshot'); };
+      const read = store.toTailArray;
+      store.toTailArray = limit => { reads.push(limit); return read(limit); };
+    }
+    return store;
+  } } });
+  h.api.appendRealtimeEntry({ raw: 'preview', deviceId: 'A' });
+  const meta = await h.handlers.get('log:getState')({}, { metadataOnly: true });
+  assert.equal(Object.hasOwn(meta, 'entries'), false); assert.deepEqual(reads, []);
+  const restored = await h.handlers.get('log:getState')();
+  assert.equal(restored.entries[0].raw, 'preview'); assert.deepEqual(reads, [50000]);
+  h.api.getAnalysisSnapshots()[0].entries.pop();
+  assert.equal((await h.handlers.get('log:getState')()).entries[0].raw, 'preview');
+  assert.deepEqual(reads, [50000, 2000, 50000]);
+});
+
+test('a late process list cannot assign another device’s package name to the current capture', async () => {
+  const pending = [];
+  const h = harness({ './adb-runtime.cjs': { runAdb: () => new Promise(resolve => pending.push(resolve)) } });
+  const start = h.api.getStartPidPackageResolver(), stop = h.api.getStopPidPackageResolver(), lookup = h.api.getResolvePkg();
+  start('A'); start('B');
+  pending[1]({ ok: true, stdout: '42 current.pkg\n' });
+  await new Promise(resolve => setImmediate(resolve));
+  pending[0]({ ok: true, stdout: '42 obsolete.pkg\n' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(lookup(42), 'current.pkg'); stop();
+  assert.equal(lookup(42), '');
+});
 function temporary(t) {
   const base = fs.realpathSync(os.tmpdir()), root = fs.mkdtempSync(path.join(base, 'veylo-capture-safe-'));
   t.after(() => { assert.equal(path.dirname(fs.realpathSync(root)), base); assert.ok(path.basename(root).startsWith('veylo-capture-safe-')); fs.rmSync(root, { recursive: true, force: false }); });
@@ -18,24 +53,91 @@ test('normal capture and local clear never clear any device log buffer', async (
   assert.equal(h.calls.some(call => call.includes('logcat') && call.includes('-c')), false);
   assert.equal(h.api.getLogStore().realtime.length, 0);
 });
-test('explicit device clear requires confirmed exact retained target and never clears local evidence', async () => {
+async function clearRequest(h) {
+  const { captureId, deviceId, sourceIdentity } = await h.handlers.get('log:getState')({}, { metadataOnly: true });
+  return { captureId, deviceId, sourceIdentity, confirmed: true };
+}
+test('combined clear requires the confirmed live document and clears device then local once, without stopping capture', async () => {
   const h = harness(); await h.api.startLogCapture({ deviceId: 'A' });
   h.children[0].stdout.write('11-16 12:00:00.000 1 2 I Tag: retained\n');
-  const clear = h.handlers.get('log:clearDevice'); assert.equal(typeof clear, 'function');
-  assert.equal((await clear({ ...h.event, senderFrame: {} }, { deviceId: 'A', confirmed: true })).ok, false);
-  assert.equal((await clear(h.event, { deviceId: 'A', confirmed: false })).ok, false);
-  assert.equal((await clear(h.event, { deviceId: 'B', confirmed: true })).ok, false);
-  assert.equal((await clear(h.event, { deviceId: 'A', confirmed: true })).ok, true);
+  const clear = h.handlers.get('log:clearBoth'), request = await clearRequest(h);
+  assert.ok(h.events.some(e => e.channel === 'log:capture-state' && e.payload.running && e.payload.canClearBoth));
+  assert.equal((await clear({ ...h.event, senderFrame: {} }, request)).ok, false);
+  for (const patch of [{ confirmed: false }, { deviceId: 'B' }, { captureId: 'older' }, { sourceIdentity: '' }, { extra: true }]) {
+    assert.equal((await clear(h.event, { ...request, ...patch })).ok, false);
+  }
   assert.equal(h.api.getLogStore().realtime.length, 1);
+  const success = await clear(h.event, request);
+  assert.equal(success.ok, true); assert.equal(success.deviceId, 'A'); assert.notEqual(success.sourceIdentity, request.sourceIdentity);
+  assert.equal((await clear(h.event, request)).ok, false);
+  assert.equal(h.api.getLogStore().realtime.length, 0);
   assert.deepEqual(h.calls.filter(call => call.includes('-c')).map(call => Array.from(call)), [['-s', 'A', 'logcat', '-c']]);
+  h.children[0].stdout.write('new row\n'); await h.api.stopLogCapture();
+  assert.equal(h.api.getLogStore().realtime[0].raw, 'new row');
+  assert.equal((await clear(h.event, await clearRequest(h))).ok, true);
+});
+test('in-flight duplicates, device failures and same-device historical replacement preserve local evidence', async () => {
+  let complete, restore;
+  const h = harness({ onRunAdb: args => args.includes('-c') ? new Promise(r => { complete = r; }) : undefined,
+    './log-sessions.cjs': { register: (_ipc, options) => { restore = options.restore; } },
+    './ai-analyze.cjs': { hasActiveAiRequest: () => false, clearAiConversation() {} } });
+  const clear = h.handlers.get('log:clearBoth');
+  assert.equal((await clear(h.event, await clearRequest(h))).ok, false);
+  await h.api.startLogCapture({ deviceId: 'A' }); h.children[0].stdout.write('before\n'); await h.api.stopLogCapture();
+  let request = await clearRequest(h);
+  const failure = clear(h.event, request); assert.equal((await clear(h.event, request)).ok, false);
+  assert.equal(h.calls.filter(args => args.includes('-c')).length, 1);
+  complete({ ok: false, error: 'fixture disconnected' }); assert.equal((await failure).ok, false);
+  assert.equal(h.api.getLogStore().realtime[0].raw, 'before');
+  const replaced = clear(h.event, request);
+  await restore({ source: 'realtime', deviceId: 'A', entries: [{ raw: 'historic' }] });
+  complete({ ok: true });
+  const partial = await replaced; assert.equal(partial.ok, false); assert.equal(partial.deviceCleared, true);
+  assert.equal((await h.handlers.get('log:getState')()).canClearBoth, false);
+  assert.equal((await clear(h.event, await clearRequest(h))).ok, false);
+  assert.equal(h.api.getLogStore().realtime[0].raw, 'historic');
+  assert.equal(h.calls.filter(args => args.includes('-c')).length, 2);
+});
+test('a capture process error revokes the destructive action in metadata and the stop event', async () => {
+  const h = harness(); await h.api.startLogCapture({ deviceId: 'A' });
+  const args = await clearRequest(h); h.children[0].emit('error', new Error('fixture I/O error'));
+  await waitFor(() => h.events.some(e => e.channel === 'log:capture-state' && !e.payload.running));
+  assert.equal(h.events.find(e => e.channel === 'log:capture-state' && !e.payload.running).payload.canClearBoth, false);
+  assert.equal((await h.handlers.get('log:getState')()).canClearBoth, false);
+  assert.equal((await h.handlers.get('log:clearBoth')(h.event, args)).ok, false);
+  assert.equal(h.calls.some(call => call.includes('-c')), false);
+});
+test('losing the requesting frame after device clear preserves local rows and reports partial completion', async () => {
+  let finish;
+  const h = harness({ onRunAdb: args => args.includes('-c') ? new Promise(r => { finish = r; }) : undefined });
+  await h.api.startLogCapture({ deviceId: 'A' }); h.children[0].stdout.write('keep this row\n');
+  const result = h.handlers.get('log:clearBoth')(h.event, await clearRequest(h));
+  h.owner.mainFrame = {}; finish({ ok: true });
+  const partial = await result; assert.equal(partial.ok, false); assert.equal(partial.deviceCleared, true);
+  assert.equal(h.api.getLogStore().realtime[0].raw, 'keep this row');
+});
+test('combined clear drains its original byte boundary but displays new arrivals under the new identity', async () => {
+  let arrived;
+  const boundary = new Promise(resolve => { arrived = resolve; });
+  const reader = require('../electron/lib/log-capture-input.cjs');
+  const h = harness({ './log-capture-input.cjs': { createCaptureInput(...args) {
+    const base = reader.createCaptureInput(...args);
+    return { ...base, checkpoint(commit) { const promise = base.checkpoint(commit); arrived(); return promise; } };
+  } } });
+  await h.api.startLogCapture({ deviceId: 'A' });
+  const out = h.children[0].stdout; out.write('old\n'.repeat(3000) + 'old tail');
+  const result = h.handlers.get('log:clearBoth')(h.event, await clearRequest(h));
+  await boundary; out.write('new row\n'); assert.equal((await result).ok, true);
+  await h.api.stopLogCapture();
+  assert.deepEqual(h.api.getLogStore().realtime.map(row => row.raw), ['new row']);
 });
 test('capture omits oversized display lines with explicit state while later records still arrive', async () => {
   const h = harness(); await h.api.startLogCapture({ deviceId: 'A' });
   h.children[0].stdout.write(Buffer.from('x'.repeat(1024 * 1024 + 1) + '\nlast\n'));
+  await h.api.stopLogCapture();
   const state = await h.handlers.get('log:getState')();
   assert.equal(state.capture.omittedLines, 1); assert.equal(state.capture.omittedBytes, 1024 * 1024 + 1);
   assert.equal(state.entries.length, 1); assert.equal(state.entries[0].raw, 'last'); assert.equal(state.truncated, true); assert.ok(state.entries[0].receivedAt > 0);
-  await h.api.stopLogCapture();
 });
 test('main file IPC commits only completed imports and cancel/failure preserve the exact previous view', async t => {
   const root = temporary(t), file = path.join(root, 'input.log'); fs.writeFileSync(file, 'first\nsecond\n');

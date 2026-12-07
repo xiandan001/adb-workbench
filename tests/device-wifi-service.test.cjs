@@ -60,6 +60,54 @@ test('status handles disabled, connected, unknown/redacted and ambiguous link st
   }
 });
 
+test('opening the view projects known status before the cached list, on one target and without a scan or write', async () => {
+  const target = { id:'usb', transportId:'T1', canWrite:true }, calls = [];
+  let release; const gate = new Promise(r => { release = r; });
+  const service = createDeviceWifiService({ resolveTarget: async () => { calls.push('resolve'); return target; },
+    runWifi: async (ref, [op]) => {
+      assert.equal(ref,target); calls.push(op);
+      if (op === 'status') return ok(connected('Current'));
+      if (op === 'list-scan-results') { await gate; return ok(scanHeader+row(1,'Nearby','[ESS]')); }
+      assert.equal(op,'list-networks'); return ok('No networks');
+    } });
+  const pending = service.view({deviceId:'usb'}, state=>{ assert.equal(state.ssid,'Current'); calls.push('visible'); });
+  await new Promise(r=>setImmediate(r)); assert.deepEqual(calls,['resolve','status','visible','list-scan-results']);
+  release(); assert.equal((await pending).networks[0].ssid,'Nearby'); assert.equal(calls.at(-1),'list-networks');
+});
+
+test('the nearby list appears before saved profiles and an uncertain target read may be retried', async () => {
+  let finishSaved;
+  const partial = [], outputs = { status:ok(connected('Current')), 'list-scan-results':ok(scanHeader+row(1,'Nearby','[ESS]')) };
+  const view = createDeviceWifiService({
+    resolveTarget: async () => ({id:'test',transportId:'3',canWrite:true}),
+    runWifi: async (_target,[cmd]) => cmd === 'list-networks' ? new Promise(r=>{finishSaved=r;}) : outputs[cmd]
+  });
+  const pending = view.view({deviceId:'test'}, x=>partial.push(x));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(partial[1]?.networks?.[0]?.ssid,'Nearby');
+  finishSaved(ok('No networks')); await pending;
+  assert.equal((await createDeviceWifiService({resolveTarget:async()=>({ok:false,code:'STATUS_FAILED'})}).view({deviceId:'test'})).code,'STATUS_FAILED');
+});
+
+test('failure of the optional network list does not discard known Wi-Fi state', async () => {
+  const {service,calls} = fixture({outputs:{status:[ok(connected('Current'))], 'list-scan-results':[ {ok:false} ]}});
+  const result=await service.view({deviceId:'test'});
+  assert.equal(result.ok,true); assert.equal(result.ssid,'Current'); assert.equal(result.scanError,'SCAN_FAILED');
+  assert.deepEqual(calls,[['status'],['list-scan-results']]);
+});
+
+test('a disconnect during saved-profile enrichment overrides partial success; unsupported enrichment does not', async () => {
+  for (const code of ['DEVICE_UNAVAILABLE', 'UNSUPPORTED']) {
+    const {service} = fixture({ outputs:{ status:[ok(connected('Current'))],
+      'list-scan-results':[ok(scanHeader+row(1,'Nearby','[ESS]'))], 'list-networks':[{ok:false,code}] } });
+    const partial = [];
+    const result = await service.view({deviceId:'test'}, value => partial.push(value));
+    assert.equal(partial.at(-1).networks[0].ssid,'Nearby');
+    if (code === 'DEVICE_UNAVAILABLE') assert.deepEqual(result, {ok:false,code});
+    else { assert.equal(result.ok,true); assert.equal(result.canWrite,true); assert.equal(result.networks[0].ssid,'Nearby'); }
+  }
+});
+
 test('cached read is available over wireless, but all mutations are rejected', async () => {
   const { service, calls } = fixture({ canWrite: false, outputs: { 'list-scan-results': [ok(scanHeader + row(1, 'Nearby', '[ESS]'))] } });
   const args = { deviceId: 'test' };

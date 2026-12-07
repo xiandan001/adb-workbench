@@ -18,6 +18,7 @@ const { parseLogLine } = require('./log-line-parser.cjs');
 const { normalizeLogIncidentRequest, readLogIncidentContext } = require('./log-incident-context.cjs');
 const { createLogFileImporter, idleImportState } = require('./log-file-importer.cjs');
 const { createBoundedLines } = require('./log-bounded-lines.cjs');
+const { createCaptureInput } = require('./log-capture-input.cjs');
 const { createLogArchive, normalizeArchiveOptions, emptyArchiveState, ownedArchiveDirectory } = require('./log-archive.cjs');
 const { isHarmonyDevice, devicePlatform } = require('./device-platform.cjs');
 const { buildHiLogArgs, spawnHiLog, clearHiLog } = require('./harmony-log.cjs');
@@ -30,12 +31,14 @@ let currentLogSourceLabel = '';
 let currentLogBuffers = [];
 let currentLogBufferMode = 'device-default';
 let realtimeLogDeviceId = '';
+let clearableCaptureIdentity = '';
 let captureSerial = 0;
 let captureError = '';
 let captureStarting = false;
 let captureEpoch = 0;
 let capturePreparing = null;
 let finishCaptureLine = null;
+let checkpointCapture = null;
 let archiveSession = null;
 let archiveState = emptyArchiveState();
 let captureOmitted = { omittedLines: 0, omittedBytes: 0 };
@@ -49,6 +52,7 @@ function normalizeNavigationContext(context) {
   return { ...application, ...(logs ? { worksetLogs: logs } : {}) };
 }
 let pkgResolverTimer = null;
+let pkgResolverEpoch = 0;
 let pidPackageMap = new Map();
 // logStore 字节总量追踪：用于按字节限制内存占用（防止超大日志导致 OOM）
 // - realtime: 实时日志字节总量上限 100MB
@@ -77,6 +81,12 @@ const logStore = {
 };
 const logStoreBytes = { get realtime() { return realtimeLogStore.bytes; }, file: 0 };
 function getSourceIdentity() { return JSON.stringify([currentLogSource, currentLogDeviceId, analysisSourceGeneration[currentLogSource]]); }
+function canClearBoth() {
+  return currentLogSource === 'realtime' && Boolean(currentLogDeviceId) && currentLogDeviceId === realtimeLogDeviceId
+    && clearableCaptureIdentity === getSourceIdentity();
+}
+function sourceLength(source) { return source === 'realtime' ? realtimeLogStore.length : fileLogEntries.length; }
+function sourceTail(source, limit) { return source === 'realtime' ? realtimeLogStore.toTailArray(limit) : fileLogEntries.slice(-limit); }
 
 // 每 100ms 合并推送，突发积压只保留最新 50,000 条 / 100MB，并显式标记截断。
 // 主进程另存最新 200,000 条 / 100MB；这不是完整日志的无损归档。
@@ -143,12 +153,16 @@ function startPidPackageResolver(adbPathOrDeviceId, maybeDeviceId) {
     : (adbPathOrDeviceId && adbPathOrDeviceId !== 'adb' ? adbPathOrDeviceId : '');
   stopPidPackageResolver();
   if (isHarmonyDevice(deviceId)) return;
+  const epoch = pkgResolverEpoch;
+  let inFlight = false;
   function refresh() {
+    if (inFlight) return;
+    inFlight = true;
     const args = [];
     if (deviceId) args.push('-s', deviceId);
     args.push('shell', 'ps -A -o PID=,NAME= 2>/dev/null || ps -o PID=,NAME=');
     runAdb(args, { timeoutMs: 10000 }).then((res) => {
-      if (!res.ok) return;
+      if (!res.ok || epoch !== pkgResolverEpoch) return;
       const lines = String(res.stdout || '').split(/\r?\n/).filter(Boolean);
       const newMap = new Map();
       for (const line of lines) {
@@ -160,13 +174,14 @@ function startPidPackageResolver(adbPathOrDeviceId, maybeDeviceId) {
         }
       }
       pidPackageMap = newMap;
-    });
+    }).catch(() => {}).finally(() => { inFlight = false; });
   }
   refresh();
   pkgResolverTimer = setInterval(refresh, 30000);
 }
 
 function stopPidPackageResolver() {
+  pkgResolverEpoch++;
   if (pkgResolverTimer) {
     clearInterval(pkgResolverTimer);
     pkgResolverTimer = null;
@@ -231,16 +246,16 @@ function createLogAnalyzerWindow() {
 
   logAnalyzerWindow.on('closed', () => {
     if (ctx.getLogAnalyzerWindow() !== logAnalyzerWindow) return;
+    clearableCaptureIdentity = '';
     captureEpoch++;
     cancelPendingImport('owner-lost');
     require('./auto-diagnose.cjs').resetAutoDiagnoseLastFire?.();
-    finishCaptureLine?.();
-    void archiveSession?.stop();
-    // 停止 logcat 进程
-    if (logcatProc) {
-      try { logcatProc.kill(); } catch {}
-      logcatProc = null;
-    }
+    const finish = finishCaptureLine;
+    if (finish) void finish().finally(() => { if (finishCaptureLine === finish) finishCaptureLine = null; });
+    else void archiveSession?.stop();
+    // Detach the old document immediately; its private input can still finish its archive.
+    logcatProc = null;
+    checkpointCapture = null;
     // 停止 PID 包名解析器
     stopPidPackageResolver();
     clearLogBatchState();
@@ -267,7 +282,8 @@ function register(ipcMain) {
   });
   const logOwner = event => {
     const windows = [ctx.getLogAnalyzerWindow?.(), ctx.getMainWindow?.()].filter(Boolean);
-    if (!windows.some(window => !window.isDestroyed() && window.webContents === event?.sender && event.senderFrame === window.webContents.mainFrame)) {
+    if (!event?.senderFrame || event.sender?.isDestroyed?.() ||
+      !windows.some(window => !window.isDestroyed() && window.webContents === event.sender && event.senderFrame === window.webContents.mainFrame)) {
       throw new Error(tr('请在应用日志窗口执行此操作。'));
     }
     return event.sender;
@@ -343,21 +359,16 @@ function register(ipcMain) {
       operation = ++captureEpoch;
       cancelPendingImport('capture-started');
 
-      if (logcatProc) {
-        finishCaptureLine?.();
-        const previous = logcatProc;
-        logcatProc = null;
-        try { previous.kill(); } catch {}
-      }
+      if (finishCaptureLine) await finishCaptureLine();
       await archiveSession?.stop(); archiveSession = null;
       if (require('./log-window-close.cjs').isQuitting?.()) return { ok: false, error: tr('应用正在退出，请稍后重试。') };
       if (operation !== captureEpoch) return { ok: false, cancelled: true };
       const captureId = String(captureSerial + 1);
-      let preparedArchive = null;
+      let preparedArchive = null, reader = null;
       if (archiveOptions.enabled) {
         preparedArchive = await createLogArchive({ directory: path.join(require('electron').app.getPath('userData'), 'log-archives'), captureId, options: archiveOptions,
           onState(state) { if (String(captureSerial) === captureId) { archiveState = state; ctx.broadcastToAllWindows('log:archive-state', state); } },
-          onPressure(paused) { if (String(captureSerial) === captureId && logcatProc) { if (paused) logcatProc.stdout.pause(); else logcatProc.stdout.resume(); } } });
+          onPressure(paused) { reader?.setArchivePressure(paused); } });
       }
       if (operation !== captureEpoch || require('./log-window-close.cjs').isQuitting?.()) { await preparedArchive?.stop(); return { ok: false, cancelled: true }; }
       archiveSession = preparedArchive; captureSerial++;
@@ -394,6 +405,7 @@ function register(ipcMain) {
       let diagnostic = '', receivedHiLog = false;
 
       const ownedArchive = archiveSession;
+      let firstBatch = true;
       let chunkReceivedAt = Date.now();
       const parser = createBoundedLines(line => {
         if (logcatProc !== p) return;
@@ -407,45 +419,72 @@ function register(ipcMain) {
         const lineIndex = appendRealtimeEntry(entry);
         // 固定间隔合并发送，避免初次抓取积压日志造成 IPC 洪峰。
         pushLogToBatch(entry);
+        if (pendingLogBatch.length >= 1024 || pendingLogBatch.bytes >= 512 * 1024) flushLogBatch();
         // AI 自动诊断：检测崩溃/ANR/OOM 等关键问题
         if (lineIndex >= 0) autoDiagnose.autoDiagnoseOnLine(line, lineIndex, 'realtime', null, entry);
       });
-      finishCaptureLine = () => { if (logcatProc === p) parser.end(); };
-      p.stdout.on('data', data => {
-        if (logcatProc !== p) return;
-        chunkReceivedAt = Date.now();
-        ownedArchive?.appendChunk(data); parser.push(data);
+      let omittedBase = { omittedLines: 0, omittedBytes: 0 };
+      const reportOmissions = stats => {
+        if (stats.omittedLines - omittedBase.omittedLines === captureOmitted.omittedLines) return;
+        captureOmitted = { omittedLines: stats.omittedLines - omittedBase.omittedLines, omittedBytes: stats.omittedBytes - omittedBase.omittedBytes };
+        ctx.broadcastToAllWindows('log:capture-state', { source: 'realtime', captureId, deviceId: captureDeviceId, running: true,
+          sourceIdentity: getSourceIdentity(),
+          ...captureOmitted, error: tr('部分超长日志未载入显示窗口，请查看归档状态。') });
+      };
+      reader = createCaptureInput(p.stdout, (data, limit, receivedAt) => {
+        if (logcatProc !== p) { ownedArchive?.appendChunk(data); return { bytes: data.length, rows: 0 }; }
+        chunkReceivedAt = receivedAt;
+        const before = parser.stats().lineCount;
+        const bytes = parser.push(data, firstBatch ? Math.min(limit, 128) : limit);
+        ownedArchive?.appendChunk(bytes === data.length ? data : data.subarray(0, bytes));
         const stats = parser.stats();
-        if (stats.omittedLines !== captureOmitted.omittedLines) {
-          captureOmitted = { omittedLines: stats.omittedLines, omittedBytes: stats.omittedBytes };
-          ctx.broadcastToAllWindows('log:capture-state', { source: 'realtime', captureId, deviceId: captureDeviceId, running: true,
-            sourceIdentity: getSourceIdentity(),
-            ...captureOmitted, error: tr('部分超长日志未载入显示窗口，请查看归档状态。') });
-        }
+        if (firstBatch && pendingLogBatch.length) { firstBatch = false; flushLogBatch(); }
+        reportOmissions(stats);
+        return { bytes, rows: stats.lineCount - before };
       });
+      checkpointCapture = (commit, guard) => {
+        const epoch = captureEpoch;
+        return reader.checkpoint(() => {
+          if (logcatProc !== p || captureEpoch !== epoch) throw new Error(tr('日志目标已变化，未清理其他设备。'));
+          guard?.();
+          parser.end(); omittedBase = parser.stats(); firstBatch = true;
+          return commit();
+        });
+      };
 
       // 消费 stderr 防止缓冲区满导致进程挂起
       p.stderr.on('data', data => { diagnostic = (diagnostic + data.toString()).slice(-2000); });
 
-      const stopped = error => {
-        if (logcatProc !== p) return;
-        parser.end();
-        logcatProc = null;
-        finishCaptureLine = null;
-        void ownedArchive?.stop();
-        captureError = error || diagnostic;
-        stopPidPackageResolver();
-        // 进程退出时 flush 剩余批次，避免日志丢失
-        if (logBatchFlushTimer) {
-          clearTimeout(logBatchFlushTimer);
-          logBatchFlushTimer = null;
-        }
-        flushLogBatch();
-        ctx.broadcastToAllWindows('log:capture-state', { source: 'realtime', captureId, deviceId: captureDeviceId, sourceIdentity: getSourceIdentity(), platform: devicePlatform(captureDeviceId), running: false, error: captureError });
+      let finishing;
+      const stopped = (error, manual = false) => {
+        if (finishing) return finishing;
+        finishing = reader.finish().then(() => {
+          if (logcatProc === p) {
+            parser.end(); reportOmissions(parser.stats()); flushLogBatch();
+            logcatProc = finishCaptureLine = checkpointCapture = null;
+            stopPidPackageResolver();
+            if (!manual) {
+              captureError = error || diagnostic;
+              ctx.broadcastToAllWindows('log:capture-state', { source: 'realtime', captureId, deviceId: captureDeviceId, sourceIdentity: getSourceIdentity(),
+                platform: devicePlatform(captureDeviceId), running: false, canClearBoth: canClearBoth(), error: captureError });
+            }
+          }
+          return ownedArchive?.stop();
+        });
+        if (manual) { try { p.kill(); } catch {} }
+        return finishing;
       };
-      p.on('error', error => stopped(error.message));
-      p.on('exit', code => stopped(code ? diagnostic || tr('日志采集已退出（{0}）', { 0: code }) : ''));
+      finishCaptureLine = () => stopped('', true);
+      p.on('error', error => {
+        if (logcatProc === p) clearableCaptureIdentity = '';
+        stopped(error.message);
+      });
+      // The process may exit before stdout and stderr have finished delivering their final bytes.
+      p.on('close', code => stopped(code ? diagnostic || tr('日志采集已退出（{0}）', { 0: code }) : ''));
 
+      clearableCaptureIdentity = getSourceIdentity();
+      sendRawToLogWindow('log:capture-state', { source: 'realtime', captureId, deviceId: captureDeviceId,
+        sourceIdentity: clearableCaptureIdentity, running: true, canClearBoth: canClearBoth() });
       return { ok: true, captureId, platform: devicePlatform(captureDeviceId), archive: { ...archiveState }, buffers: [...currentLogBuffers], bufferMode: currentLogBufferMode, sourceIdentity: getSourceIdentity() };
     } catch (error) {
       if (operation === captureEpoch && !logcatProc) { stopPidPackageResolver(); await archiveSession?.stop(); }
@@ -467,21 +506,8 @@ function register(ipcMain) {
     }
     captureEpoch++;
     const preparing = capturePreparing;
-    finishCaptureLine?.();
-    stopPidPackageResolver();
-    // 停止抓取时 flush 剩余批次，避免日志丢失
-    if (logBatchFlushTimer) {
-      clearTimeout(logBatchFlushTimer);
-      logBatchFlushTimer = null;
-    }
-    flushLogBatch();
-    if (logcatProc) {
-      const previous = logcatProc;
-      logcatProc = null;
-      finishCaptureLine = null;
-      try { previous.kill(); } catch {}
-    }
-    await archiveSession?.stop();
+    if (finishCaptureLine) await finishCaptureLine();
+    else await archiveSession?.stop();
     if (preparing) await preparing;
     return { ok: true };
   };
@@ -489,40 +515,55 @@ function register(ipcMain) {
   ipcMain.handle('adb:stopLog', stopCapture);
 
   // 清空日志
+  function clearLocalSource(s, guard) {
+    const commit = () => {
+      const remainsLiveSource = s === 'realtime' && canClearBoth();
+      if (s === 'realtime') clearLogBatchState();
+      cancelPendingImport('source-cleared');
+      resetLogStoreSource(s);
+      if (remainsLiveSource) clearableCaptureIdentity = getSourceIdentity();
+      require('./auto-diagnose.cjs').resetAutoDiagnoseLastFire();
+      sendRawToLogWindow('log:reset', { source: s, captureId: s === 'realtime' ? String(captureSerial) : '', deviceId: s === 'realtime' ? realtimeLogDeviceId : '',
+        sourceIdentity: getSourceIdentity(), buffers: [...currentLogBuffers], bufferMode: currentLogBufferMode,
+        requestId: s === 'file' ? fileImporter.getState().requestId : '', reason: 'cleared', entries: [], truncated: false });
+      return { ok: true, sourceIdentity: getSourceIdentity() };
+    };
+    return s === 'realtime' && checkpointCapture ? checkpointCapture(commit, guard) : commit();
+  }
   const clearCapture = async (_event, args) => {
     try {
-    const autoDiagnose = require('./auto-diagnose.cjs');
-    const s = args?.source ?? currentLogSource;
-    if (!['realtime', 'file'].includes(s)) throw new Error(tr('日志来源无效。'));
-    if (!s || s === 'realtime') {
+      const s = args?.source ?? currentLogSource;
+      if (!['realtime', 'file'].includes(s)) throw new Error(tr('日志来源无效。'));
       const target = realtimeLogDeviceId || currentLogDeviceId;
-      if (args?.deviceId && target && args.deviceId !== target) throw new Error(tr('日志目标已变化，未清理其他设备。'));
-      clearLogBatchState();
-    }
-    cancelPendingImport('source-cleared');
-    if (!s || s === 'realtime') resetLogStoreSource('realtime');
-    if (!s || s === 'file') { resetLogStoreSource('file'); fileLogTruncated = false; }
-    // 同步重置自动诊断去抖时间戳，避免下次抓取/加载时旧时间戳抑制告警
-    autoDiagnose.resetAutoDiagnoseLastFire();
-    sendRawToLogWindow('log:reset', { source: s, captureId: s === 'realtime' ? String(captureSerial) : '', deviceId: s === 'realtime' ? realtimeLogDeviceId : '',
-      sourceIdentity: getSourceIdentity(),
-      buffers: [...currentLogBuffers], bufferMode: currentLogBufferMode,
-      requestId: s === 'file' ? fileImporter.getState().requestId : '', reason: 'cleared', entries: [], truncated: false });
-    return { ok: true, sourceIdentity: getSourceIdentity() };
+      if (s === 'realtime' && args?.deviceId && target && args.deviceId !== target) throw new Error(tr('日志目标已变化，未清理其他设备。'));
+      return await clearLocalSource(s);
     } catch (error) { return { ok: false, error: error.message }; }
   };
   captureOperations.clear = args => clearCapture(null, args);
   ipcMain.handle('log:clear', clearCapture);
-  ipcMain.handle('log:clearDevice', async (event, args) => {
+  let clearingBoth = false;
+  ipcMain.handle('log:clearBoth', async (event, args) => {
+    if (clearingBoth) return { ok: false, error: tr('正在清理日志，请稍候。') };
+    clearingBoth = true;
+    let deviceCleared = false;
     try {
-      logOwner(event);
-      const target = realtimeLogDeviceId;
-      if (!args || Object.keys(args).sort().join(',') !== 'confirmed,deviceId' || args.confirmed !== true
-        || !target || args.deviceId !== target) throw new Error(tr('请确认清理当前设备缓冲区；目标变化时不会清理其他设备。'));
+      const assertCurrent = () => {
+        logOwner(event);
+        if (captureStarting || !canClearBoth() || !args || args.confirmed !== true || args.deviceId !== realtimeLogDeviceId
+          || args.captureId !== String(captureSerial) || args.sourceIdentity !== getSourceIdentity()
+          || Object.keys(args).sort().join(',') !== 'captureId,confirmed,deviceId,sourceIdentity') {
+          throw new Error(tr('请确认清理当前设备缓冲区；目标变化时不会清理其他设备。'));
+        }
+      };
+      assertCurrent();
+      const target = args.deviceId;
       const result = isHarmonyDevice(target) ? await clearHiLog(target) : await runAdb(['-s', target, 'logcat', '-c'], { timeoutMs: 5000 });
       if (!result?.ok) throw new Error(result?.error || tr('设备日志清理失败，本机证据已保留。'));
-      return { ok: true, deviceId: target };
-    } catch (error) { return { ok: false, error: error.message }; }
+      deviceCleared = true;
+      assertCurrent();
+      return { ...await clearLocalSource('realtime', assertCurrent), deviceId: target };
+    } catch (error) { return { ok: false, error: error.message, ...(deviceCleared && { deviceCleared: true }) }; }
+    finally { clearingBoth = false; }
   });
 
   // 打开日志文件
@@ -572,15 +613,14 @@ function register(ipcMain) {
   });
 
   // 获取日志状态
-  ipcMain.handle('log:getState', async () => {
-    const entries = logStore[currentLogSource] || [];
-    const limited = entries.length > 50000 ? entries.slice(entries.length - 50000) : entries;
+  ipcMain.handle('log:getState', async (_event, options) => {
     return { source: currentLogSource, deviceId: currentLogDeviceId, platform: devicePlatform(currentLogDeviceId), captureId: String(captureSerial), captureError, running: !!logcatProc,
-      sourceIdentity: getSourceIdentity(),
+      sourceIdentity: getSourceIdentity(), canClearBoth: canClearBoth(),
       sourceLabel: currentLogSourceLabel, buffers: [...currentLogBuffers], bufferMode: currentLogBufferMode,
-      import: fileImporter?.getState() || idleImportState(), entries: limited,
+      import: fileImporter?.getState() || idleImportState(),
+      ...(options?.metadataOnly === true ? {} : { entries: sourceTail(currentLogSource, 50000) }),
       archive: archiveSession?.info() || { ...archiveState }, capture: { ...captureOmitted },
-      truncated: entries.length !== limited.length || (currentLogSource === 'realtime' ? realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0 : fileLogTruncated) };
+      truncated: sourceLength(currentLogSource) > 50000 || (currentLogSource === 'realtime' ? realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0 : fileLogTruncated) };
   });
 
   ipcMain.handle('log:incidentContext', (event, args) => {
@@ -664,6 +704,7 @@ function getCurrentLogSource() { return currentLogSource; }
 function getLogcatProc() { return logcatProc; }
 function setLogcatProc(proc) { logcatProc = proc; }
 function setCurrentLogSource(source, deviceId = '') {
+  clearableCaptureIdentity = '';
   currentLogSource = source;
   currentLogDeviceId = deviceId;
   currentLogSourceLabel = source === 'file' ? tr('日志文件') : deviceId ? tr('设备 {0}', { 0: deviceId }) : '';
@@ -723,12 +764,11 @@ module.exports = {
   clearLogs: args => captureOperations.clear?.(args) || Promise.resolve({ ok: false, error: tr('日志服务尚未就绪。') }),
   // Local AI preview only: metadata stays bound to the retained source.
   getAnalysisSnapshots: () => ['realtime', 'file'].map(source => {
-    const all = logStore[source] || [];
-    const entries = all.slice(-2000);
+    const entries = sourceTail(source, 2000);
     const deviceId = source === 'realtime' && entries[0]?.deviceId
       && entries.every(entry => entry.deviceId === entries[0].deviceId) ? entries[0].deviceId : '';
     return { source, deviceId, identity: String(analysisSourceGeneration[source]),
-      entries, truncated: all.length > entries.length || (source === 'realtime' ? realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0 : fileLogTruncated) };
+      entries, truncated: sourceLength(source) > entries.length || (source === 'realtime' ? realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0 : fileLogTruncated) };
   }),
   register,
   createLogAnalyzerWindow,

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { isDarkTheme } from '../shared/theme';
 import { formatBytes, sortArtifacts, resolveArtifactPreviewRequest } from '../shared/artifactWorkspace';
+import { measureSizes, nextSizeIds, totalSizeLabel } from '../shared/artifactSizes';
 import SelectMenu from './SelectMenu';
 import ArtifactPreview from './ArtifactPreview';
 import EvidencePackagePreview from './EvidencePackagePreview';
@@ -56,6 +57,8 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [listReady, setListReady] = useState(false);
+  const [sizeToken, setSizeToken] = useState('');
+  const listVersion = useRef(0), sizeFlight = useRef(null);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState('');
   const [exportResult, setExportResult] = useState(null);
@@ -78,21 +81,27 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   const input = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-700';
 
   const refresh = useCallback(async () => {
+    const version = ++listVersion.current;
+    sizeFlight.current = null;
     setLoading(true);
     setError('');
     try {
-      const res = await window.electronAPI?.artifactsList?.();
+      const res = await window.electronAPI?.artifactsList?.({ deferSizes: true });
+      if (version !== listVersion.current) return;
       if (res?.ok) {
         setItems(res.items || []);
+        setSizeToken(res.sizeToken || '');
         setListReady(true);
       } else setError(res?.error || tr("产物列表加载失败"));
-    } catch { setError(tr("产物列表加载失败")); }
-    finally { setLoading(false); }
+    } catch { if (version === listVersion.current) setError(tr("产物列表加载失败")); }
+    finally { if (version === listVersion.current) setLoading(false); }
   }, []);
 
+  const invalidateList = useCallback(() => { listVersion.current++; }, []);
   useEffect(() => {
     refresh();
-  }, [refresh]);
+    return invalidateList;
+  }, [refresh, invalidateList]);
 
   useEffect(() => {
     const reader = packageReader.current;
@@ -143,7 +152,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   const filteredItems = useMemo(() => {
     void locale;
     const keyword = query.trim().toLowerCase();
-    return sortArtifacts(items
+    const matches = items
       .filter(item => typeFilter === 'all' || item.type === typeFilter)
       .filter(item => {
         if (!keyword) return true;
@@ -155,14 +164,28 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
           item.rootPath,
           item.reportPath
         ].some(value => String(value || '').toLowerCase().includes(keyword));
-      }), sortOrder);
+      });
+    // A partial size ordering can move the target beneath a pending click on every batch.
+    return sortArtifacts(matches, sortOrder === 'size' && matches.some(item => item.sizeBytes === undefined) ? 'newest' : sortOrder);
   }, [items, query, typeFilter, sortOrder, locale]);
 
   const selectedItems = useMemo(() => { void locale; return items.filter(item => selectedIds.has(item.id)); }, [items, selectedIds, locale]);
   const filteredIds = useMemo(() => { void locale; return filteredItems.map(item => item.id); }, [filteredItems, locale]);
   const selectedCount = selectedIds.size;
-  const selectedBytes = selectedItems.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
-  const unknownSizeCount = selectedItems.filter(item => !Number.isFinite(item.sizeBytes)).length;
+  useEffect(() => {
+    if (!sizeToken || loading || deleting || sizeFlight.current?.token === sizeToken) return;
+    const ids = nextSizeIds(filteredItems, selectedItems, visibleCount, sortOrder);
+    if (!ids.length) return;
+    const ticket = { token: sizeToken, version: listVersion.current };
+    sizeFlight.current = ticket;
+    void measureSizes(sizeToken, ids).catch(() => new Map()).then(sizes => {
+      if (sizeFlight.current !== ticket) return;
+      sizeFlight.current = null;
+      if (ticket.version !== listVersion.current) return;
+      const asked = new Set(ids);
+      setItems(previous => previous.map(item => asked.has(item.id) ? { ...item, sizeBytes: sizes.get(item.id) ?? null } : item));
+    });
+  }, [sizeToken, loading, deleting, filteredItems, selectedItems, visibleCount, sortOrder]);
   const filteredSelected = filteredIds.filter(id => selectedIds.has(id)).length;
   const allFilteredSelected = filteredIds.length > 0 && filteredSelected === filteredIds.length;
   const hasFilter = typeFilter !== 'all' || query.trim().length > 0;
@@ -220,12 +243,25 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   const deleteArtifacts = async (ids, title) => {
     const targetIds = Array.from(new Set(ids)).filter(Boolean);
     if (targetIds.length === 0 || deleting || exporting) return;
-    const targetItems = items.filter(item => targetIds.includes(item.id));
+    const version = listVersion.current, wanted = new Set(targetIds);
+    let targetItems = items.filter(item => wanted.has(item.id));
+    setDeleting(true);
+    try {
+      const sizes = new Map();
+      for (let i = 0; i < targetIds.length; i += 32) {
+        const batch = await measureSizes(sizeToken, targetIds.slice(i, i + 32)).catch(() => new Map());
+        if (version !== listVersion.current) return;
+        for (const [id, bytes] of batch) sizes.set(id, bytes);
+      }
+      targetItems = targetItems.map(item => ({ ...item, sizeBytes: sizes.get(item.id) ?? null }));
+    } finally { if (packageReader.current.active) setDeleting(false); }
     const runDelete = async () => {
       setDeleting(true);
       try {
         const res = await window.electronAPI?.artifactsDelete?.({ ids: targetIds });
         if (res?.ok) {
+          invalidateList();
+          setSizeToken(res.sizeToken || '');
           setItems(res.items || []);
           setSelectedIds(prev => {
             const next = new Set(prev);
@@ -249,7 +285,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
     const confirmOptions = {
       title: title || tr("删除产物"),
       message: tr("确定将 {0} 项产物移入回收站吗？", { 0: targetItems.length }),
-      detail: tr("目录型产物会删除对应产物目录；性能报告/数据只删除对应文件。"),
+      detail: `${tr('合计容量：{0}', { 0: totalSizeLabel(targetItems) })}\n${tr("目录型产物会删除对应产物目录；性能报告/数据只删除对应文件。")}`,
       bullets,
       confirmLabel: targetItems.length > 1 ? tr("删除产物") : tr("删除"),
       tone: 'danger',
@@ -347,9 +383,10 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
                 {allFilteredSelected ? <CheckSquare size={14} /> : <Square size={14} />}
                 {allFilteredSelected ? tr("取消当前选择") : tr("选择当前结果")}
               </button>
-              <span className={`text-xs ${muted}`}>{tr("当前 ")}{filteredItems.length}{tr(" 项，已选 ")}{selectedCount}{tr(" 项")}{selectedCount > 0 && ` · ${formatBytes(selectedBytes)}${unknownSizeCount ? tr("（另 {0} 项容量未知）", { 0: unknownSizeCount }) : ''}`}
+              <span className={`text-xs ${muted}`}>{tr("当前 ")}{filteredItems.length}{tr(" 项，已选 ")}{selectedCount}{tr(" 项")}{selectedCount > 0 && ` · ${totalSizeLabel(selectedItems)}`}
               </span>
               <SelectMenu id="artifact-sort" compact value={sortOrder} onChange={setSortOrder} isDark={isDark} options={[{ value: 'newest', label: tr("最新优先") }, { value: 'oldest', label: tr("最早优先") }, { value: 'size', label: tr("容量最大优先") }]} />
+              {sizeToken && sortOrder === 'size' && filteredItems.some(item => item.sizeBytes === undefined) && <span role="status" className={`text-xs ${muted}`}>{tr('正在统计容量…')}</span>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {selectedCount > 0 && (
@@ -375,7 +412,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
             </div>
           )}
 
-          {loading ? (
+          {loading && !listReady ? (
             <div className={`rounded-xl border ${soft} py-12 flex items-center justify-center gap-2 ${muted}`}>
               <Loader2 size={18} className="animate-spin" />
               <span className="text-sm">{tr("正在加载产物...")}</span>

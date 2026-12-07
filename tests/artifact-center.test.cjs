@@ -53,9 +53,19 @@ test('replay results are indexed and export accepts only a current artifact ID',
     fs.mkdirSync(directory);
     fs.writeFileSync(path.join(directory, 'run-result.json'), JSON.stringify({ scriptName: `Older ${index}`, endedAt: '2020-01-01T00:00:00Z' }));
   }
-  const historical = await handlers.get('artifacts:list')();
+  const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
+  const historical = await handlers.get('artifacts:list')(event, { deferSizes: true });
   assert.equal(historical.items.length, 166);
-  assert.ok(historical.items.every(item => item.sizeBytes > 0));
+  assert.ok(historical.items.every(item => item.sizeBytes === undefined));
+  const measure = handlers.get('artifacts:measureSizes');
+  const args = { ids: [historical.items[0].id], token: historical.sizeToken };
+  assert.equal((await measure(event, args)).sizes[0].bytes > 0, true);
+  assert.equal((await measure({ ...event, senderFrame: {} }, args)).ok, false);
+  assert.equal((await measure(event, { ...args, ids: [root] })).ok, false);
+  await handlers.get('artifacts:list')(); // Search has no size lease and cannot displace the artifact page.
+  assert.equal((await measure(event, args)).ok, true);
+  await handlers.get('artifacts:list')(event, { deferSizes: true });
+  assert.equal((await measure(event, args)).ok, false);
   const oldest = historical.items.at(-1);
   assert.equal(oldest.taskId, ''); // A directory/title must never be inferred as a task ID.
   const preview = await handlers.get('artifacts:preview')({}, { id: oldest.id, name: 'run-result.json' });

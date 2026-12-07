@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applySerialDelta, applySerialSnapshot, emptySerialSnapshot, createSerialDiscovery, readSerialWorkspace, updateSerialWorkspace,
-  emptySerialWorkspaces, applySerialWorkspaceSnapshot, applySerialWorkspaceDelta } from '../src/shared/serialWorkspace.js';
+  emptySerialWorkspaces, applySerialWorkspaceSnapshot, applySerialWorkspaceDelta, reconcileSerialSendReceipt } from '../src/shared/serialWorkspace.js';
 
 const row = id => ({ id, bytes: 1, hex: '41', text: 'A' });
+
+test('a compact send receipt never mutates rows or advances the data revision; only a missing current-session delta needs a snapshot', () => {
+  const before = emptySerialWorkspaces(); before.rs232.sessionId = 'A'; before.rs232.revision = 20;
+  const ack = { workspace:'rs232',sessionId:'A',revision:21 };
+  assert.equal(reconcileSerialSendReceipt(before,{...ack,sessionId:'B'}),before);
+  const gap = reconcileSerialSendReceipt(before,ack); assert.ok(gap.rs232.needsSnapshot); assert.equal(gap.rs232.revision,20); assert.equal(gap.rs232.entries,before.rs232.entries);
+  const caughtUp = applySerialWorkspaceDelta(before,{workspace:'rs232',sessionId:'A',baseRevision:20,revision:22,firstId:1,lastId:1,entries:[row(1)]});
+  assert.equal(reconcileSerialSendReceipt(caughtUp,ack),caughtUp);
+});
 
 test('independent serial workspaces can reuse revisions and record IDs without mixing data', () => {
   let states = emptySerialWorkspaces();

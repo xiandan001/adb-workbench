@@ -4,7 +4,7 @@ import { formatNumber, tr, useLocale } from '../shared/i18n.js';
 
 export default function LogDisplayInfo({ expanded = false, onExpandedChange, title, sourceIdentity, captureState, paused = false,
   diagnosticIssue = false, sourceMismatch = false, timeWarningCount = 0, filterCount = 0, notice, controls, children, isDark = false,
-  entriesCount, shownCount, truncated = false, hasUnsaved = false, archiveNotice, archiveWarning = false }) {
+  entriesCount, shownCount, truncated = false, atLiveLimit = false, hasUnsaved = false, archiveNotice, archiveWarning = false }) {
   useLocale();
   const bodyId = useId();
   const badge = 'rounded px-1.5 py-0.5 text-[11px] font-normal';
@@ -24,7 +24,9 @@ export default function LogDisplayInfo({ expanded = false, onExpandedChange, tit
           {timeWarningCount > 0 && <span className={`${badge} bg-amber-500/10 text-amber-500`}>{tr('时间需核对')}</span>}
           {filterCount > 0 && <span className={`${badge} bg-emerald-500/10 text-emerald-500`}>{tr('已筛选 {0} 项', { 0: filterCount })}</span>}
           {hasUnsaved && <span className={`${badge} bg-amber-500/10 text-amber-500`}>{tr('有未保存更改')}</span>}
-          {truncated && <span className={`${badge} text-amber-500`}>{tr('仅显示最近日志')}</span>}
+          {atLiveLimit ? <span className={`${badge} bg-slate-400/10`} title={tr('新日志仍会进入列表，较早的记录会移出显示窗口。')}>
+            {tr('已达显示上限，仍在抓取')}
+          </span> : truncated && <span className={`${badge} text-amber-500`}>{tr('仅显示最近日志')}</span>}
         </span>
         {Number.isFinite(entriesCount) && Number.isFinite(shownCount) && <span className="text-[11px]">{tr('已加载 {0} 条 · 当前显示 {1} 条', { 0: formatNumber(entriesCount), 1: formatNumber(shownCount) })}</span>}
         {archiveNotice && <span role="status" title={archiveNotice} className={`max-w-full truncate text-[11px] ${archiveWarning ? 'text-amber-500' : 'opacity-80'}`}>{archiveNotice}</span>}

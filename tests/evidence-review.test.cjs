@@ -202,6 +202,9 @@ test('reproduction timeline allows only associated line jumps, but still preview
       if (valid) {
         assert.deepEqual(review.metadata.timeline.events[0].references, [{ name: log.name, line: 2 }]);
         assert.deepEqual(await review.read(log.name, 2), { kind: 'text', startLine: 1, text: log.text, highlightedLine: 2, truncated: false });
+        assert.deepEqual((await review.read(log.name, 2)).text, log.text);
+        await fs.appendFile(output, 'changed');
+        await assert.rejects(review.read(log.name, 2), /证据包已变更/);
       } else {
         assert.deepEqual(review.metadata.timeline.events, []);
         await assert.rejects(review.read(log.name, 2));

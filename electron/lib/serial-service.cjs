@@ -52,19 +52,22 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     return { ...metadata(), entries: buffer.entriesAfter(), ...(transactions ? { transactions: transactions.snapshot() } : {}) };
   }
 
+  function publishChanges() {
+    if (disposed || revision === publishedRevision) return;
+    clearTimeout(batchTimer); batchTimer = null;
+    const delta = { ...metadata(), baseRevision: publishedRevision, entries: buffer.drainChanges(resetPending), ...(transactions ? { transactions: transactions.drainChanges(resetPending) } : {}), reset: resetPending };
+    publishedRevision = delta.revision;
+    resetPending = false;
+    try { onChange(delta); } catch { /* A renderer observer cannot break the hardware lifecycle. */ }
+  }
+
   function changed({ data = false, reset = false } = {}) {
     revision++;
     if (data) lastDataRevision = revision;
     const structuralReset = buffer.consumeReset();
     resetPending ||= reset || structuralReset;
     if (batchTimer || disposed) return;
-    batchTimer = setTimeout(() => {
-      batchTimer = null;
-      const delta = { ...metadata(), baseRevision: publishedRevision, entries: buffer.drainChanges(resetPending), ...(transactions ? { transactions: transactions.drainChanges(resetPending) } : {}), reset: resetPending };
-      publishedRevision = delta.revision;
-      resetPending = false;
-      try { onChange(delta); } catch { /* A renderer observer cannot break the hardware lifecycle. */ }
-    }, BATCH_MS);
+    batchTimer = setTimeout(publishChanges, BATCH_MS);
     batchTimer.unref?.();
   }
 
@@ -380,7 +383,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     return requestClose(active);
   }
 
-  function send(message) {
+  function send(message, { receiptOnly = false } = {}) {
     try {
       assertRunning();
       if (protocolTaskLease) throw new Error(tr('任务正在使用 RS232，请先停止任务再手动发送或清空记录。'));
@@ -392,11 +395,11 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       const protocolCommandId = message.mode === 'hex' && typeof message.protocolCommandId === 'string' && /^(?:lango|tcl)-\d{3}$/.test(message.protocolCommandId)
         ? message.protocolCommandId : undefined;
       const customReplyCheck = message.mode === 'hex' ? message.customReplyCheck : undefined;
-      return writeBytes(session, bytes, { protocolCommandId, customReplyCheck });
+      return writeBytes(session, bytes, { protocolCommandId, customReplyCheck, receiptOnly });
     } catch (error) { return Promise.reject(error); }
   }
 
-  function writeBytes(session, bytes, { terminal = false, protocolCommandId, customReplyCheck, leased = false, taskReceiptOnly = false, taskRawOnly = false } = {}) {
+  function writeBytes(session, bytes, { terminal = false, protocolCommandId, customReplyCheck, leased = false, taskReceiptOnly = false, taskRawOnly = false, receiptOnly = false } = {}) {
     if (terminal) buffer.sealRawReceive();
     else flushReceive();
     const transactionId = terminal || taskRawOnly ? null : transactions?.begin({ sessionId: session.id, bytes, cursor: buffer.cursor(), time: now(),
@@ -443,6 +446,13 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       finally { observedWrite = null; }
       state.sending = false;
       changed({ data: true });
+      if (receiptOnly) {
+        const receipt = { sessionId: session.id, revision };
+        // Include any fast RX preceding drain in the same ordered delta. No replay or synthetic TX rows.
+        publishChanges();
+        action.resolve(receipt);
+        return;
+      }
       action.resolve(taskRawOnly ? { tx: { id: buffer.metadata().lastId, hex: bytes.toString('hex') } }
         : leased ? transactionId : terminal ? { bytes: bytes.length } : snapshot());
     }

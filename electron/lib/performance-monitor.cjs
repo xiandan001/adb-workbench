@@ -48,6 +48,7 @@ let thresholdCache = null;
 let performanceWorker = null;
 let workerRequestSeq = 0;
 const workerRequests = new Map();
+let updateRevision = 0;
 
 const DEFAULT_THRESHOLDS = {
   cpu: 85,
@@ -109,6 +110,7 @@ function register(ipcMain) {
     try {
       const isVip = canUseMembershipFeature(status, 'performance');
       const snapshot = await collectSnapshot(deviceId, isVip, { timeoutMs: 12000 });
+      if (snapshot.sampleError) return { ok: false, error: snapshot.sampleError };
       appendHistory(deviceId, snapshot, isVip);
       return { ok: true, snapshot };
     } catch (error) {
@@ -128,6 +130,7 @@ function register(ipcMain) {
     return {
       ok: true,
       monitor: publicMonitor(monitor),
+      revision: updateRevision,
       monitors: Array.from(monitors.values()).map(publicMonitor),
       history: deviceId ? historyByDevice.get(deviceId) || [] : []
     };
@@ -732,7 +735,7 @@ function appendHistory(deviceId, snapshot, isVip) {
 }
 
 function broadcastUpdate(deviceId, payload) {
-  ctx.broadcastToAllWindows('performance:update', { deviceId, ...payload });
+  ctx.broadcastToAllWindows('performance:update', { deviceId, ...payload, revision: ++updateRevision });
 }
 
 function syncDeviceConnections(devices) {
@@ -743,7 +746,7 @@ function syncDeviceConnections(devices) {
     void stopMonitor(monitor.deviceId).catch(() => {});
     historyByDevice.delete(monitor.deviceId);
     lastSnapshotByDevice.delete(monitor.deviceId);
-    broadcastUpdate(monitor.deviceId, { running: false, error: tr('设备连接已变化，请重新开始采样。') });
+    broadcastUpdate(monitor.deviceId, { running: false, historyInvalidated: true, error: tr('设备连接已变化，请重新开始采样。') });
   }
 }
 
@@ -781,13 +784,23 @@ function handleWorkerMessage(message) {
     pending.resolve(message);
     return;
   }
-  if (message?.type === 'snapshot' && message.deviceId && message.snapshot) {
-    appendHistory(message.deviceId, message.snapshot, monitors.get(message.deviceId)?.vip === true);
-    broadcastUpdate(message.deviceId, { ok: true, snapshot: message.snapshot });
+  if (message?.type !== 'snapshot' && message?.type !== 'monitorError') return;
+  const monitor = monitors.get(message.deviceId);
+  if (!monitor?.running || monitor.startedAt !== message.startedAt) return;
+  if (message.enrichment) {
+    const rows = historyByDevice.get(message.deviceId), snapshot = message.snapshot;
+    if (!snapshot || monitor.sampleError || monitor.lastGoodAt !== snapshot.timestamp || rows?.at(-1)?.timestamp !== snapshot.timestamp) return;
+    rows[rows.length - 1] = snapshot; lastSnapshotByDevice.set(message.deviceId, snapshot);
+    broadcastUpdate(message.deviceId, { ok: true, running: true, snapshot });
     return;
   }
-  if (message?.type === 'monitorError' && message.deviceId) {
-    broadcastUpdate(message.deviceId, { ok: false, error: message.error || tr("性能采样失败"), timestamp: message.timestamp || Date.now() });
+  if (message.type === 'monitorError' || message.snapshot?.sampleError) {
+    monitor.sampleError = String(message.error || message.snapshot?.sampleError || tr('性能采样失败')).slice(0, 400);
+    broadcastUpdate(message.deviceId, { ok: false, running: true, error: monitor.sampleError, timestamp: message.timestamp || Date.now() });
+  } else if (message.snapshot) {
+    monitor.sampleError = ''; monitor.lastGoodAt = message.snapshot.timestamp;
+    appendHistory(message.deviceId, message.snapshot, monitor.vip === true);
+    broadcastUpdate(message.deviceId, { ok: true, running: true, snapshot: message.snapshot });
   }
 }
 
@@ -798,8 +811,11 @@ function handleWorkerFailure(error) {
   });
   workerRequests.clear();
   monitors.forEach(monitor => {
+    if (!monitor.running) return;
     monitor.running = false;
     monitor.inFlight = false;
+    monitor.sampleError = tr('性能采样 Worker 异常');
+    broadcastUpdate(monitor.deviceId, { ok: false, running: false, error: monitor.sampleError });
   });
 }
 
@@ -881,6 +897,7 @@ function publicMonitor(monitor) {
     includeProcesses: monitor.includeProcesses,
     running: monitor.running === true,
     startedAt: monitor.startedAt || null,
+    sampleError: monitor.sampleError || '', lastGoodAt: monitor.lastGoodAt || null,
     inFlight: monitor.inFlight === true,
     worker: true
   };

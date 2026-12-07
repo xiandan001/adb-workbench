@@ -7,18 +7,28 @@ const TIMEOUT = 3500;
 const LIMIT = 128 * 1024;
 const failed = () => ({ ok: false, stdout: '' });
 const unavailable = () => ({ ok: false, code: 'SAVED_CONNECT_UNAVAILABLE' });
+const uncertain = () => ({ ok: false, code: 'STATUS_FAILED' });
 
 // ADB's protobuf-text snapshot includes the real transport type even on Windows,
 // where the native USB backend does not always publish a bus path in `devices -l`.
-function parseWifiAdbSnapshot(text) {
-  return [...text.matchAll(/^device\s*\{\s*\r?\n([\s\S]*?)^\}/gm)].flatMap(([, row]) => {
+function deviceRows(text) {
+  const pattern = /^device\s*\{\s*\r?\n([\s\S]*?)^\}/gm;
+  if (text.replace(pattern, '').trim()) return null;
+  const rows = [];
+  for (const [, row] of text.matchAll(pattern)) {
     const serial = row.match(/^\s*serial: ("(?:[^"\\\r\n]|\\.)*")\r?$/m)?.[1];
     const transportId = row.match(/^\s*transport_id: ([1-9]\d{0,19})\r?$/m)?.[1];
-    if (!serial || !transportId || !/^\s*state: DEVICE\r?$/m.test(row)) return [];
+    const state = row.match(/^\s*state: (\w+)\r?$/m)?.[1];
+    if (!serial || !state || (state === 'DEVICE' && !transportId)) return null;
     try {
-      return [{ id: JSON.parse(serial), transportId, canWrite: /^\s*connection_type: USB\r?$/m.test(row) }];
-    } catch { return []; }
-  });
+      rows.push({ state, target: { id: JSON.parse(serial), transportId, canWrite: /^\s*connection_type: USB\r?$/m.test(row) } });
+    } catch { return null; }
+  }
+  return rows;
+}
+
+function parseWifiAdbSnapshot(text) {
+  return (deviceRows(text) || []).filter(row => row.state === 'DEVICE').map(row => row.target);
 }
 
 function makeWifiAdbAdapter({ run = runAdb, spawn = spawnAdb, assertConfirmed = assertDeviceDiscoveryConfirmed,
@@ -27,33 +37,57 @@ function makeWifiAdbAdapter({ run = runAdb, spawn = spawnAdb, assertConfirmed = 
     try { assertConfirmed(id); return true; } catch { return false; }
   }
 
-  function snapshot() {
-    return collectChild(spawn, ['track-devices', '--proto-text'], { firstFrame: true });
+  let readingInventory;
+  function snapshot(writable) {
+    const probe = () => collectChild(spawn, ['track-devices', '--proto-text'], { firstFrame: true });
+    // Only simultaneous readers can share this observation. Writes always re-probe.
+    if (writable) return probe();
+    return readingInventory ??= probe().finally(() => { readingInventory = null; });
   }
 
-  async function resolveTarget(deviceId) {
-    if (typeof deviceId !== 'string' || !deviceId || deviceId.length > 512 || isHarmonyDevice(deviceId) || !isConfirmed(deviceId)) return null;
-    const listing = await snapshot();
-    if (!listing.ok || !isConfirmed(deviceId)) return null;
-    const matches = parseWifiAdbSnapshot(listing.stdout).filter(target => target.id === deviceId);
-    return matches.length === 1 ? matches[0] : null;
+  async function resolveTarget(deviceId, { writable = false } = {}) {
+    if (typeof deviceId !== 'string' || !deviceId || deviceId.length > 512 || isHarmonyDevice(deviceId)) return null;
+    if (!isConfirmed(deviceId)) return uncertain();
+    const listing = await snapshot(writable);
+    if (!listing.ok || !isConfirmed(deviceId)) return uncertain();
+    const rows = deviceRows(listing.stdout);
+    if (!rows) return uncertain();
+    const matches = rows.filter(row => row.target.id === deviceId);
+    if (matches.length > 1) return uncertain();
+    return matches[0]?.state === 'DEVICE' ? matches[0].target : null;
   }
 
   async function canMutate(target) {
     if (!target.canWrite) return false;
-    const fresh = await resolveTarget(target.id);
+    const fresh = await resolveTarget(target.id, { writable: true });
     return fresh?.canWrite === true && fresh.transportId === target.transportId;
   }
 
-  async function runWifi(target, args) {
+  const foregroundReads = new Map();
+  async function runWifi(target, args, { foreground = false } = {}) {
     const [command, value] = args;
     const read = args.length === 1 && ['status', 'list-scan-results', 'list-networks'].includes(command);
     const write = (args.length === 1 && command === 'start-scan') ||
       (args.length === 2 && command === 'set-wifi-enabled' && ['enabled', 'disabled'].includes(value));
-    if ((!read && !write) || !isConfirmed(target.id) || (write && !await canMutate(target))) return failed();
-    const result = await run(['-t', target.transportId, 'shell', 'cmd', 'wifi', ...args], {
-      deviceId: target.id, timeoutMs: TIMEOUT, maxBuffer: LIMIT
+    if (!read && !write) return failed();
+    if (!isConfirmed(target.id)) return uncertain();
+    if (write && !await canMutate(target)) return failed();
+    const interactiveRead = read && foreground;
+    const execute = () => run(['-t', target.transportId, 'shell', 'cmd', 'wifi', ...args], {
+      deviceId: target.id, timeoutMs: TIMEOUT, maxBuffer: LIMIT, ...(interactiveRead ? { queue: false } : {})
     });
+    let result;
+    if (interactiveRead) {
+      const key = JSON.stringify([target.id, target.transportId, command]);
+      if (!foregroundReads.has(key)) foregroundReads.set(key, execute().finally(() => foregroundReads.delete(key)));
+      result = await foregroundReads.get(key);
+    } else result = await execute();
+    if (!result.ok && read) {
+      if (result.timedOut || result.code === 'DEVICE_UNCONFIRMED') return uncertain();
+      if (/^(?:adb(?:\.exe)?:\s*(?:error:\s*)?)?(?:device (?:offline|unauthorized)|device '[^'\n]+' not found|no devices\/emulators found)\b/im.test(result.stderr || '')) {
+        return { ok: false, code: 'DEVICE_UNAVAILABLE' };
+      }
+    }
     return { ok: result.ok, stdout: result.stdout || '', stderr: result.stderr || '' };
   }
 

@@ -175,6 +175,26 @@ test('MTK progress alone cannot be mistaken for successful writing', async () =>
   assert.equal(bootChecks, 0);
 });
 
+test('RK reaching 100 percent without a confirmed tool result is not a successful write', async () => {
+  let settle, released = 0;
+  const f = fixture({ options: {
+    stage: async () => ({ firmware: {}, release: async () => { released++; } }),
+    write: async (_plan, _device, _staged, context) => {
+      assert.equal(await context.beforeDispatch(), true);
+      context.onProgress(100);
+      return new Promise(resolve => { settle = resolve; });
+    },
+  } });
+  f.configure([a]);
+  await f.arm('rk');
+  assert.equal(f.status('rk').phase, 'writing');
+  settle({ transferCompleted: false });
+  await flush();
+  assert.equal(f.status('rk').phase, 'failed');
+  assert.equal(f.status('rk').code, 'flash-completion-unconfirmed');
+  assert.equal(released, 1);
+});
+
 test('vendor partition, stage and overall progress stay separate throughout a write', async () => {
   let report, end;
   const f = fixture({ options: {
@@ -235,7 +255,7 @@ test('pre-existing singleton is named in confirmation; swap, expiry and failed b
   assert.deepEqual(exact.confirms, ['a']);
   assert.deepEqual(exact.writes, ['a']);
   assert.equal(exact.status('rk').phase, 'written');
-  assert.equal(exact.status('rk').code, 'flash-boot-unverified');
+  assert.equal(exact.status('rk').code, undefined);
 
   let swap;
   const moved = fixture({ options: { validate: async () => { swap.configure([{ ...a, selector: 'reused' }, b]); return true; } } });
@@ -327,10 +347,10 @@ test('cancel fencing discards a late scan and prevents cancellation or concurren
   assert.equal(first.status().phase, 'cancelled');
   assert.deepEqual(first.writes, []);
 
-  let end;
+  let end, bootChecks = 0;
   const second = fixture({ options: {
     write: async () => new Promise(resolve => { end = resolve; }),
-    verify: async () => true,
+    verify: async () => { bootChecks++; return true; },
   } });
   second.configure([a]);
   await second.arm('rk');
@@ -339,6 +359,8 @@ test('cancel fencing discards a late scan and prevents cancellation or concurren
   assert.equal((await second.arm('mtk')).code, 'flash-busy');
   end({ transferCompleted: true });
   await flush();
-  assert.equal(second.status('rk').phase, 'verified');
+  assert.equal(second.status('rk').phase, 'written');
+  assert.equal(bootChecks, 0);
+  assert.equal(second.status('rk').percent, 100);
   assert.equal(second.flow.isProtected(), false);
 });

@@ -504,8 +504,10 @@ async function executeStep(task, deviceId, step, logWindow) {
   if (type === 'installApk') {
     const localPath = String(step.localPath || '').trim();
     if (!localPath) return { ok: false, error: 'apk_path_required' };
-    const res = await runAdb(task, ['-s', deviceId, 'install', '-r', '-d', localPath], step.timeoutMs || LONG_TIMEOUT_MS);
-    return { ...res, ok: res.ok && /Success/i.test(res.stdout || res.output || '') };
+    try {
+      const res = await runAdb(task, ['-s', deviceId, 'install', '-r', '-d', localPath], step.timeoutMs || LONG_TIMEOUT_MS);
+      return { ...res, ok: res.ok && /Success/i.test(res.stdout || res.output || '') };
+    } finally { parentPort.postMessage({ type: 'package-inventory-invalidated', deviceId }); }
   }
   if (type === 'pushFile') {
     const localPath = String(step.localPath || '').trim();

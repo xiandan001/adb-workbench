@@ -42,6 +42,42 @@ test('details combines only the current Wi-Fi link data and works on wireless AD
   assert.deepEqual((await headless.run()).details.dns, ['203.0.113.53', '2001:db8::53']);
 });
 
+test('opening details reuses its own fresh status only and always verifies the final link', async () => {
+  for (const replace of [false, true]) {
+    let transportId = '71'; let reads = 0;
+    const service = createDeviceWifiService({
+      resolveTarget: async id => ({ id, transportId, canWrite:false }),
+      runWifi: async (_target,[command]) => {
+        if (command === 'list-scan-results') return {ok:true,stdout:'No scan results'};
+        assert.equal(command,'status'); reads++;
+        return {ok:true,stdout:status()};
+      },
+      readWifiConnectivity: async () => ({ok:true,stdout:dump(agent())})
+    });
+    const args = {deviceId:'test'};
+    const opened = await service.view(args);
+    assert.ok(opened.ok); assert.equal(opened.link,undefined);
+    if (replace) transportId = '72';
+    assert.deepEqual((await service.details(args)).details.gateways,['192.0.2.1','fe80::1%wlan0']);
+    assert.equal(reads, replace ? 3 : 2);
+    await service.details(args);
+    assert.equal(reads, replace ? 5 : 4);
+  }
+});
+
+test('automatic details after the view cannot mix network addresses after roaming', async () => {
+  let reads = 0;
+  const service = createDeviceWifiService({
+    resolveTarget: async id => ({id,transportId:'71',canWrite:true}),
+    runWifi: async (_target,[cmd]) => ({ok:true,stdout:cmd === 'status'
+      ? status(++reads === 1 ? {} : { bssid:'24:ab:47:4c:f1:00' }) : 'No scan results'}),
+    readWifiConnectivity: async () => ({ok:true,stdout:dump(agent())})
+  });
+  await service.view({deviceId:'test'});
+  assert.deepEqual(await service.details({deviceId:'test'}),{ok:false,code:'DETAILS_FAILED'});
+  assert.equal(reads,2);
+});
+
 test('details falls back to Wi-Fi status if dumpsys is unsupported, stale, or ambiguous', async () => {
   for (const connectivity of [{ ok: false, error: 'raw error' }, dump(agent({ id: '25' })), dump(agent({ connected: 'DISCONNECTED' })),
     dump(agent({ bssid: '12:11:22:33:44:55' })), dump(agent(), agent({ dns: '/203.0.113.99' })),

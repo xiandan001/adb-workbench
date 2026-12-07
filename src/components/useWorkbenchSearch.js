@@ -15,7 +15,7 @@ export default function useWorkbenchSearch(open) {
       ['artifacts', api?.artifactsList, value => value.items],
       ['reports', api?.aiWorkspaceHistoryList, value => value.items],
       ['cases', api?.aiWorkspaceCasebookList && (() => api.aiWorkspaceCasebookList({})), value => value.items],
-      ['tasks', api?.taskState, value => [...(value.activeTasks || []), ...(value.history || [])]],
+      ['tasks', api?.taskActivityState ?? api?.taskState, value => [...(value.activeTasks || []), ...(value.history || [])]],
     ].filter(([, read]) => typeof read === 'function');
     const metadata = {};
     const load = async () => {

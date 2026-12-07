@@ -52,11 +52,38 @@ test('only a positively identified, unique online USB transport may mutate Wi-Fi
   assert.equal((await f.adapter.runWifi(usb, ['set-wifi-enabled', 'enabled'])).ok, true);
   assert.ok(f.calls.some(a => a.join(' ') === '-t 5 shell cmd wifi set-wifi-enabled enabled'));
   f.listing = row('board-01', 5, 'USB') + row('board-01', 19, 'SOCKET');
-  assert.equal(await f.adapter.resolveTarget('board-01'), null);
+  assert.equal((await f.adapter.resolveTarget('board-01')).code, 'STATUS_FAILED');
   f.listing = row('board-01', 19, 'USB');
   assert.equal((await f.adapter.runWifi(usb, ['start-scan'])).ok, false);
   assert.equal((await f.adapter.runPrivateWifi(usb, ['connect-network', 'target', 'open'])).ok, false);
   assert.equal(f.input.length, 0);
+});
+
+test('concurrent reads share only the in-flight inventory; transient probe errors are not disconnects', async () => {
+  const f = fixture(row('a', 5, 'USB') + row('b', 6, 'SOCKET'));
+  const [a,b] = await Promise.all([f.adapter.resolveTarget('a'), f.adapter.resolveTarget('b')]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(a.canWrite, true); assert.equal(b.canWrite, false);
+  f.listing = '';
+  assert.equal(await f.adapter.resolveTarget('a'), null);
+  f.listing = 'bad inventory';
+  assert.equal((await f.adapter.resolveTarget('a')).code, 'STATUS_FAILED');
+  const notReady = makeWifiAdbAdapter({ assertConfirmed(){ throw Error('transient discovery'); } });
+  assert.equal((await notReady.resolveTarget('a')).code, 'STATUS_FAILED');
+});
+
+test('bounded status reads do not queue behind device work, and timeouts do not mean unsupported', async () => {
+  const f = fixture(row('device-a', 5, 'USB'));
+  const target = await f.adapter.resolveTarget('device-a');
+  f.runOutput = { ok: false, timedOut: true };
+  const foreground = { foreground: true };
+  const reads = [f.adapter.runWifi(target, ['status'], foreground), f.adapter.runWifi(target, ['status'], foreground)];
+  assert.ok((await Promise.all(reads)).every(result => result.code === 'STATUS_FAILED'));
+  assert.equal(f.calls.filter(args => args.at(-1) === 'status').length, 1);
+  assert.equal(f.runOptions.queue,false); assert.ok(f.runOptions.timeoutMs > 0);
+  f.runOutput = { ok: false, stderr: 'adb.exe: device offline' };
+  assert.equal((await f.adapter.runWifi(target,['status'])).code,'DEVICE_UNAVAILABLE');
+  assert.equal(f.runOptions.queue, undefined);
 });
 
 test('private transport quotes arguments on stdin, never exposes them in host argv or returned errors', async () => {
@@ -132,9 +159,24 @@ test('Wi-Fi IPC rejects other windows, nested frames and untrusted documents wit
     assert.deepEqual(await connect(denied, input), { ok: false, code: 'NOT_AUTHORIZED' });
   }
   assert.equal(invoked, 0);
-  assert.deepEqual(await connect(event, input), { ok: false, code: 'DEVICE_UNAVAILABLE' });
+  assert.deepEqual(await connect(event, input), { ok: false, code: 'CONNECT_FAILED' });
   assert.equal(invoked, 1);
   const details = handlers.get('device-wifi:details');
   assert.deepEqual(await details({ ...event, senderFrame: { ...frame } }, { deviceId: 'fixture' }), { ok: false, code: 'NOT_AUTHORIZED' });
   assert.deepEqual(await details(event, { deviceId: 'fixture' }), { ok: true, details: { ssid: 'fixture' } });
+});
+
+test('progressive read sends its status only to the requesting current main frame', async () => {
+  const handlers=new Map(), sent=[];
+  const appRoot=resolve(__dirname,'..'), url=pathToFileURL(resolve(appRoot,'dist/index.html')).href;
+  const frame={url,send:(...args)=>sent.push(args)}, contents={mainFrame:frame}, event={sender:contents,senderFrame:frame};
+  let next; const state={ok:true,enabled:true,ssid:'fixture',canWrite:false};
+  registerDeviceWifi({handle:handlers.set.bind(handlers)},{getOwner:()=>({isDestroyed:()=>false,webContents:contents}),appRoot,
+    service:{async view(_args, progress){await new Promise(r=>{next=r;});progress(state);return state;}}});
+  const view=handlers.get('device-wifi:view');
+  assert.equal((await view({...event,senderFrame:{url}}, {deviceId:'A'},12)).ok,false);
+  const first=view(event,{deviceId:'A'},12); next(); await first;
+  assert.deepEqual(sent,[['device-wifi:view-status',12,state]]);
+  const late=view(event,{deviceId:'A'},13); contents.mainFrame={url}; next(); await late;
+  assert.equal(sent.length,1);
 });

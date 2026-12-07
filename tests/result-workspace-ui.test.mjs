@@ -43,7 +43,7 @@ test('actual view hook preserves corrupt originals, never autosaves defaults, an
 test('actual artifact refresh releases loading after an IPC failure and leaves the current list available for retry', async () => {
   const source = read('components/ArtifactCenter.jsx'); let callback;
   traverse(parse(source, { sourceType: 'module', plugins: ['jsx'] }), { VariableDeclarator({ node }) { if (node.id.name === 'refresh') callback = node.init.arguments[0]; } });
-  const calls = [], scope = { setLoading: value => calls.push(['loading', value]), setError: value => calls.push(['error', value]),
+  const calls = [], scope = { listVersion: {current: 0}, sizeFlight: {current: null}, setSizeToken() {}, setLoading: value => calls.push(['loading', value]), setError: value => calls.push(['error', value]),
     setItems: value => calls.push(['items', value]), setListReady: value => calls.push(['ready', value]), tr: value => value,
     window: { electronAPI: { async artifactsList() { throw new Error('private failure'); } } } };
   const refresh = runInNewContext(`(${source.slice(callback.start, callback.end)})`, scope);

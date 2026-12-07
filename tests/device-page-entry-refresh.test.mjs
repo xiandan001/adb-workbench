@@ -96,7 +96,7 @@ function fixture({ page = 'devices', initialRows = [], discover = async () => in
     },
     setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id; }, clearTimeout: id => timers.delete(id),
     setCustomThemes() {}, setCustomThemesLoaded() {}, setConnectionHistory() {}, setTerminalCommandHistory() {}, setHarmonyTerminalCommandHistory() {},
-    inspectionPathLoadedRef: { current: false }, performancePathLoadedRef: { current: false }, taskCenterPathLoadedRef: { current: false }, qualityCenterPathLoadedRef: { current: false },
+    pathPreferences: { hydrate() {} },
   };
   assert.ok(toolbarRefresh, 'Exercise the actual manual refresh button handler');
   const program = `(function renderEntry(navigation) { const { activeTab } = navigation; ${ordered.map(node => source.slice(node.start, node.end)).join('\n')} return { manual: ${toolbarRefresh}, navigate: ${sidebarNavigation} }; })`;

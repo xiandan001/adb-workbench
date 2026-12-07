@@ -1,7 +1,7 @@
 // Count- and byte-bounded rolling storage. Eviction never shifts the retained log array.
 function createLogCaptureBuffer({ maxEntries, maxBytes, sizeOf = entry => Buffer.byteLength(entry?.raw || '', 'utf8') }) {
-  let entries = new Array(maxEntries);
-  let sizes = new Array(maxEntries);
+  const entries = [];
+  const sizes = [];
   let start = 0;
   let length = 0;
   let bytes = 0;
@@ -32,8 +32,7 @@ function createLogCaptureBuffer({ maxEntries, maxBytes, sizeOf = entry => Buffer
   }
 
   function clear() {
-    entries = new Array(maxEntries);
-    sizes = new Array(maxEntries);
+    entries.length = sizes.length = 0;
     start = 0;
     length = 0;
     bytes = 0;
@@ -41,17 +40,19 @@ function createLogCaptureBuffer({ maxEntries, maxBytes, sizeOf = entry => Buffer
     snapshot = null;
   }
 
-  function toArray() {
-    if (snapshot) return snapshot;
-    snapshot = new Array(length);
-    for (let index = 0; index < length; index += 1) {
-      snapshot[index] = entries[(start + index) % maxEntries];
+  function copyLast(count) {
+    const result = new Array(count);
+    const from = start + length - count;
+    for (let index = 0; index < count; index += 1) {
+      result[index] = entries[(from + index) % maxEntries];
     }
-    return snapshot;
+    return result;
   }
+  function toArray() { return snapshot ??= copyLast(length); }
+  function toTailArray(limit) { return copyLast(Math.min(length, limit)); }
 
   return {
-    push, clear, toArray,
+    push, clear, toArray, toTailArray,
     get length() { return length; },
     get bytes() { return bytes; },
     get truncated() { return truncated; }

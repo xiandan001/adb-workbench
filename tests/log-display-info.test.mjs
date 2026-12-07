@@ -38,6 +38,15 @@ test('collapsed summary keeps actual source, capture and specific warnings while
   assert.ok(nodes(tree).includes(controls), 'Frequently used time controls remain outside the disclosure button');
 });
 
+test('a full live window reports ongoing capture rather than a stopped or complete import', () => {
+  const live = component({ captureState: 'running', atLiveLimit: true, truncated: true });
+  assert.match(text(live), /已达显示上限，仍在抓取/);
+  assert.doesNotMatch(text(live), /已停止抓取/);
+  const file = component({ truncated: true });
+  assert.match(text(file), /仅显示最近日志/);
+  assert.doesNotMatch(text(file), /仍在抓取/);
+});
+
 test('only the controlled fold callback runs; title updates never auto-expand or run controls', () => {
   const changes = [], mutations = [];
   const props = { title: 'File logs', sourceIdentity: 'source.log', onExpandedChange: value => changes.push(value),

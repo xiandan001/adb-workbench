@@ -26,7 +26,7 @@ test('artifact navigation acknowledges the exact object only after list readines
   const request = { id: 'task:one', requestId: 'one-request' }, item = { id: request.id };
   const previews = [], receipts = [];
   const context = { resolveArtifactPreviewRequest, incomingArtifactRequest: request, items: [item], handledPreviewRequest: { current: '' },
-    loading: false, listReady: false, deleting: false, exporting: '', tr: value => value,
+    loading: false, listReady: false, deleting: false, exporting: '', openingPackage: false, packageReview: null, tr: value => value,
     setPreviewItem: value => previews.push(value), setError() {}, onArtifactRequestHandled: value => receipts.push(value) };
   artifactEffect(context); assert.equal(receipts.length, 0);
   context.listReady = true; context.exporting = 'busy'; artifactEffect(context); assert.equal(receipts.length, 0);
@@ -43,7 +43,7 @@ test('a missing artifact is consumed once, and a late old receipt cannot identif
   let parentRequest = old;
   const receipts = [], errors = [];
   const context = { resolveArtifactPreviewRequest, incomingArtifactRequest: old, items: [], handledPreviewRequest: { current: '' },
-    loading: false, listReady: true, deleting: false, exporting: '', tr: value => value,
+    loading: false, listReady: true, deleting: false, exporting: '', openingPackage: false, packageReview: null, tr: value => value,
     setPreviewItem() { throw new Error('Unknown artifacts cannot open'); },
     setError: value => { errors.push(value); parentRequest = newer; },
     onArtifactRequestHandled: value => { receipts.push(value); if (parentRequest === value) parentRequest = null; } };

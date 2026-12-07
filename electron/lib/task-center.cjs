@@ -562,6 +562,7 @@ function postTaskWorker(message) {
 }
 
 function handleTaskWorkerMessage(message) {
+  if (message?.type === 'package-inventory-invalidated') { require('./package-inventory.cjs').inventory.invalidate(message.deviceId); return; }
   if (message?.type === 'bridge:cancel' && message.action === 'aiSummary') { taskAiBridge.cancelRequest(message.id, message.taskId); return; }
   if (message?.type === 'progress' && message.task) {
     applyWorkerTaskUpdate(message.task);
@@ -1076,8 +1077,10 @@ async function executeStep(task, deviceId, step, logWindow) {
   if (type === 'installApk') {
     const localPath = String(step.localPath || '').trim();
     if (!localPath) return { ok: false, error: 'apk_path_required' };
-    const res = await runAdb(task, ['-s', deviceId, 'install', '-r', '-d', localPath], step.timeoutMs || LONG_TIMEOUT_MS);
-    return { ...res, ok: res.ok && /Success/i.test(res.stdout || res.output || '') };
+    try {
+      const res = await runAdb(task, ['-s', deviceId, 'install', '-r', '-d', localPath], step.timeoutMs || LONG_TIMEOUT_MS);
+      return { ...res, ok: res.ok && /Success/i.test(res.stdout || res.output || '') };
+    } finally { require('./package-inventory.cjs').inventory.invalidate(deviceId); }
   }
   if (type === 'pushFile') {
     const localPath = String(step.localPath || '').trim();

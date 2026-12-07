@@ -155,7 +155,8 @@ async function openEvidenceZip(filename) {
   if (chosen.size < 22) throw invalid();
   const handle = await fs.open(filename, 'r');
   const verify = async () => {
-    if (!sameFile(chosen, await handle.stat())) throw new Error(tr('证据包已变更，请关闭并重新打开。'));
+    const [opened, named] = await Promise.all([handle.stat(), fs.lstat(filename).catch(() => null)]);
+    if (!named || !sameFile(chosen, opened) || !sameFile(chosen, named)) throw new Error(tr('证据包已变更，请关闭并重新打开。'));
   };
   try {
     await verify();
@@ -185,7 +186,7 @@ async function openEvidenceZip(filename) {
       if (length !== entry.size || checksum !== entry.crc || (inflater && inflater.bytesWritten !== entry.compressedSize)) throw invalid();
       await verify();
     };
-    return { entries, stream, close: () => handle.close() };
+    return { entries, stream, verify, close: () => handle.close() };
   } catch (error) {
     await handle.close();
     throw error;

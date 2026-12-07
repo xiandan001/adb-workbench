@@ -10,8 +10,9 @@ import './DeviceWifiDialog.css';
 function wifiError(code) {
   switch (code) {
     case 'UNSUPPORTED': return tr('此设备不支持通过 ADB 管理 Wi-Fi。');
-    case 'NOT_AUTHORIZED':
+    case 'NOT_AUTHORIZED': return tr('未获授权读取 Wi-Fi 状态，请检查授权后重试。');
     case 'DEVICE_UNAVAILABLE': return tr('设备连接已不可用，请重新连接后再试。');
+    case 'STATUS_FAILED': return tr('暂时未读到 Wi-Fi 状态，可在这里刷新，无需重新打开。');
     case 'READ_ONLY': return tr('请使用 USB 连接设备后再操作。');
     case 'BUSY': return tr('设备正在处理另一项 Wi-Fi 操作，请稍后再试。');
     case 'WIFI_DISABLED': return tr('请先打开 Wi-Fi。');
@@ -53,14 +54,19 @@ async function request(method, args, fallback) {
   }
 }
 
-async function readView(deviceId) {
+async function readView(deviceId, onStatus) {
+  if (window.electronAPI?.deviceWifiView) {
+    try { return await window.electronAPI.deviceWifiView({ deviceId }, onStatus); }
+    catch { return { ok: false, code: 'STATUS_FAILED' }; }
+  }
   const status = await request('deviceWifiStatus', { deviceId }, 'STATUS_FAILED');
   if (!status.ok || !status.enabled) return status;
+  onStatus(status);
   const scan = await request('deviceWifiScan', { deviceId, refresh: false }, 'SCAN_FAILED');
   return scan.ok ? { ...status, ...scan } : { ...status, scanError: scan.code };
 }
 
-function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConnectNetworkAdb }) {
+function DeviceWifiDialog({ deviceId, deviceName, online, connectionUnconfirmed = false, theme, onClose, onConnectNetworkAdb }) {
   useLocale();
   const dialogRef = useRef(null), closeRef = useRef(null), passwordRef = useRef(null), connectRef = useRef(null);
   const detailsTrigger = useRef(null);
@@ -68,9 +74,13 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   const busyRef = useRef('status'), lifetime = useRef(null);
   const titleId = useId(), descriptionId = useId(), passwordId = useId();
   const [snapshot, setSnapshot] = useState(null);
+  const [statusFresh, setStatusFresh] = useState(false);
   const [networks, setNetworks] = useState(null);
+  const [listReady, setListReady] = useState(false);
   const [networkQuery, setNetworkQuery] = useState('');
   const [scanFresh, setScanFresh] = useState(null);
+  const viewRevision = useRef(0);
+  const [listPending, setListPending] = useState(false), [listError, setListError] = useState('');
   const [network, setNetwork] = useState(null);
   const [visiblePassword, setVisiblePassword] = useState(false);
   const [pending, setPending] = useState('status');
@@ -103,6 +113,36 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
     };
   }, []);
 
+  const loadView = useCallback(async current => {
+    const revision = ++viewRevision.current;
+    const valid = () => current?.active && revision === viewRevision.current;
+    busyRef.current = 'status'; setPending('status'); setError(''); setListError(''); setListPending(false);
+    setStatusFresh(false); setListReady(false);
+    const publish = status => {
+      if (!valid()) return;
+      setSnapshot(status); setStatusFresh(true); setListPending(true); busyRef.current = ''; setPending('');
+      if (Array.isArray(status.networks)) setNetworks(status.networks);
+    };
+    let result = await readView(deviceId, publish);
+    if (valid() && result?.code === 'STATUS_FAILED') {
+      // Retry only this read, never a scan request, password submission or switch.
+      setStatusFresh(false); setListPending(false); busyRef.current = 'status'; setPending('status');
+      await new Promise(resolve => setTimeout(resolve, 300));
+      if (!valid()) return;
+      result = await readView(deviceId, publish);
+    }
+    if (!valid()) return;
+    busyRef.current = ''; setPending(''); setListPending(false);
+    if (!result?.ok) {
+      setStatusFresh(false);
+      if (result?.code !== 'STATUS_FAILED') { setSnapshot(null); setNetworks(null); }
+      setError(result?.code || 'STATUS_FAILED'); return;
+    }
+    setSnapshot(result); setStatusFresh(true); setScanFresh(null);
+    if (result.scanError && result.scanError !== 'WIFI_DISABLED') setListError(result.scanError);
+    else { setNetworks(result.networks || null); setListReady(true); }
+  }, [deviceId]);
+
   useEffect(() => {
     const requestLifetime = { active: true };
     lifetime.current = requestLifetime;
@@ -110,28 +150,20 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
       if (!requestLifetime.active) return;
       clearSelection();
       setConnected('');
-      setNetworks(null);
       setScanFresh(null);
-      setSnapshot(null);
       setFocusDetailsKey('');
       if (!online) {
-        busyRef.current = ''; setPending(''); setError('DEVICE_UNAVAILABLE');
+        setStatusFresh(false); setListReady(false);
+        if (!connectionUnconfirmed) { setSnapshot(null); setNetworks(null); }
+        busyRef.current = ''; setPending(''); setListPending(false); setListError('');
+        setError(connectionUnconfirmed ? '' : 'DEVICE_UNAVAILABLE');
         return;
       }
-      busyRef.current = 'status'; setPending('status'); setError('');
-      const status = await readView(deviceId);
-      if (!requestLifetime.active) return;
-      if (!status.ok) setError(status.code || 'STATUS_FAILED');
-      else {
-        setSnapshot(status);
-        setNetworks(status.networks || null);
-        if (status.scanError && status.scanError !== 'WIFI_DISABLED') setError(status.scanError);
-      }
-      busyRef.current = ''; setPending('');
+      await loadView(requestLifetime);
     }
     queueMicrotask(() => void load());
     return () => { requestLifetime.active = false; };
-  }, [clearSelection, deviceId, online]);
+  }, [clearSelection, loadView, online, connectionUnconfirmed]);
 
   useEffect(() => {
     if (!network) return;
@@ -149,13 +181,13 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
     if (invalidPassword && !pending) passwordRef.current?.focus();
   }, [invalidPassword, pending]);
 
-  const enabled = online && snapshot?.enabled === true;
-  const writable = online && snapshot?.canWrite === true;
-  const unavailable = !online || (!snapshot && pending !== 'status');
+  const enabled = (online || connectionUnconfirmed) && snapshot?.enabled === true;
+  const writable = online && statusFresh && snapshot?.canWrite === true;
+  const unavailable = !online || (!statusFresh && pending !== 'status');
   const ssid = enabled && snapshot?.ssid ? snapshot.ssid : '';
   const closeLocked = pending === 'switch' || pending === 'connect';
   const detailsId = `${titleId}-details`;
-  const detailKey = ssid && snapshot.connectionKnown === true ? JSON.stringify([deviceId, ssid, snapshot.currentSecurity]) : '';
+  const detailKey = online && statusFresh && ssid && snapshot.connectionKnown === true ? JSON.stringify([deviceId, ssid, snapshot.currentSecurity]) : '';
   const detailsOpen = Boolean(detailKey && detailsExpanded && !closeLocked);
 
   useEffect(() => {
@@ -185,17 +217,21 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   }
 
   async function run(kind, task, accept, reject) {
-    if (!online || busyRef.current) return;
+    if (!online || !statusFresh || busyRef.current) return;
+    viewRevision.current++; setListPending(false); setListError('');
     const requestLifetime = lifetime.current;
     busyRef.current = kind; setPending(kind); setError(''); setConnected(''); setSettingsOpened(false);
     const result = await task();
     if (!requestLifetime?.active) return;
     busyRef.current = ''; setPending('');
     if (!result.ok) {
-      if (result.code === 'READ_ONLY' || result.code === 'DEVICE_UNAVAILABLE') {
+      if (['READ_ONLY', 'DEVICE_UNAVAILABLE', 'NOT_AUTHORIZED', 'STATUS_FAILED'].includes(result.code)) {
         clearSelection();
         if (result.code === 'READ_ONLY') setSnapshot(value => value && { ...value, canWrite: false });
-        else { setSnapshot(null); setNetworks(null); }
+        else {
+          setStatusFresh(false); setListReady(false);
+          if (result.code !== 'STATUS_FAILED') { setSnapshot(null); setNetworks(null); }
+        }
       }
       const code = result.code || 'STATUS_FAILED';
       if (!reject?.(code)) setError(code);
@@ -203,21 +239,17 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
   }
 
   function refreshStatus() {
-    clearSelection();
-    void run('status', () => readView(deviceId), result => {
-      setSnapshot(result);
-      setNetworks(result.networks || null);
-      setScanFresh(null);
-      if (result.scanError && result.scanError !== 'WIFI_DISABLED') setError(result.scanError);
-    });
+    if ((!online && !connectionUnconfirmed) || busyRef.current) return;
+    clearSelection(); setConnected(''); void loadView(lifetime.current);
   }
 
   function startScan() {
     void run('scan', () => request('deviceWifiScan', { deviceId, refresh: true }, 'SCAN_FAILED'), result => {
       if (typeof result.enabled === 'boolean') setSnapshot(result);
       setNetworks(result.networks || []);
+      setListReady(true);
       setScanFresh(result.scanFresh ?? null);
-    });
+    }, code => { if (code !== 'SCAN_FAILED') return false; setListError(code); return true; });
   }
 
   function scan() {
@@ -234,6 +266,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
     void run('switch', () => request('deviceWifiSetEnabled', { deviceId, enabled: enable }, 'SWITCH_FAILED'), result => {
       setSnapshot(result);
       setNetworks(null);
+      setListReady(false);
       setScanFresh(null);
       if (enable && result.enabled === true && result.canWrite === true) startScan();
     });
@@ -241,7 +274,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
 
   function submit(event) {
     event.preventDefault();
-    if (!writable || !enabled || !network || busyRef.current) return;
+    if (!writable || !enabled || !listReady || !network || busyRef.current) return;
     setFocusDetailsKey('');
     const { ssid: target, security } = network;
     const credentials = usesSaved ? { useSaved: true } : needsPassword ? { password: passwordRef.current?.value || '' } : {};
@@ -277,9 +310,9 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
     }, () => setSettingsOpened(true));
   }
 
-  const stateLabel = !online ? tr('设备未连接') : snapshot ? (enabled ? tr('已开启') : tr('已关闭')) :
+  const stateLabel = connectionUnconfirmed ? tr('正在确认设备连接…') : !online ? tr('设备未连接') : snapshot && !statusFresh ? tr('上次读取的状态') : snapshot ? (enabled ? tr('已开启') : tr('已关闭')) :
     pending === 'status' ? tr('正在读取状态…') : tr('状态无法确认');
-  const connectionLabel = enabled ? (ssid ? tr('当前连接') : snapshot.connectionKnown === false ? tr('当前网络无法确认') : tr('未连接 Wi-Fi')) : stateLabel;
+  const connectionLabel = enabled && online && statusFresh ? (ssid ? tr('当前连接') : snapshot.connectionKnown === false ? tr('当前网络无法确认') : tr('未连接 Wi-Fi')) : stateLabel;
   const duplicateCurrent = (networks || []).filter(item => item.ssid === ssid).length > 1;
   const isCurrent = item => Boolean(ssid) && item.ssid === ssid && (snapshot.currentSecurity ? item.security === snapshot.currentSecurity : !duplicateCurrent);
   const sorted = [...(networks || [])].sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a)) || (b.rssi ?? -1000) - (a.rssi ?? -1000));
@@ -309,14 +342,14 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
 
       <div className="wifi-dialog-body">
         <div className="wifi-link-card" data-enabled={enabled}>
-          {ssid ? <button type="button" ref={detailsTrigger} className="wifi-link-summary wifi-detail-trigger" data-wifi-details-trigger="summary"
+          {detailKey ? <button type="button" ref={detailsTrigger} className="wifi-link-summary wifi-detail-trigger" data-wifi-details-trigger="summary"
             aria-expanded={detailsOpen} aria-controls={detailsOpen ? detailsId : undefined} disabled={closeLocked} onClick={() => toggleDetails(false)}>
             {linkIcon}
             <span className="wifi-link-name"><bdi className="wifi-ssid" title={ssid}>{ssid}</bdi>
               <span className="wifi-subtle wifi-detail-caption">{connectionLabel}<span>{tr('连接详情')}</span></span>
             </span>
             {detailsOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
-          </button> : <div className="wifi-link-summary">{linkIcon}<span className="wifi-link-title">{connectionLabel}</span></div>}
+          </button> : <div className="wifi-link-summary">{linkIcon}<span className="wifi-link-name">{ssid && <bdi className="wifi-ssid">{ssid}</bdi>}<span>{connectionLabel}</span></span></div>}
           <div className="wifi-switch-control">
             <span className="wifi-subtle" id={`${titleId}-switch-state`}>{ssid ? stateLabel : tr('Wi-Fi')}</span>
             <button type="button" className="wifi-switch" role="switch" aria-label={tr('Wi-Fi 开关')} aria-describedby={`${titleId}-switch-state`}
@@ -329,7 +362,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
         {detailsOpen && <DeviceWifiDetails key={detailKey} id={detailsId} deviceId={deviceId} ssid={ssid}
           focusOnOpen={focusDetailsKey === detailKey} onClose={closeDetails} onConnectNetworkAdb={onConnectNetworkAdb} />}
 
-        {online && snapshot && !writable && <div className="wifi-note" role="note">
+        {online && statusFresh && snapshot && !writable && <div className="wifi-note" role="note">
           <Info size={16} aria-hidden="true" />
           <div><strong>{tr('无线 ADB · 仅查看')}</strong><p>{tr('连接 USB 后可切换 Wi-Fi、扫描并连接网络。')}</p></div>
         </div>}
@@ -342,18 +375,19 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
           {tr('已打开设备 Wi-Fi 设置。连接后可回来刷新状态。')}
         </div>}
 
-        <section className="wifi-nearby" aria-labelledby={`${titleId}-networks`} aria-busy={pending === 'scan' || pending === 'status'}>
+        <section className="wifi-nearby" aria-labelledby={`${titleId}-networks`} aria-busy={listPending || pending === 'scan' || pending === 'status'}>
           <div className="wifi-nearby-header">
             <div><h3 id={`${titleId}-networks`}>{tr('附近网络')}</h3></div>
             {writable && enabled ? <button type="button" className="wifi-utility-button" data-wifi-scan disabled={!!pending} onClick={scan}>
               {pending === 'scan' ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
               {pending === 'scan' ? tr('正在扫描…') : tr('扫描网络')}
             </button> : null}
-            {online && (detailsOpen || unavailable || snapshot && !writable || settingsOpened || error === 'CONNECTION_UNCONFIRMED' || connectError === 'CONNECTION_UNCONFIRMED' || error === 'SWITCH_FAILED') && <button type="button" className="wifi-utility-button" disabled={!!pending} onClick={refreshStatus}>
+            {(online || connectionUnconfirmed) && (detailsOpen || unavailable || snapshot && !writable || settingsOpened || error === 'CONNECTION_UNCONFIRMED' || connectError === 'CONNECTION_UNCONFIRMED' || error === 'SWITCH_FAILED') && <button type="button" className="wifi-utility-button" disabled={!!pending} onClick={refreshStatus}>
               <RefreshCw size={15} aria-hidden="true" />{tr('刷新状态')}
             </button>}
           </div>
 
+          {listError && <p role="status" className="wifi-feedback" data-tone="warning"><Info size={16} aria-hidden="true" />{wifiError(listError)}</p>}
           {enabled && (sorted.length > 0 || networkQuery) && <div className="wifi-network-search">
             <Search size={16} aria-hidden="true" />
             <input type="search" data-wifi-search ref={searchRef} value={networkQuery} autoComplete="off" spellCheck={false}
@@ -366,7 +400,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
             <div className="wifi-network-columns" aria-hidden="true"><span>{tr('Wi-Fi 名称')}</span><span>{tr('信号强度')}</span></div>
             <ul className="wifi-network-list" ref={networksRef}>
             {filteredNetworks.map(item => {
-              const current = isCurrent(item);
+              const current = Boolean(detailKey) && isCurrent(item);
               const selected = network?.ssid === item.ssid && network.security === item.security;
               const ambiguous = item.ssid === ssid && duplicateCurrent && !snapshot.currentSecurity;
               const selectable = writable && !current && !ambiguous && item.security !== 'unsupported';
@@ -389,7 +423,7 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
                 {current ? <button type="button" className="wifi-network-row" data-current="true" data-wifi-details-trigger="row"
                   aria-expanded={detailsOpen} aria-controls={detailsOpen ? detailsId : undefined} disabled={closeLocked} onClick={() => toggleDetails(true)}>
                   {content}
-                </button> : selectable ? <button type="button" className="wifi-network-row" data-wifi-network aria-pressed={selected} disabled={!!pending}
+                </button> : selectable ? <button type="button" className="wifi-network-row" data-wifi-network aria-pressed={selected} disabled={!!pending || !listReady}
                   onClick={() => {
                     if (selected) { clearSelection(); return; }
                     clearSelection(); setError(''); setConnected(''); setNetwork(item);
@@ -400,8 +434,8 @@ function DeviceWifiDialog({ deviceId, deviceName, online, theme, onClose, onConn
           </div> : enabled && sorted.length > 0 && query ? <div className="wifi-list-empty" role="status">
             <Search size={22} aria-hidden="true" /><p>{tr('没有匹配的 Wi-Fi 网络。')}</p>
           </div> : <div className="wifi-list-empty">
-            {pending === 'scan' || pending === 'status' ? <LoaderCircle size={22} className="animate-spin" aria-hidden="true" /> : <Wifi size={23} aria-hidden="true" />}
-            <p>{pending === 'scan' ? tr('正在扫描附近网络…') : pending === 'status' ? tr('正在读取设备信息…') : !snapshot ? tr('暂时无法查看附近网络') :
+            {listPending || pending === 'scan' || pending === 'status' ? <LoaderCircle size={22} className="animate-spin" aria-hidden="true" /> : <Wifi size={23} aria-hidden="true" />}
+            <p>{pending === 'scan' ? tr('正在扫描附近网络…') : pending === 'status' || listPending ? tr('正在读取设备信息…') : !snapshot || listError ? tr('暂时无法查看附近网络') :
               !enabled ? tr('打开 Wi-Fi 后，可查看附近网络。') : !writable ? tr('暂无可查看的扫描结果。') : networks === null ? tr('点击「扫描网络」查找可用网络。') : tr('未发现附近网络，请重新扫描。')}</p>
           </div>}
           {scanFresh === false && !pending && networks?.length > 0 && <p className="wifi-subtle wifi-scan-note">{tr('尚未收到新的扫描结果，当前显示上一次的结果。')}</p>}

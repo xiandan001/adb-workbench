@@ -1,6 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { filterSearchItems, searchDestinations, searchRecords, selectedSearchIndex } from '../src/shared/workbenchSearch.js';
+
+// Run the real hook's effect with stubbed async metadata endpoints and no Electron process.
+const hookSource = readFileSync(new URL('../src/components/useWorkbenchSearch.js', import.meta.url), 'utf8')
+  .replace(/^import .*;\r?\n/gm, '').replace('export default function', 'function');
+function openSearch(api) {
+  const state = []; let cleanup;
+  vm.runInNewContext(hookSource+'\nuseWorkbenchSearch(true);', { window:{electronAPI:api}, searchRecords, tr:s=>s, useLocale:()=> 'zh-CN',
+    useState(initial) { const i=state.length; state.push(initial); return [initial, v=>{state[i]=v;}]; },
+    useEffect(run) { cleanup=run(); } });
+  return {state, close:cleanup};
+}
+
+test('opening search reads compact task metadata, preserves mixed-source order and does not request the full history', async () => {
+  const history=[{id:'run',scriptName:'QA task',createdAt:'2026-01-01',deviceRuns:[{steps:[{output:'PRIVATE'}]}]}];
+  const compact=history.map(({id,scriptName,createdAt})=>({id,scriptName,createdAt}));
+  const artifacts=[{id:'a',title:'QA report',createdAt:'2026-01-01'}];
+  let full=0, small=0, finish; const delayed=new Promise(r=>{finish=r;});
+  const h=openSearch({ taskState:()=>{full++;return {ok:true,history};}, taskActivityState:()=>{small++;return delayed;}, artifactsList:async()=>({ok:true,items:artifacts}) });
+  await new Promise(r=>setImmediate(r)); assert.deepEqual(h.state[0], searchRecords({artifacts}));
+  finish({ok:true,history:compact}); await new Promise(r=>setImmediate(r));
+  assert.equal(full,0); assert.equal(small,1); assert.deepEqual(h.state[0],searchRecords({tasks:history,artifacts})); assert.equal(h.state[1],false); h.close();
+});
+
+test('an unavailable compact endpoint keeps other results without retrying a larger read; closing ignores a late response', async () => {
+  let full=0, finish;
+  const other=[{id:'report', name:'Existing'}];
+  const h=openSearch({taskActivityState:async()=>({ok:false}), taskState:()=>{full++;}, aiWorkspaceHistoryList:async()=>({ok:true,items:other})});
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(h.state[0],searchRecords({reports:other}));assert.ok(h.state[2]);assert.equal(full,0);h.close();
+  const late=openSearch({taskActivityState:()=>new Promise(r=>{finish=r;})}); await new Promise(r=>setImmediate(r));
+  late.close();const previous=late.state[0];finish({ok:true,activeTasks:[{id:'late'}]});await new Promise(r=>setImmediate(r));assert.equal(late.state[0],previous);
+});
 
 test('settings search leads to the existing field and tool tab without an executable command', () => {
   const items = searchDestinations();

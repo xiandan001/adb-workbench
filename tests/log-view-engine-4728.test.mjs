@@ -2,10 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { performance } from 'node:perf_hooks';
-import { applyLogRowFilter, createLogViewIndex, logEntryTimestamp } from '../src/shared/logWorkbenchModel.js';
+import { applyLogRowFilter, createLogQuery, createLogViewIndex, logEntryTimestamp } from '../src/shared/logWorkbenchModel.js';
 import { createLogViewController } from '../src/shared/logViewClient.js';
+import { appendLogWindow, boundLogWindow } from '../src/shared/logStream.js';
 
 const row = (id, raw = 'test', extra = {}) => ({ id, raw, message: raw, level: 'I', ...extra });
+test('append/evict projection, issue cap, context and level counts always equal the full query', () => {
+  let ids = [], request = 0;
+  const index = createLogViewIndex({ limit: 150 }), options = { filter: { text: 'code' },
+    rules:[{ enabled:true,id:'custom',pattern:'code 20',keywords:['code'],type:'custom' }] };
+  const make = id => row(id, (id % 13 === 0 ? 'ignore ' : 'code ') + (id % 117), {
+    level:id%7 ? 'E' : 'I',receivedAt:700-id,clockBasis:id%3 ? 'received' : 'explicit-offset',ts:id
+  });
+  let window = [];
+  const check = (upsert, remove, expectDelta, config = options, base = request) => {
+    index.sync({ upsertRows:upsert, removedIds:remove });
+    window = window.filter(r=>!remove.includes(r.id));
+    for (const r of upsert) { const i=window.findIndex(old=>old.id===r.id); if(i>=0)window[i]=r; else window.push(r); }
+    window = window.slice(-150);
+    const actual = index.query(config, { base, request: ++request });
+    assert.equal(!Array.isArray(actual.ids), expectDelta);
+    ids = actual.ids || ids.slice(actual.droppedMatches).concat(actual.addedIds);
+    const full = createLogQuery(window, config); window.forEach(full.visit); const expected = full.finish();
+    assert.deepEqual(ids, expected.ids);
+    for (const key of ['total','issues','counts','ungroupedIssueCount','unknownTimeCount','timeWarnings']) assert.deepEqual(actual[key], expected[key],key);
+  };
+  check(Array.from({length:150},(_,i)=>make(i)), [], false);
+  for(let i=0;i<20;i++)check(Array.from({length:7},(_,j)=>make(150+i*7+j)),[],true);
+  check([make(301)], [window[5].id], false); // interior deletion -> full baseline
+  check([row(window[10].id,'replacement code 20')], [], false);
+  check([make(302)], [], false, options, -1); // consumer missed baseline
+  check([make(303)], [], false, { ...options, timeRange:{kind:'recent',durationMs:50,basis:'received'} });
+  check([make(304)], [], false); // full after changed query
+});
 test('row chip actions preserve other conditions and remove only the exact requested value', () => {
   const previous = { pkg: 'com.old', tag: 'Network', text: 'timeout' };
   const selected = applyLogRowFilter(previous, { field: 'pkg', value: 'com.app', mode: 'include' });
@@ -74,6 +103,63 @@ function fakeWorkers() {
   const workers = [];
   return { workers, createWorker() { const worker = { messages: [], terminated: false, postMessage(message) { this.messages.push(message); }, terminate() { this.terminated = true; }, reply(result) { this.onmessage?.({ data: result }); } }; workers.push(worker); return worker; } };
 }
+test('continuous appends publish complete same-query prefixes before capture ever becomes idle', t => {
+  const f = fakeWorkers(), client = createLogViewController({ createWorker: () => f.createWorker() });
+  t.after(client.dispose.bind(client));
+  const data = Array.from({ length: 40 }, (_, i) => row(i, i % 2 ? 'ignore' : 'match'));
+  const filter = { text: 'match' }, update = n => client.update({ entries: data.slice(0, n), scopeKey: 'live', filter });
+  update(1);
+  const w = f.workers[0];
+  for (let i = 1; i < data.length; i++) {
+    const q = w.messages.filter(m => m.type === 'query').at(-1);
+    update(i + 1);
+    const expected = data.slice(0, i).filter(r => r.raw === 'match');
+    w.reply({ ...q, type: 'result', result: { ids: expected.map(r => r.id), total: i, counts: { I: expected.length }, issues: [] } });
+    const view = client.getSnapshot();
+    assert.deepEqual(view.rows, expected);
+    assert.deepEqual(view.windowRows, data.slice(0, i));
+    assert.equal(view.counts.I, view.rows.length);
+  }
+});
+test('pause counts appended records without inspecting retained rows on each rolling batch', t => {
+  let idReads = 0;
+  const make = i => ({ ...row(i), get id() { idReads++; return i; } });
+  let data = boundLogWindow(Array.from({ length: 3000 }, (_, i) => make(i))).entries;
+  const f = fakeWorkers(), client = createLogViewController({ createWorker: () => f.createWorker() });
+  t.after(client.dispose.bind(client));
+  const config = { scopeKey: 'live', paused: true };
+  client.update({ ...config, entries: data });
+  idReads = 0;
+  for (let i = 3000; i < 3020; i++) {
+    data = appendLogWindow(data, [make(i)]);
+    client.update({ ...config, entries: data });
+  }
+  assert.equal(client.getSnapshot().pendingCount, 20);
+  assert.ok(idReads < 100, `pause rescanned ${idReads} row IDs`);
+});
+test('bursts overtaking worker replies compose wire deltas without publishing stale rows or requesting full IDs', t => {
+  const f = fakeWorkers(), client = createLogViewController({ createWorker: () => f.createWorker() });
+  t.after(client.dispose.bind(client));
+  const entries = 'abcdefgh'.split('').map(id => row(id));
+  const update = (start, length) => client.update({entries:entries.slice(start,start+length),scopeKey:'one'});
+  update(0,2);
+  const w = f.workers[0], lastQuery = () => w.messages.filter(m=>m.type==='query').at(-1);
+  const reply = (q, attrs) => w.reply({ type:'result',generation:q.generation,requestId:q.requestId,result:{
+    total:2,issues:[],counts:{I:2},...attrs
+  } });
+  const first = lastQuery(); update(1,2); reply(first,{ids:['a','b']});
+  const second = lastQuery(); assert.equal(second.baseRequest,first.requestId);
+  assert.deepEqual(client.getSnapshot().rows,[]);
+  update(2,2); reply(second,{baseRequest:first.requestId,droppedMatches:1,addedIds:['c']});
+  const third = lastQuery(); assert.equal(third.baseRequest,second.requestId);
+  reply(third,{baseRequest:second.requestId,droppedMatches:1,addedIds:['d']});
+  assert.deepEqual(client.getSnapshot().matchingIds,['c','d']); assert.deepEqual(client.getSnapshot().rows,entries.slice(2,4));
+  update(3,2); const fourth = lastQuery(); update(4,2); reply(fourth,{baseRequest:third.requestId,droppedMatches:1,addedIds:['e']});
+  const fifth=lastQuery(); update(5,2); reply(fifth,{baseRequest:fourth.requestId,droppedMatches:1,addedIds:['f']});
+  assert.deepEqual(client.getSnapshot().matchingIds,['c','d']);
+  const sixth=lastQuery(); reply(sixth,{baseRequest:fifth.requestId,droppedMatches:1,addedIds:['g']});
+  assert.deepEqual(client.getSnapshot().matchingIds,['f','g']); assert.deepEqual(client.getSnapshot().rows,entries.slice(5,7));
+});
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 test('client and worker agree on the same 100 MiB full snapshot for 128 legal 1 MiB records', () => {
   const f = fakeWorkers(), client = createLogViewController({ createWorker: () => f.createWorker() });

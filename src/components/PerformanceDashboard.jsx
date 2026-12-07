@@ -32,6 +32,8 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   // 默认 3 秒采样，让面板数值变化更及时。
   const [intervalMs, setIntervalMs] = useState(3000);
   const [storedSnapshot, setSnapshot] = useState(null);
+  const [sampleError, setSampleError] = useState('');
+  const [hasMonitorSample, setHasMonitorSample] = useState(false);
   const [storedHistory, setHistory] = useState([]);
   const [incident, setIncident] = useState(null);
   const selectedIncident = incident?.deviceId === selectedDeviceId ? incident : null;
@@ -53,6 +55,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   const deviceContextRef = useRef({ deviceId: selectedDeviceId, generation: 0 });
   const monitorActionRef = useRef(null);
   const stateRequestSeqRef = useRef(0);
+  const latestEventRevision = useRef(0);
   const lastUiUpdateRef = useRef(0);
   const pendingUpdateRef = useRef(null);
   const uiUpdateTimerRef = useRef(null);
@@ -105,7 +108,11 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   const applyPerformanceSnapshot = useCallback((nextSnapshot) => {
     setDataDeviceId(selectedDeviceId);
     setSnapshot(nextSnapshot);
-    setHistory(prev => [...(dataDeviceId === selectedDeviceId ? prev : []), nextSnapshot].slice(-720));
+    setHistory(prev => {
+      const sameDevice = dataDeviceId === selectedDeviceId ? prev : [];
+      const retained = sameDevice.at(-1)?.timestamp === nextSnapshot.timestamp ? sameDevice.slice(0, -1) : sameDevice;
+      return [...retained, nextSnapshot].slice(-720);
+    });
   }, [dataDeviceId, selectedDeviceId]);
 
   const applyPerformanceState = useCallback((deviceId, res, options = {}) => {
@@ -114,6 +121,8 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
     setDataDeviceId(deviceId);
     const monitorRunning = res.monitor?.running === true;
     setRunning(monitorRunning);
+    setSampleError(res.monitor?.sampleError || '');
+    setHasMonitorSample(Boolean(res.monitor?.lastGoodAt));
     runningDeviceRef.current = monitorRunning ? deviceId : '';
     if (res.monitor?.intervalMs) setIntervalMs(res.monitor.intervalMs);
     if (options.replaceHistory !== false || nextHistory.length > 0) {
@@ -127,13 +136,20 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
     const context = deviceContextRef.current;
     if (context.deviceId !== deviceId) return;
     const requestId = ++stateRequestSeqRef.current;
-    const res = await window.electronAPI.perfState({ deviceId });
-    if (requestId !== stateRequestSeqRef.current || selectedDeviceIdRef.current !== deviceId || deviceContextRef.current !== context) return;
-    applyPerformanceState(deviceId, res, options);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await window.electronAPI.perfState({ deviceId });
+      if (requestId !== stateRequestSeqRef.current || selectedDeviceIdRef.current !== deviceId || deviceContextRef.current !== context) return;
+      if (Number.isSafeInteger(res?.revision) && res.revision < latestEventRevision.current) continue;
+      if (Number.isSafeInteger(res?.revision)) latestEventRevision.current = res.revision;
+      clearTimeout(uiUpdateTimerRef.current); uiUpdateTimerRef.current = null; pendingUpdateRef.current = null;
+      applyPerformanceState(deviceId, res, options);
+      return;
+    }
   }, [applyPerformanceState]);
 
   useLayoutEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
+    latestEventRevision.current = 0; lastUiUpdateRef.current = 0;
     deviceContextRef.current = { deviceId: selectedDeviceId, generation: deviceContextRef.current.generation + 1 };
     return () => { deviceContextRef.current = { deviceId: '', generation: deviceContextRef.current.generation + 1 }; };
   }, [selectedDeviceId]);
@@ -152,7 +168,25 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
     if (!window.electronAPI?.onPerformanceUpdate) return undefined;
     const context = deviceContextRef.current;
     const unsubscribe = window.electronAPI.onPerformanceUpdate((event) => {
-      if (event.deviceId !== selectedDeviceId || !event.ok || deviceContextRef.current !== context) return;
+      if (event.deviceId !== selectedDeviceId || deviceContextRef.current !== context) return;
+      if (Number.isSafeInteger(event.revision)) {
+        if (event.revision <= latestEventRevision.current) return;
+        latestEventRevision.current = event.revision;
+      }
+      if (!event.ok || event.snapshot?.sampleError) {
+        if (uiUpdateTimerRef.current) clearTimeout(uiUpdateTimerRef.current);
+        uiUpdateTimerRef.current = null;
+        if (pendingUpdateRef.current && !event.historyInvalidated) applyPerformanceSnapshot(pendingUpdateRef.current);
+        pendingUpdateRef.current = null; lastUiUpdateRef.current = 0;
+        if (event.historyInvalidated) { setSnapshot(null); setHistory([]); }
+        setDataDeviceId(selectedDeviceId); setSampleError(event.error || event.snapshot?.sampleError || tr('性能采样失败'));
+        setHasMonitorSample(false);
+        if (typeof event.running === 'boolean') { setRunning(event.running); runningDeviceRef.current = event.running ? selectedDeviceId : ''; }
+        return;
+      }
+      if (!event.snapshot) return;
+      setSampleError(''); setHasMonitorSample(true);
+      if (event.running) { setRunning(true); runningDeviceRef.current = selectedDeviceId; }
       const now = Date.now();
       const elapsed = now - lastUiUpdateRef.current;
       if (elapsed >= 900) {
@@ -255,6 +289,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
       if (res.ok) {
         flushSync(() => {
           setRunning(true);
+          setSampleError(''); setHasMonitorSample(false);
           if (res.intervalMs) setIntervalMs(res.intervalMs);
         });
         runningDeviceRef.current = targetDeviceId;
@@ -281,7 +316,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
       const res = await window.electronAPI.perfStop({ deviceId: targetDeviceId });
       if (deviceContextRef.current !== context || selectedDeviceIdRef.current !== targetDeviceId) return;
       if (res.ok) {
-        flushSync(() => setRunning(false));
+        flushSync(() => { setRunning(false); setSampleError(''); setHasMonitorSample(false); });
         if (runningDeviceRef.current === targetDeviceId) runningDeviceRef.current = '';
         refreshPerformanceState(targetDeviceId, { replaceHistory: false });
         showToast?.(tr("性能监控已停止"));
@@ -318,8 +353,10 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
       const res = await window.electronAPI.perfSnapshot({ deviceId: selectedDeviceId });
       if (selectedDeviceIdRef.current !== selectedDeviceId || deviceContextRef.current !== context) return;
       if (res.ok) {
+        setSampleError('');
         applyPerformanceSnapshot(res.snapshot);
       } else {
+        setSampleError(res.error || tr('性能采样失败'));
         showToast?.(tr("采样失败：{0}", { 0: res.error || tr("未知错误") }));
       }
     } finally {
@@ -466,8 +503,12 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
         </div>
       ) : (
         <>
+          {dataDeviceId === selectedDeviceId && sampleError && <p role="status" data-performance-sample-error className={`rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm ${muted}`}>
+            {snapshot?.timestamp ? tr('上次成功采样：{0}', { 0: new Date(snapshot.timestamp).toLocaleTimeString(locale) }) : tr('尚无成功采样')}
+            {' · '}{running ? tr('采样失败：{0}', { 0: sampleError }) : `${tr('性能监控已停止')}：${sampleError}`}
+          </p>}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-            <MetricCard icon={<Cpu size={20} />} label="CPU" value={formatPercent(snapshot?.cpu?.usage)} sub={running ? tr("实时") : tr("最近采样")} color="emerald" theme={t} />
+            <MetricCard icon={<Cpu size={20} />} label="CPU" value={formatPercent(snapshot?.cpu?.usage)} sub={running && hasMonitorSample && !sampleError ? tr("实时") : tr("最近采样")} color="emerald" theme={t} />
             <MetricCard icon={<Activity size={20} />} label={tr("内存")} value={formatPercent(snapshot?.memory?.usage)} sub={formatKb(snapshot?.memory?.usedKb, snapshot?.memory?.totalKb)} color="sky" theme={t} />
             <MetricCard icon={<Database size={20} />} label={tr("存储空间")} value={formatPercent(dataDisk?.usage)} sub={formatKb(dataDisk?.usedKb, dataDisk?.sizeKb)} color="amber" theme={t} />
             <MetricCard icon={<Thermometer size={20} />} label={tr("温度")} value={formatTemp(deviceTemperature)} sub={formatBatterySub(snapshot?.battery)} color="red" theme={t} />

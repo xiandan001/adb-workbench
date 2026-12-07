@@ -144,12 +144,14 @@ async function runMonitorTick(monitor) {
       timeoutMs: Math.max(800, Math.min(CORE_TIMEOUT_MS, monitor.intervalMs - 200 || CORE_TIMEOUT_MS))
     });
     if (!monitor.running || monitors.get(monitor.deviceId) !== monitor) return;
+    monitor.coreHealthy = !snapshot.sampleError;
     lastSnapshotByDevice.set(monitor.deviceId, snapshot);
-    parentPort.postMessage({ type: 'snapshot', deviceId: monitor.deviceId, snapshot });
+    parentPort.postMessage({ type: 'snapshot', deviceId: monitor.deviceId, startedAt: monitor.startedAt, snapshot });
     if (!isHarmonyDevice(monitor.deviceId)) maybeStartHeavySample(monitor);
   } catch (error) {
     if (monitor.running && monitors.get(monitor.deviceId) === monitor) {
-      parentPort.postMessage({ type: 'monitorError', deviceId: monitor.deviceId, error: error.message, timestamp: Date.now() });
+      monitor.coreHealthy = false;
+      parentPort.postMessage({ type: 'monitorError', deviceId: monitor.deviceId, startedAt: monitor.startedAt, error: error.message, timestamp: Date.now() });
     }
   } finally {
     monitor.coreInFlight = false;
@@ -215,7 +217,7 @@ async function collectSnapshotForRequest(deviceId, options = {}) {
   }
   const previous = lastSnapshotByDevice.get(key);
   const maxSnapshotAge = monitor ? Math.max(5000, monitor.intervalMs * 2) : 0;
-  if (monitor?.running && previous && (!harmony || previous.generation === generation) && Date.now() - previous.timestamp <= maxSnapshotAge) {
+  if (monitor?.running && monitor.coreHealthy === true && previous && !previous.sampleError && (!harmony || previous.generation === generation) && Date.now() - previous.timestamp <= maxSnapshotAge) {
     return previous;
   }
 
@@ -240,16 +242,15 @@ function maybeStartHeavySample(monitor) {
   collectHeavySnapshot(monitor.deviceId, monitor.includeProcesses, monitor)
     .then(heavy => {
       const previous = lastSnapshotByDevice.get(monitor.deviceId);
-      if (!previous || !monitor.running) return;
+      if (!previous || previous.sampleError || !monitor.running || !monitor.coreHealthy || monitors.get(monitor.deviceId) !== monitor) return;
       const snapshot = {
         ...previous,
-        timestamp: Date.now(),
         fps: heavy.fps || previous.fps,
         processes: heavy.processes || previous.processes || []
       };
       snapshot.warnings = buildWarnings(snapshot, thresholds);
       lastSnapshotByDevice.set(monitor.deviceId, snapshot);
-      parentPort.postMessage({ type: 'snapshot', deviceId: monitor.deviceId, snapshot });
+      parentPort.postMessage({ type: 'snapshot', enrichment: true, deviceId: monitor.deviceId, startedAt: monitor.startedAt, snapshot });
     })
     .catch(() => {})
     .finally(() => {

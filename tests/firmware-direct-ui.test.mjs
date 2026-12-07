@@ -197,6 +197,50 @@ test('MTK quick check permits an explicit one-step arm without a separate approv
   assert.deepEqual(calls.map(call => call[0]), ['arm', 'check']);
 });
 
+test('RK quickly checks the new selection, verifies bytes after explicit start, and can recover an invalidated selection', async () => {
+  const calls = [];
+  let job = null;
+  const app = mount({
+    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['upgrade'], rkFastReview: true, job }),
+    firmwareDirectArm: async (platform, input) => {
+      calls.push(['arm', platform, copy(input)]);
+      job = { id: 'rk-job', firmwareId: input.firmwareId, phase: 'preparing', preparation: 'staging-firmware', preparationPercent: 37 };
+      return { ok: true, job };
+    },
+  }, { platform: 'rk', onReviewFirmware: (mode, options) => calls.push(['check', mode, copy(options)]) });
+  await flush();
+  assert.equal(app.render().direct.rkFastReview, true);
+  assert.equal(button(app.render().tree, '开始刷机').props.disabled, true);
+  const checking = app.render({ ...readyFile, verification: { phase: 'checking' } }).tree;
+  assert.match(text(checking), /正在检查固件结构/);
+  assert.equal(button(checking, '开始刷机').props.disabled, true);
+  const file = { ...readyFile, verification: { phase: 'review-required', modes: ['upgrade'], quickReview: true, board: 'RK3576' } };
+  const checked = app.render(file).tree;
+  assert.match(text(checked), /复制时校验一次整包/);
+  assert.equal(button(checked, '核对本次固件'), undefined);
+  assert.equal(button(checked, '检查固件'), undefined);
+  assert.equal(button(checked, '开始刷机').props.disabled, false);
+  assert.deepEqual(calls, []);
+  button(checked, '开始刷机').props.onClick();
+  app.render(file);
+  await flush();
+  assert.deepEqual(calls, [['arm', 'rk', { firmwareId: file.firmwareId, mode: 'upgrade', targetHint: 'usb1' }]]);
+  const staging = app.render(file).tree;
+  assert.match(text(staging), /正在复制固件并计算 SHA-256，尚未写入设备/);
+  assert.equal(nodes(staging).find(node => node.type === 'progress').props.value, 37);
+  await flush();
+  job = { ...job, phase: 'failed', code: 'flash-firmware-changed' };
+  app.tick();
+  await flush();
+  const expired = app.render(file).tree;
+  assert.equal(button(expired, '开始刷机').props.disabled, true);
+  button(expired, '重新检查固件').props.onClick();
+  assert.deepEqual(calls[1], ['check', 'upgrade', { refresh: true, jobId: job.id, checkOnly: true }]);
+  const next = app.render({ ...file, firmwareId: 'different-image' }).tree;
+  assert.equal(button(next, '开始刷机').props.disabled, false);
+  assert.doesNotMatch(text(next), /固件检查已失效/);
+});
+
 test('MTK cold automation needs neither a port nor a device after the waiting job is armed', async () => {
   const calls = [];
   const verification = { phase: 'review-required', modes: modeOptions, board: 'IFPD-G520', fingerprint: 'a'.repeat(64) };
@@ -398,14 +442,17 @@ for (const platform of ['rk', 'mtk']) test(`${platform} tool setup is explicit a
   assert.deepEqual(calls.at(-1), ['arm']);
 });
 
-test('hardware-confirmed MTK writes show success without claiming boot verification', async () => {
+test('successful MTK and RK writes show success without claiming boot verification', async () => {
   const state = phase => async () => ({ ok: true, enabled: true, modes: modeOptions, job: { id: 'job', firmwareId: readyFile.firmwareId, phase, percent: 100 } });
   const mtk = mount({ firmwareDirectState: state('written') });
   const rk = mount({ firmwareDirectState: state('written') }, { platform: 'rk' });
   await flush();
-  assert.match(text(mtk.render().tree), /固件写入成功/);
-  assert.doesNotMatch(text(mtk.render().tree), /已完成并验证/);
-  assert.match(text(rk.render().tree), /固件已写入，设备启动未验证/);
+  for (const app of [mtk, rk]) {
+    const tree = app.render().tree;
+    assert.match(text(tree), /固件写入成功/);
+    assert.ok(nodes(tree).some(node => node.type === 'done'));
+    assert.doesNotMatch(text(tree), /已完成并验证|设备启动未验证/);
+  }
 });
 
 test('a restricted destructive mode is opt-in and stays blocked during other actions', async () => {

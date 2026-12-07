@@ -13,6 +13,7 @@ const { defaultLocale, supportedLocales } = require('../locales/locale-config.js
 const SETTINGS_FILE = 'settings.json';
 const CUSTOM_THEMES_FILE = 'customThemes.json';
 let settingsWriteQueue = Promise.resolve();
+const PATH_KEYS = new Set(['screenshotPath', 'screenRecordPath', 'inspectionPath', 'performancePath', 'taskCenterPath', 'qualityCenterPath']);
 
 const SETTING_KEYS = {
   locale: { fallback: defaultLocale, sanitize: value => {
@@ -34,7 +35,20 @@ const SETTING_KEYS = {
   mainTitleBarColor: { fallback: null, sanitize: normalizeMainTitleBarColor }
 };
 
-function register(ipcMain) {
+function register(ipcMain, getOwner) {
+  // Unload only: the calling renderer waits for the same asynchronous, ordered, atomic write used by ordinary saves.
+  // Do not block the main process or accept other settings via this channel.
+  ipcMain.on?.('settings:flushPathPreferences', async (event, patch) => {
+    try {
+      const owner = getOwner?.(), keys = Object.keys(patch || {});
+      if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || !event.senderFrame || event.senderFrame !== owner.webContents.mainFrame ||
+          !keys.length || keys.some(key => !PATH_KEYS.has(key) || typeof patch[key] !== 'string' || patch[key].length > 32767)) {
+        event.returnValue = { success: false }; return;
+      }
+      await writeSettingsPatch(patch);
+      event.returnValue = { success: true };
+    } catch { event.returnValue = { success: false }; }
+  });
   ipcMain.handle('settings:loadAll', async () => {
     try {
       const [settings, customThemes] = await Promise.all([
@@ -131,6 +145,9 @@ async function writeSettingsPatch(patch, guard = () => {}) {
 async function writeSettingsPatchNow(patch, guard) {
   guard();
   const current = await readSettings();
+  // For path-only writes the empty string and a never-configured path both mean the default directory.
+  const keys = Object.keys(patch || {});
+  if (keys.length && keys.every(key => PATH_KEYS.has(key) && (current[key] ?? '') === patch[key])) return current;
   const next = { ...current };
   for (const [key, value] of Object.entries(patch || {})) {
     if (!Object.prototype.hasOwnProperty.call(SETTING_KEYS, key)) continue;

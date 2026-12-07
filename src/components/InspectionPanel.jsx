@@ -1,4 +1,5 @@
 import { tr, useLocale } from '../shared/i18n';
+import PathPreferenceInput from './PathPreferenceInput.jsx';
 import { isDarkTheme } from '../shared/theme';
 import { canUseMembershipFeature } from '../shared/membershipEntitlements';
 // 设备巡检报告与证据包导出 UI：只负责交互和进度展示，采集逻辑在 main 进程
@@ -7,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, Archive, CheckCircle2, ClipboardCheck, FolderOpen, Loader2, Lock, X } from 'lucide-react';
 
-export default function InspectionPanel({ open, device, theme, vipStatus, inspectionPath, onInspectionPathChange, onClose, onOpenMemberCenter, showToast }) {
+export default function InspectionPanel({ open, device, theme, vipStatus, pathPreferences, onClose, onOpenMemberCenter, showToast }) {
   useLocale();
   const t = theme || {};
   const isDark = isDarkTheme(t);
@@ -86,7 +87,7 @@ export default function InspectionPanel({ open, device, theme, vipStatus, inspec
         deviceLabel: device.model || device.id,
         includeBugreport,
         includeAiSummary,
-        outputBaseDir: inspectionPath || undefined
+        outputBaseDir: pathPreferences.value('inspectionPath') || undefined
       });
       if (!res?.ok) {
         setRunning(false);
@@ -130,7 +131,8 @@ export default function InspectionPanel({ open, device, theme, vipStatus, inspec
   const selectInspectionPath = async () => {
     const res = await window.electronAPI?.selectFolder?.();
     if (res?.success && res.path) {
-      onInspectionPathChange?.(res.path);
+      pathPreferences.edit('inspectionPath', res.path);
+      void pathPreferences.flush();
     }
   };
 
@@ -204,10 +206,8 @@ export default function InspectionPanel({ open, device, theme, vipStatus, inspec
               <div className="mt-4">
                 <div className="font-medium mb-2">{tr("保存路径")}</div>
                 <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={inspectionPath || ''}
-                    onChange={(e) => onInspectionPathChange?.(e.target.value)}
+                  <PathPreferenceInput
+                    type="text" preferences={pathPreferences} pathKey="inspectionPath"
                     disabled={running}
                     placeholder={defaultInspectionPath}
                     className={`flex-1 min-w-0 border text-xs rounded-lg p-2.5 disabled:opacity-60 ${isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-700'}`}

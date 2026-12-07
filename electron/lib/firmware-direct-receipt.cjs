@@ -108,6 +108,11 @@ async function prepareMtkQuickReview(filePath, { signal } = {}) {
   return { path: file, chip: preflight.chip, project: preflight.project, files: before };
 }
 
+async function prepareRkQuickReview(filePath, { signal } = {}) {
+  const { preflight, file, before } = await snapshotFirmware('rk', filePath, signal);
+  return { path: file, chip: preflight.chip, files: before };
+}
+
 async function revalidateDirectFirmware(receipt) {
   if (!Array.isArray(receipt?.files) || !receipt.files.length) return false;
   try {
@@ -196,8 +201,11 @@ function stagingError(cause, signal) {
   return error('firmware-staging-unavailable');
 }
 
-async function prepareStagedDirectFirmware(platform, filename, { signal, onProgress = () => {}, stagingBase = tmpdir() } = {}) {
+async function prepareStagedDirectFirmware(platform, filename, { signal, onProgress = () => {}, stagingBase = tmpdir(), expectedSource } = {}) {
   const { file, root, before, preflight } = await snapshotFirmware(platform, filename, signal);
+  if (expectedSource && (expectedSource.path !== file || expectedSource.chip !== preflight.chip ||
+      expectedSource.files?.length !== before.length || before.some((member, i) =>
+        expectedSource.files[i]?.path !== member.path || expectedSource.files[i]?.identity !== member.identity))) throw error('firmware-changed');
   const total = before.reduce((sum, member) => sum + member.size, 0n);
   if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw error('firmware-size-unsupported');
   const totalBytes = Number(total);
@@ -297,4 +305,4 @@ async function stageMtkQuickReview(receipt, {
 }
 
 module.exports = { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
-  prepareMtkQuickReview, stageMtkQuickReview };
+  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview };

@@ -54,10 +54,10 @@ test('the actual advanced PID input callback accepts decimal digits and rejects 
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const fixtureRow = (id, raw, deviceId = 'A') => ({ id, raw, message: raw, deviceId, level: 'E', pkg: 'com.fixture', tag: 'A', ts: 1000, receivedAt: 1100, clockBasis: 'source-local' });
-function uiHarness(overrides = {}, visibleWindow, { engineError = '' } = {}) {
-  const slots = [], listeners = new Map(), calls = [], clipboard = [], profiles = new Map(), effects = [], layouts = [], timers = new Set();
+function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = async () => ({ response: 2 }) } = {}) {
+  const slots = [], listeners = new Map(), calls = [], prompts = [], clipboard = [], profiles = new Map(), effects = [], layouts = [], timers = new Set();
   let cursor = 0, changed = false, rendered, props = { theme: { primary: 'tech', button: { primary: '' } } }, closeProps;
-  let state = { source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', sourceLabel: 'Device A', running: false, buffers: ['main'], entries: [fixtureRow('old', 'old raw')], truncated: false };
+  let state = { source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', canClearBoth: true, sourceLabel: 'Device A', running: false, buffers: ['main'], entries: [fixtureRow('old', 'old raw')], truncated: false };
   let nextId = 0, profileRevision = 0, readerRevision = -1, forTarget;
   const key = (device, source) => JSON.stringify([device, source]);
   const view = (device, source) => profiles.get(key(device, source)) || { sidebarOpen: false, aiPanelHeight: 440, detailWrap: true, colWidths: { ts: 140, pkg: 100, tag: 100 }, filter: {}, buffers: ['main'], hasSavedView: false };
@@ -78,8 +78,8 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '' } = {}) {
     adbStartLog: async args => { state = { ...state, source: 'realtime', sourceLabel: 'Device ' + args.deviceId, captureId: 'cap-' + args.deviceId, sourceIdentity: 'source-' + args.deviceId, deviceId: args.deviceId, running: true, buffers: args.buffers || args.types || [], entries: [] }; emit('onLogReset', { ...state, reason: 'capture-started' }); return { ok: true, captureId: state.captureId, sourceIdentity: state.sourceIdentity, buffers: state.buffers }; },
     adbStopLog: async () => { state = { ...state, running: false }; return { ok: true }; },
     logOpenFile: async () => ({ ok: true, requestId: 'import-1', filePath: 'PRIVATE/fixture.log' }), logCancelImport: async () => ({ ok: true, cancelled: true }),
-    logClear: async () => { state = { ...state, sourceIdentity: 'cleared-' + ++nextId, entries: [] }; emit('onLogReset', { ...state, reason: 'cleared' }); return { ok: true, sourceIdentity: state.sourceIdentity }; },
-    logClearDevice: async () => ({ ok: true }), ...overrides,
+    logClearBoth: async () => { state = { ...state, sourceIdentity: 'cleared-' + ++nextId, entries: [] }; emit('onLogReset', { ...state, reason: 'cleared' }); return { ok: true, deviceId: state.deviceId, sourceIdentity: state.sourceIdentity }; },
+    ...overrides,
   };
   const api = new Proxy({}, { get(_target, name) {
     if (name.startsWith('on')) return callback => { const set = listeners.get(name) || new Set(); set.add(callback); listeners.set(name, set); return () => set.delete(callback); };
@@ -93,13 +93,14 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '' } = {}) {
   const prefix = text.slice(0, cut).replace(/^import .+;\r?\n/gm, '').replace('export default function LogAnalyzer', 'function LogAnalyzer');
   const statusHook = fs.readFileSync(new URL('../src/shared/useMembershipStatus.js', import.meta.url), 'utf8')
     .replace(/^import .+;\r?\n/gm, '').replace('export default function useMembershipStatus', 'function useMembershipStatus');
-  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, aiCustomPrompt, setAiCustomPrompt, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, clearDeviceBuffers, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
+  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, aiCustomPrompt, setAiCustomPrompt, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
     ...snapshots, ...workspace, ...markers, ...stream, ...model, ...analysisHelpers, prepareInlineLogAnalysis, canUseMembershipFeature,
     crypto: { randomUUID }, window: { electronAPI: api, addEventListener() {}, removeEventListener() {}, innerHeight: 900 },
     document: { addEventListener() {}, removeEventListener() {}, body: { style: {} } }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, performance,
     setTimeout, clearTimeout, requestAnimationFrame: callback => { const timer = setTimeout(() => callback(performance.now()), 0); timers.add(timer); return timer; }, cancelAnimationFrame: clearTimeout,
     tr: (value, values = {}) => String(value).replace(/\{(\d+)\}/g, (token, index) => values[index] ?? token), getLocale: () => 'zh-CN', useLocale: () => 'zh-CN', isDarkTheme: value => value.primary === 'tech',
-    showAppMessage: async () => ({ response: 2 }), confirmAppMessage: async () => true,
+    showAppMessage: async options => { prompts.push(structuredClone(options)); return ask(options); },
+    confirmAppMessage: async options => { prompts.push(structuredClone(options)); return true; },
     useState(initial) { const index = cursor++; if (!slots[index]) { const slot = { value: typeof initial === 'function' ? initial() : initial }; slot.setter = value => { const next = typeof value === 'function' ? value(slot.value) : value; if (!Object.is(next, slot.value)) { slot.value = next; changed = true; } }; slots[index] = slot; } return [slots[index].value, slots[index].setter]; },
     useRef(initial) { const index = cursor++; if (!slots[index]) slots[index] = { current: initial }; return slots[index]; },
     useMemo(fn, deps) { const index = cursor++, slot = slots[index]; if (slot && equal(slot.deps, deps)) return slot.value; const value = fn(); slots[index] = { value, deps }; return value; },
@@ -112,7 +113,7 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '' } = {}) {
   });
   function render() { cursor = 0; rendered = component(props); for (const callback of layouts.splice(0)) callback(); return rendered; }
   async function drain() { for (let index = 0; index < 20; index++) { changed = false; render(); for (const callback of effects.splice(0)) callback(); await pause(0); if (!changed && !effects.length) { render(); return rendered; } } throw new Error('UI harness did not settle'); }
-  return { calls, clipboard, profiles, emit, render, drain, async mount() { return drain(); }, ui: () => rendered, setState(value) { state = value; }, setProps(value) { props = { ...props, ...value }; }, closeProps: () => closeProps,
+  return { calls, prompts, clipboard, profiles, emit, render, drain, async mount() { return drain(); }, ui: () => rendered, setState(value) { state = value; }, setProps(value) { props = { ...props, ...value }; }, closeProps: () => closeProps,
     dispose() { for (const slot of slots) slot?.cleanup?.(); for (const timer of timers) clearTimeout(timer); } };
 }
 
@@ -123,6 +124,17 @@ test('actual start callback reads B configuration while existing A source/filter
   assert.equal(h.calls.filter(call => call.method === 'adbStartLog').length, 0); await h.ui().onStart(); await h.drain();
   const request = h.calls.find(call => call.method === 'adbStartLog').args[0]; assert.equal(request.deviceId, 'B'); assert.deepEqual(request.buffers, ['radio']); assert.equal(request.archive.enabled, false);
   assert.equal(h.ui().captureDeviceId, 'B'); assert.equal(h.ui().filter.pkg, 'com.B');
+  assert.deepEqual(h.calls.filter(call => call.method === 'logGetState').at(-1).args, [{ metadataOnly: true }]);
+});
+test('a new live capture paints its first packet before the regular batch timer; stale packets never seed it', async t => {
+  const h = uiHarness(); t.after(h.dispose); await h.mount();
+  const identity = { source: 'realtime', captureId: 'first', deviceId: 'A', sourceIdentity: 'scope-first' };
+  h.emit('onLogReset', { ...identity, reason: 'capture-started', entries: [], buffers: ['main'] });
+  h.emit('onLogAppendBatch', { ...identity, captureId: 'obsolete', entries: [fixtureRow('stale', 'old')] });
+  h.emit('onLogAppendBatch', { ...identity, entries: [fixtureRow('one', 'first message')] });
+  assert.deepEqual(Array.from(h.render().entries, row => row.id), ['one']);
+  h.emit('onLogAppendBatch', { ...identity, entries: [fixtureRow('two', 'coalesced')] });
+  assert.deepEqual(Array.from(h.render().entries, row => row.id), ['one']);
 });
 test('preference callback identity changes cannot rehydrate A or retarget the prepared B capture', async t => {
   const h = uiHarness(); t.after(h.dispose); await h.mount();
@@ -229,15 +241,102 @@ test('membership activation and cancellation preserve the actual log window, sel
   assert.equal(h.calls.filter(value => value.method === 'vipGetStatus').length, 2);
   assert.ok(h.calls.every(value => ['vipGetStatus', 'mcpGetInfo'].includes(value.method)));
 });
-test('actual local clear never invokes device clear and clipboard preserves original raw text', async t => {
-  const h = uiHarness(); t.after(h.dispose); await h.mount(); await h.ui().onCopyAll(); assert.deepEqual(h.clipboard, ['old raw']); await h.ui().onClear(); await h.drain(); assert.equal(h.calls.filter(call => call.method === 'logClear').length, 1); assert.equal(h.calls.filter(call => call.method === 'logClearDevice').length, 0);
-  assert.equal(h.ui().entries.length, 0);
+const clearIdentity = { deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', confirmed: true };
+const clearCalls = h => h.calls.filter(call => call.method === 'logClearBoth');
+
+test('combined clear confirms the named device and both effects once and preserves clipboard and capture', async t => {
+  const h = uiHarness(); t.after(h.dispose); await h.mount();
+  await h.ui().onCopyAll(); assert.deepEqual(h.clipboard, ['old raw']);
+  await h.ui().onClear(); await h.drain();
+  assert.equal(h.prompts.length, 1);
+  const { defaultId, cancelId, buttons, message, detail } = h.prompts[0];
+  assert.deepEqual([defaultId, cancelId], [0, 0]); assert.equal(buttons.length, 3);
+  assert.match([message, detail].join(' '), /A/); assert.match([message, detail].join(' '), /设备/);
+  assert.match([message, detail].join(' '), /本机|显示|页面/);
+  assert.deepEqual(clearCalls(h).map(call => call.args), [[clearIdentity]]); assert.equal(h.ui().entries.length, 0);
+  assert.ok(!h.calls.some(call => ['logSessionSave', 'adbStopLog', 'logClearDevice', 'logClear'].includes(call.method)));
+});
+
+test('cancel, rejected save, and device failure leave the local rows intact', async t => {
+  for (const scenario of ['cancel', 'save-failed', 'device-failed']) {
+    const h = uiHarness({ logSessionSave: async () => ({ ok: false, error: 'save failure' }),
+      logClearBoth: async () => ({ ok: false, error: 'device failure' }) }, undefined,
+    { ask: () => ({ response: { cancel: 0, 'save-failed': 1, 'device-failed': 2 }[scenario] }) });
+    t.after(h.dispose); await h.mount(); await h.ui().onClear(); await h.drain();
+    assert.equal(h.prompts.length, 1); assert.equal(clearCalls(h).length, Number(scenario === 'device-failed'));
+    assert.equal(h.ui().entries[0].raw, 'old raw');
+    if (scenario !== 'cancel') assert.match(h.ui().note, /failure/);
+  }
+});
+
+test('save and clear uses one confirmation and saves the visible snapshot before clearing', async t => {
+  const h = uiHarness({}, undefined, { ask: async () => ({ response: 1 }) }); t.after(h.dispose); await h.mount();
+  await h.ui().onClear(); await h.drain();
+  const actions = h.calls.filter(call => ['logSessionSave', 'logClearBoth'].includes(call.method));
+  assert.deepEqual(actions.map(call => call.method), ['logSessionSave', 'logClearBoth']);
+  assert.equal(actions[0].args[0].entries[0].raw, 'old raw'); assert.equal(h.prompts.length, 1);
+});
+
+test('a clean live window with no displayed rows still requires explicit device confirmation', async t => {
+  const h = uiHarness({}, undefined, { ask: async () => ({ response: 1 }) }); t.after(h.dispose);
+  h.setState({ ...clearIdentity, source: 'realtime', canClearBoth: true, entries: [], buffers: ['main'], running: true });
+  await h.mount(); await h.ui().onClear(); await h.drain();
+  assert.equal(h.prompts[0].buttons.length, 2); assert.deepEqual(clearCalls(h).map(call => call.args), [[clearIdentity]]);
+  assert.ok(!h.calls.some(call => call.method === 'logSessionSave'));
+});
+
+test('a second click, a target switch during confirmation, or a source change during save cannot double-clear or retarget', async t => {
+  for (const stage of ['prompt', 'save']) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const h = uiHarness({ logSessionSave: async () => { await gate; return { ok: true, session: {} }; } }, undefined,
+      { ask: async () => stage === 'prompt' ? gate : { response: 1 } });
+    t.after(h.dispose); await h.mount();
+    const pending = h.ui().onClear(); await pause(0);
+    await h.ui().onClear(); assert.equal(h.prompts.length, 1);
+    if (stage === 'prompt') h.ui().configureDevice('B');
+    else h.emit('onLogReset', { source: 'realtime', deviceId: 'A', captureId: 'next', sourceIdentity: 'source-next',
+      buffers: ['main'], reason: 'capture-started', entries: [fixtureRow('new', 'new document')] });
+    await h.drain(); release({ response: 2 }); await pending; await h.drain();
+    assert.equal(clearCalls(h).length, 0); assert.equal(h.ui().entries[0].raw, stage === 'prompt' ? 'old raw' : 'new document');
+  }
+});
+
+test('no clear is offered for an offline, mismatched, restored, file, unauthorized, or actively analyzed source', async t => {
+  for (const scenario of ['offline', 'mismatch', 'restored', 'file', 'unbound', 'missing-permission', 'analyzing']) {
+    const h = uiHarness(scenario === 'offline' ? { adbListDevices: async () => [] } :
+      scenario === 'analyzing' ? { aiAnalyzeLog: async () => ({ ok: true }) } : {}); t.after(h.dispose);
+    if (['file', 'unbound', 'missing-permission'].includes(scenario)) h.setState({ ...clearIdentity, source: scenario === 'file' ? 'file' : 'realtime',
+      ...(scenario !== 'missing-permission' && { canClearBoth: scenario === 'file' }),
+      entries: [fixtureRow('old', 'old raw')], buffers: [], running: false });
+    await h.mount();
+    if (scenario === 'mismatch') h.ui().configureDevice('B');
+    if (scenario === 'restored') h.ui().restoreSession({ ...h.ui().getSnapshot(), name: 'historic session' }, { sourceIdentity: 'source-restored' });
+    if (scenario === 'analyzing') {
+      await h.ui().onAiAnalyze('offline fixture'); assert.ok(h.calls.some(call => call.method === 'aiAnalyzeLog'));
+    }
+    await h.drain(); await h.ui().onClear();
+    assert.equal(h.prompts.length, 0, scenario); assert.equal(clearCalls(h).length, 0, scenario);
+  }
 });
 test('actual snapshot uses the displayed full window, not newer ingress, and cannot incorrectly mark it all saved', async t => {
   const shown = fixtureRow('shown', 'frozen shown'), newer = fixtureRow('newer', 'new ingress');
   const h = uiHarness({ logGetState: async () => ({ source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', running: true, buffers: ['main'], entries: [shown, newer], truncated: false }) }, [shown]); t.after(h.dispose);
   await h.mount(); const snapshot = h.ui().getSnapshot('loaded'); assert.deepEqual(snapshot.entries.map(row => row.id), ['shown']); assert.equal(snapshot.sourceIdentity, 'source-A');
   h.ui().sessionSaved(snapshot); await h.drain(); assert.equal(h.ui().hasUnsaved, true); assert.equal(h.calls.some(call => call.method === 'adbStopLog'), false);
+});
+test('a fresh capture with a giant packet saves only the displayed query window, not its waiting backlog', async t => {
+  const entries = Array.from({ length: 4000 }, (_, i) => fixtureRow('burst-' + i, 'received ' + i));
+  const displayed = entries.slice(0, 2), h = uiHarness({}, displayed); t.after(h.dispose); await h.mount();
+  const identity = { source: 'realtime', deviceId: 'A', captureId: 'fresh', sourceIdentity: 'source-fresh' };
+  h.emit('onLogReset', { ...identity, entries: [], reason: 'capture-started' });
+  h.emit('onLogAppendBatch', { ...identity, entries });
+  await h.drain();
+  assert.ok(h.ui().entries.length < entries.length, 'there is an unpainted catch-up backlog');
+  const saved = h.ui().getSnapshot('loaded');
+  assert.deepEqual(Array.from(saved.entries, e => e.id), displayed.map(e => e.id));
+  h.ui().sessionSaved(saved); await h.drain();
+  assert.equal(h.ui().hasUnsaved, true);
 });
 test('actual copy callback rejects an oversized whole-record selection before writing the clipboard', async t => {
   const h = uiHarness(); t.after(h.dispose); await h.mount();

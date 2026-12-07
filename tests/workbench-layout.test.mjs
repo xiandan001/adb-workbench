@@ -161,7 +161,7 @@ test('inspection still submits the full target and original options, never a sho
   traverse(ast, { VariableDeclarator({ node }) { if (node.id.name === 'startInspection') fn = node.init; } });
   const id = 'hdc:' + 'A'.repeat(128), calls = [];
   const fixture = { isVip: true, isVipLoading: false, isOnline: true, includeBugreport: false,
-    includeAiSummary: false, device: { id, model: 'Fixture' }, inspectionPath: 'fixture-path', tr: value => value,
+    includeAiSummary: false, device: { id, model: 'Fixture' }, pathPreferences: { value: () => 'fixture-path' }, tr: value => value,
     setRunning() {}, setProgress() {}, setResult() {}, setError() {},
     window: { electronAPI: { inspectionStart: async value => { calls.push(value); return { ok: true }; } } } };
   const action = runInNewContext('(' + source.slice(fn.start, fn.end) + ')', fixture);

@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
-  prepareMtkQuickReview, stageMtkQuickReview } = require('../electron/lib/firmware-direct-receipt.cjs');
+  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview } = require('../electron/lib/firmware-direct-receipt.cjs');
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-firmware-receipt-'));
@@ -208,16 +208,55 @@ test('one-pass staging gives typed disk and unavailable stage errors and leaves 
   assert.equal(await fs.readFile(f.image, 'utf8'), 'original');
 });
 
-test('an identical renamed full RK image retains the admitted content digest', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-rk-receipt-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const image = Buffer.alloc(160);
+function rkImage(bytes = 160) {
+  const image = Buffer.alloc(bytes);
   image.write('RKFW');
   image.writeUInt16LE(102, 4);
   image.writeUInt32LE(102, 25);
   image.writeUInt32LE(8, 29);
   image.writeUInt32LE(110, 33);
   image.writeUInt32LE(8, 37);
+  return image;
+}
+
+test('RK quick review does not stream the image; one-pass staging binds the selected identity and full raw SHA', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-rk-quick-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const image = rkImage(2 * 1024 * 1024);
+  const selected = path.join(root, 'update.img');
+  await fs.writeFile(selected, image);
+  const open = fs.open, streams = [];
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    const create = handle.createReadStream.bind(handle);
+    handle.createReadStream = opts => { streams.push(file); return create(opts); };
+    return handle;
+  });
+  const quick = await prepareRkQuickReview(selected);
+  assert.equal(quick.sha256, undefined);
+  assert.equal(quick.contentSha256, undefined);
+  assert.deepEqual(streams, []);
+  const opts = { stagingBase: root, expectedSource: quick };
+  const sealed = await prepareStagedDirectFirmware('rk', selected, opts);
+  t.after(sealed.release);
+  assert.deepEqual(streams, [quick.path]);
+  assert.equal(sealed.firmware.contentSha256, createHash('sha256').update(image).digest('hex'));
+  assert.notEqual(sealed.firmware.path, selected);
+  await sealed.release();
+  // A replacement with the same filename, size and valid RK header is still a different file.
+  await fs.rename(selected, path.join(root, 'old.img'));
+  image[image.length - 1] ^= 1;
+  await fs.writeFile(selected, image);
+  assert.equal(await revalidateDirectFirmware(quick), false);
+  await assert.rejects(prepareStagedDirectFirmware('rk', selected, opts), { code: 'firmware-changed' });
+  assert.deepEqual(streams, [quick.path], 'reject before any second full stream');
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith('veylo-flash-')), []);
+});
+
+test('an identical renamed full RK image retains the admitted content digest', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-rk-receipt-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const image = rkImage();
   const first = path.join(root, 'original.img');
   const second = path.join(root, 'renamed.img');
   await Promise.all([fs.writeFile(first, image), fs.writeFile(second, image)]);

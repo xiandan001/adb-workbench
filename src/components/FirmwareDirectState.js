@@ -11,6 +11,7 @@ function stateFrom(previous, response) {
     sessionReviewRequired: typeof response.sessionReviewRequired === 'boolean' ? response.sessionReviewRequired : previous?.sessionReviewRequired,
     mtkAutoPowerOn: typeof response.mtkAutoPowerOn === 'boolean' ? response.mtkAutoPowerOn : previous?.mtkAutoPowerOn,
     mtkFastReview: typeof response.mtkFastReview === 'boolean' ? response.mtkFastReview : previous?.mtkFastReview,
+    rkFastReview: typeof response.rkFastReview === 'boolean' ? response.rkFastReview : previous?.rkFastReview,
     job: Object.hasOwn(response, 'job') ? response.job : previous?.job,
     globalBusy: typeof response.busy === 'boolean' ? response.busy : previous?.globalBusy,
     savedTarget: Object.hasOwn(response, 'savedTarget') ? response.savedTarget : previous?.savedTarget,

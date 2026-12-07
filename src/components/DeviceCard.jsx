@@ -34,7 +34,7 @@ function DeviceTerminalSurface({ fullscreen, children }) {
   return fullscreen && typeof document !== 'undefined' ? createPortal(children, document.body) : children;
 }
 
-function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onStart, onScreenshot, onScreenRecordStart, onScreenRecordStop, onReboot, onRebootLoader, onUnlock, onRoot, onRemount, onDisconnect, showApkManager, onApkManager, onSelectApkForInstall, recentApks, onSelectRecentApk, onSelectApkForPush, onInstallApk, onPushApk, onBrowsePath, onPullFile, onPushPathChange, showToast, apkInstallPath, apkPushPath, apkInstallResult, apkPushResult, apkPushRemotePath, pushRemotePathHistory, apkBrowserPath, apkBrowserItems, apkBrowserLoading, operationLoading, onExecuteCommand, theme, sharedCommandHistory, onSaveTerminalCommand, onClearTerminalHistory, vipStatus, inspectionPath, onInspectionPathChange, onOpenMemberCenter, isActive, onSelectDevice, onEnvironmentCheck, onInspectApplication, onViewApplicationLogs, onOpenReproduction, operationError, onDismissOperationError, isPinned, onTogglePin, deviceCardDensity = 'full', mirrorSession, onRetryMirror, onMirrorDiagnostics, onRememberMirror, onForgetMirror, onDismissMirrorStatus }) {
+function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onStart, onScreenshot, onScreenRecordStart, onScreenRecordStop, onReboot, onRebootLoader, onUnlock, onRoot, onRemount, onDisconnect, showApkManager, onApkManager, onSelectApkForInstall, recentApks, onSelectRecentApk, onSelectApkForPush, onInstallApk, onPushApk, onBrowsePath, onPullFile, onPushPathChange, showToast, apkInstallPath, apkPushPath, apkInstallResult, apkPushResult, apkPushRemotePath, pushRemotePathHistory, apkBrowserPath, apkBrowserItems = [], apkBrowserLoading, apkBrowserLoaded, apkBrowserError, operationLoading, onExecuteCommand, theme, sharedCommandHistory, onSaveTerminalCommand, onClearTerminalHistory, vipStatus, pathPreferences, onOpenMemberCenter, isActive, onSelectDevice, onEnvironmentCheck, onInspectApplication, onViewApplicationLogs, onOpenReproduction, operationError, onDismissOperationError, isPinned, onTogglePin, deviceCardDensity = 'full', mirrorSession, onRetryMirror, onMirrorDiagnostics, onRememberMirror, onForgetMirror, onDismissMirrorStatus }) {
   useLocale();
   const isOnline = device.status === 'device';
   const harmony = isHarmonyDevice(device);
@@ -539,6 +539,8 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
             apkBrowserPath={apkBrowserPath}
             apkBrowserItems={apkBrowserItems}
             apkBrowserLoading={apkBrowserLoading}
+            apkBrowserLoaded={apkBrowserLoaded}
+            apkBrowserError={apkBrowserError}
             operationLoading={operationLoading}
           />
         </div>
@@ -1017,8 +1019,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
         device={device}
         theme={t}
         vipStatus={vipStatus}
-        inspectionPath={inspectionPath}
-        onInspectionPathChange={onInspectionPathChange}
+        pathPreferences={pathPreferences}
         onClose={() => setShowInspection(false)}
         onOpenMemberCenter={onOpenMemberCenter}
         showToast={showToast}
@@ -1038,8 +1039,8 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
         onConfirm={closeSuWarning}
       />
     </div>
-    {wifiOpen && !harmony && <DeviceWifiDialog key={device.id} deviceId={device.id} deviceName={deviceName || device.model || device.id}
-      online={isOnline} theme={t} onClose={() => setWifiOpen(false)} onConnectNetworkAdb={onConnectNetworkAdb} />}
+    {wifiOpen && !harmony && <DeviceWifiDialog key={JSON.stringify([device.id, device.generation])} deviceId={device.id} deviceName={deviceName || device.model || device.id}
+      online={isOnline} connectionUnconfirmed={device.status === 'unconfirmed'} theme={t} onClose={() => setWifiOpen(false)} onConnectNetworkAdb={onConnectNetworkAdb} />}
     </>
   );
 }

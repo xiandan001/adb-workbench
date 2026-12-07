@@ -182,15 +182,34 @@ async function createEvidenceTimeline(options) {
   return null;
 }
 
-function readContextLines(contents, target) {
+// Sparse offsets keep the index bounded even for a file consisting only of newlines.
+const STRIDE = 128;
+function indexContextLines(contents) {
+  const offsets = [0];
+  let next = 0, line = 0;
+  while ((next = contents.indexOf('\n', next)) !== -1) {
+    next++;
+    if (++line % STRIDE === 0) offsets.push(next);
+  }
+  return Uint32Array.from(offsets);
+}
+
+function readContextLines(contents, target, offsets) {
   const startLine = Math.max(1, target - 2), selected = [];
-  let present = false;
-  scanLines(contents, (line, number) => {
-    if (number >= startLine) selected.push(line.length > 4096 ? `${line.slice(0, 4096)}…` : line);
+  const block = offsets ? Math.floor((startLine - 1) / STRIDE) : 0;
+  let start = offsets ? offsets[block] : 0, number = block * STRIDE + 1, present = false;
+  while (start < contents.length && number <= target + 2) {
+    const end = contents.indexOf('\n', start);
+    const stop = end === -1 ? contents.length : end;
+    if (number >= startLine) {
+      const length = stop - start - Number(contents[stop - 1] === '\r');
+      selected.push(contents.slice(start, start + Math.min(4096, Math.max(0, length))) + (length > 4096 ? '…' : ''));
+    }
     if (number === target) present = true;
-    return number < target + 2;
-  });
+    if (end === -1) break;
+    start = end + 1; number++;
+  }
   return present ? { startLine, text: selected.join('\n') } : null;
 }
 
-module.exports = { createEvidenceTimeline, resolveEvidenceName, readContextLines, TIMELINE_READ_LIMIT: LIMIT };
+module.exports = { createEvidenceTimeline, resolveEvidenceName, readContextLines, indexContextLines, TIMELINE_READ_LIMIT: LIMIT };

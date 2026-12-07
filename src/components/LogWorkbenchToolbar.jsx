@@ -1,9 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Archive, ChevronDown, Copy, Download, Filter, FolderOpen, History, ListFilter, Loader2, Play, RefreshCw, Search, Settings, Sparkles, Square, Terminal, X } from 'lucide-react';
+import { Archive, ChevronDown, Copy, Download, Filter, FolderOpen, History, ListFilter, Loader2, Play, RefreshCw, Search, Settings, Sparkles, Square, Terminal, Trash2, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import SelectMenu from './SelectMenu.jsx';
 import LogBufferPicker from './LogBufferPicker.jsx';
-import ResultActionsMenu from './ResultActionsMenu.jsx';
 
 const PANEL_ID = 'log-workbench-side-panel';
 
@@ -116,7 +115,7 @@ function LogCaptureSettings({ theme, isDark, running, busy, analyzing, smartSear
 
 export default function LogWorkbenchToolbar({ theme, isDark, devices, deviceId, onDeviceChange, onRefresh, running, busy,
   buffers, selectedBuffers, onToggleBuffer, onStart, onStop, onOpenFile, archive, archiveState,
-  onArchiveChange, onArchiveFolder, sessionControls, markerControls, onExport, onCopy, copiedDisabled, moreActions, shownCount,
+  onArchiveChange, onArchiveFolder, sessionControls, markerControls, onExport, onCopy, copiedDisabled, onClear, clearDisabled, clearTitle, shownCount,
   text, onText, smartQuery, onSmartQuery, onSmartSearch, onSmartStop, smartSearching, smartResult, onSmartClear, isVip,
   onAnalyze, analyzing, onStopAnalyze, analysisStatus, panelOpen, onPanelToggle, historyReadOnly, analysisPending, filterOpen, onFilterToggle,
   filterCount, issuesCount, issuesOpen, onIssuesToggle, queryPending, advancedControls }) {
@@ -149,14 +148,22 @@ export default function LogWorkbenchToolbar({ theme, isDark, devices, deviceId, 
         <LogCaptureSettings theme={theme} isDark={isDark} running={running} busy={busy} analyzing={analyzing} smartSearching={smartSearching}
           buffers={buffers} selectedBuffers={selectedBuffers} onToggleBuffer={onToggleBuffer} archive={archive} archiveState={archiveState}
           onArchiveChange={onArchiveChange} onArchiveFolder={onArchiveFolder} advancedControls={advancedControls} buttonClass={secondary} />
-        <ResultActionsMenu actions={moreActions} isDark={isDark} disabled={busy} />
+        <button type="button" disabled={busy || clearDisabled} onClick={onClear} title={clearTitle}
+          className={`${secondary} enabled:hover:border-red-500/50`}><Trash2 size={14} aria-hidden="true" />{tr('清理日志')}</button>
       </div>
     </div>
     <div data-log-toolbar-row="find" className="flex min-w-0 flex-wrap items-center gap-2">
       <div className={`flex min-h-9 min-w-[min(16rem,100%)] flex-1 items-center gap-2 rounded-lg border px-2 ${theme.input}`}>
         <Search size={14} className="shrink-0 opacity-60" />
-        <input aria-label={semantic ? tr('自然语言搜索日志') : tr('包含文本')} value={semantic ? smartQuery : text} onChange={event => semantic ? onSmartQuery(event.target.value) : onText(event.target.value)}
-          onKeyDown={event => { if (semantic && event.key === 'Enter' && !event.isComposing && !smartSearching) { event.preventDefault(); onSmartSearch(); } }}
+        <input aria-label={semantic ? tr('自然语言搜索日志') : tr('包含文本')} value={semantic ? smartQuery : text}
+          onChange={event => semantic ? onSmartQuery(event.target.value) : onText(event.target.value, event.nativeEvent?.isComposing ? 'composing' : 'typing')}
+          onCompositionEnd={event => { if (!semantic) onText(event.currentTarget.value, 'commit'); }}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            if (!semantic) onText(event.currentTarget.value, 'commit');
+            else if (!smartSearching) onSmartSearch();
+          }}
           placeholder={semantic ? tr('自然语言搜索日志，如「所有内存相关的错误」') : tr('过滤日志文本，或点击包名 / Tag 快速筛选')} maxLength={1000} className="min-w-0 flex-1 bg-transparent py-2 text-xs outline-none" />
         {isVip && <SelectMenu ariaLabel={tr('搜索方式')} compact value={searchMode} isDark={isDark} className="w-24 shrink-0" onChange={value => { setSearchMode(value); if (value === 'text') onSmartClear(); }} options={[{ value: 'text', label: tr('文本过滤') }, { value: 'semantic', label: tr('AI 搜索') }]} />}
         {semantic && <button type="button" onClick={smartSearching ? onSmartStop : onSmartSearch} disabled={!smartSearching && !smartQuery.trim()} className="shrink-0 rounded px-2 py-1 text-xs text-emerald-500 disabled:opacity-40">{smartSearching ? tr('中止') : tr('搜索')}</button>}

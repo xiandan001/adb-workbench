@@ -11,7 +11,7 @@ module.exports = function captureHarness(overrides = {}) {
   const mainOwner = { mainFrame: {}, send: (channel, payload) => mainEvents.push({ channel, payload }), isDestroyed: () => false };
   const context = { isDev: false, broadcastToAllWindows: (channel, payload) => { owner.send(channel, payload); mainOwner.send(channel, payload); },
     getMainWindow: () => ({ webContents: mainOwner, isDestroyed: () => false }), getLogAnalyzerWindow: () => window };
-  const adb = { runAdb: async args => { calls.push(args); return { ok: true, stdout: '' }; }, spawnAdb(args) {
+  const adb = { runAdb: async args => { calls.push(args); return overrides.onRunAdb?.(args) ?? { ok: true, stdout: '' }; }, spawnAdb(args) {
     calls.push(args); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
     child.kill = () => {}; children.push(child); return child;
   } };

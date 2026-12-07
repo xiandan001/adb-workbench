@@ -77,6 +77,14 @@ function applyWorkspace(current, incoming, reducer) {
 export function applySerialWorkspaceSnapshot(current, snapshot) { return applyWorkspace(current, snapshot, applySerialSnapshot); }
 export function applySerialWorkspaceDelta(current, delta) { return applyWorkspace(current, delta, applySerialDelta); }
 
+// A receipt confirms a write, never the data/transaction view. Recover only if the published delta did not arrive.
+export function reconcileSerialSendReceipt(current, receipt) {
+  const view = current.rs232;
+  if (receipt?.workspace !== 'rs232' || receipt.sessionId !== view.sessionId || !Number.isSafeInteger(receipt.revision) ||
+    receipt.revision <= view.revision || view.needsSnapshot) return current;
+  return { ...current, rs232: { ...view, needsSnapshot: true } };
+}
+
 // UI-only session state survives page navigation, never connects or sends on restoration.
 const workspace = { selectedPath: '', draft: '', advanced: false, terminalSelectedPath: '', terminalAdvanced: false, commandsOpen: false, following: true, mode: 'rs232', terminal: { enter: 'cr', backspace: 'del', localEcho: false, expanded: false, style: 'current' } };
 export function readSerialWorkspace() { return { ...workspace, terminal: { ...workspace.terminal } }; }

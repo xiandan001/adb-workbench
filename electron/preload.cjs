@@ -38,11 +38,21 @@ async function getDevices(onProgress) {
   finally { ipcRenderer.off('adb:devicesProgress', listener); }
 }
 
+let wifiViewSequence = 0;
+async function deviceWifiView(args, onStatus) {
+  const id = ++wifiViewSequence;
+  const listener = safeListener((requestId, status) => { if (requestId === id) onStatus?.(status); });
+  ipcRenderer.on('device-wifi:view-status', listener);
+  try { return await ipcRenderer.invoke('device-wifi:view', args, id); }
+  finally { ipcRenderer.off('device-wifi:view-status', listener); }
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   initialLanguage,
   initialLanguagePending,
   initialMainTitleBar,
   deviceWifiStatus: request => ipcRenderer.invoke('device-wifi:status', request),
+  deviceWifiView,
   deviceWifiDetails: request => ipcRenderer.invoke('device-wifi:details', request),
   deviceWifiScan: request => ipcRenderer.invoke('device-wifi:scan', request),
   deviceWifiSetEnabled: request => ipcRenderer.invoke('device-wifi:set-enabled', request),
@@ -262,6 +272,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   migrationAcknowledge: (args) => ipcRenderer.invoke('migration:acknowledge', args),
   migrationRollback: (args) => ipcRenderer.invoke('migration:rollback', args),
   saveSettingsPatch: (patch) => ipcRenderer.invoke('settings:savePatch', patch),
+  flushPathPreferences: patch => ipcRenderer.sendSync('settings:flushPathPreferences', patch),
   // 截图保存路径设置
   saveScreenshotPath: (path) => ipcRenderer.invoke('settings:saveScreenshotPath', path),
   loadScreenshotPath: () => ipcRenderer.invoke('settings:loadScreenshotPath'),
@@ -316,7 +327,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   adbStopLog: args => ipcRenderer.invoke('adb:stopLog', args),
   logOpenFile: () => ipcRenderer.invoke('log:openFile'),
   logCancelImport: args => ipcRenderer.invoke('log:cancelImport', args),
-  logClearDevice: args => ipcRenderer.invoke('log:clearDevice', args),
+  logClearBoth: args => ipcRenderer.invoke('log:clearBoth', args),
   logOpenArchiveDirectory: () => ipcRenderer.invoke('log:openArchiveDirectory'),
   onLogImportState: callback => {
     const listener = safeListener(callback); ipcRenderer.on('log:import-state', listener);
@@ -327,7 +338,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('log:archive-state', listener);
   },
   logClear: (args) => ipcRenderer.invoke('log:clear', args),
-  logGetState: () => ipcRenderer.invoke('log:getState'),
+  logGetState: options => options?.metadataOnly === true
+    ? ipcRenderer.invoke('log:getState', { metadataOnly: true }) : ipcRenderer.invoke('log:getState'),
   logIncidentContext: args => ipcRenderer.invoke('log:incidentContext', args),
   onLogCaptureState: callback => {
     const listener = safeListener(callback); ipcRenderer.on('log:capture-state', listener);
@@ -635,7 +647,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('task-center:update', listener);
   },
   // 报告/产物中心
-  artifactsList: () => ipcRenderer.invoke('artifacts:list'),
+  artifactsList: options => ipcRenderer.invoke('artifacts:list', options),
+  artifactMeasureSizes: ({ token, ids }) => ipcRenderer.invoke('artifacts:measureSizes', { token, ids }),
   artifactOpenPath: (targetPath) => ipcRenderer.invoke('artifacts:openPath', targetPath),
   artifactsDelete: (args) => ipcRenderer.invoke('artifacts:delete', args),
   artifactExport: (id) => ipcRenderer.invoke('artifacts:export', { id }),

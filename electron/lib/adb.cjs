@@ -622,7 +622,8 @@ function register(ipcMain, mirrorWorkflow = null) {
         const result = await require('./harmony-apps.cjs').installPackage(deviceId, apkPath);
         return result.ok ? { success: true, message: tr('安装成功') } : { success: false, error: result.error, code: result.code };
       }
-      const output = await runAdbText(['-s', deviceId, 'install', '-r', '-d', apkPath], { timeoutMs: 120000 });
+      const output = await runAdbText(['-s', deviceId, 'install', '-r', '-d', apkPath], { timeoutMs: 120000 })
+        .finally(() => require('./package-inventory.cjs').inventory.invalidate(deviceId));
       if (output.includes('Success')) {
         return { success: true, message: tr("安装成功") };
       } else {
@@ -675,57 +676,7 @@ function register(ipcMain, mirrorWorkflow = null) {
   ipcMain.handle('adb:shellLs', async (event, { deviceId, path }) => {
     try {
       if (isHarmonyDevice(deviceId)) return await require('./harmony-files.cjs').listHarmonyDirectory(deviceId, path);
-      const cleanPath = (p) => {
-        if (p === '/' || p === '') return '/';
-        const parts = p.split('/').filter(part => part && part !== '.');
-        let result = '/' + parts.join('/');
-        return result || '/';
-      };
-
-      const getParentPath = (p) => {
-        if (p === '/' || p === '') return '/';
-        const parts = p.split('/').filter(part => part && part !== '.');
-        parts.pop();
-        return parts.length === 0 ? '/' : '/' + parts.join('/');
-      };
-
-      const safePath = cleanPath(path);
-      const output = await runAdbText(['-s', deviceId, 'shell', 'ls', '-la', safePath]);
-      const lines = output.trim().split('\n').filter(line => line.length > 0);
-      const items = [];
-
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-
-        const parts = line.split(/\s+/);
-        if (parts.length < 8) continue;
-
-        const perms = parts[0];
-        const size = parts[4];
-        const name = parts.slice(7).join(' ');
-        const isDir = perms.startsWith('d');
-        const isLink = perms.includes('l');
-
-        let itemPath;
-        if (name === '.') {
-          itemPath = safePath;
-        } else if (name === '..') {
-          itemPath = getParentPath(safePath);
-        } else {
-          itemPath = safePath === '/' ? `/${name}` : `${safePath}/${name}`;
-        }
-
-        items.push({
-          name,
-          isDirectory: name === '..' || name === '.' ? true : isDir,
-          isLink,
-          size: isDir ? null : size,
-          path: itemPath
-        });
-      }
-
-      return { success: true, items, currentPath: safePath };
+      return await require('./android-directory-listing.cjs').listAndroidDirectory(deviceId, path, runAdbText);
     } catch (error) {
       return { success: false, error: error.message };
     }

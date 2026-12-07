@@ -10,6 +10,8 @@ const { canUseMembershipFeature } = require('./membership-entitlements.cjs');
 const { runAdb: runRuntimeAdb } = require('./adb-runtime.cjs');
 const { isHarmonyDevice } = require('./device-platform.cjs');
 const harmonyApps = require('./harmony-apps.cjs');
+const { inventory } = require('./package-inventory.cjs');
+const { resolveDeviceRef } = require('./device-registry.cjs');
 
 const DEFAULT_TIMEOUT_MS = 20000;
 const LONG_TIMEOUT_MS = 60000;
@@ -33,7 +35,7 @@ function register(ipcMain) {
     const packageName = normalizePackageName(args?.packageName);
     if (!deviceId || !packageName) return { ok: false, error: 'device_or_package_required' };
     try {
-      const detail = await getPackageDetail(deviceId, packageName);
+      const detail = await getPackageDetail(deviceId, packageName, { useInventory: true });
       return { ok: true, detail };
     } catch (error) {
       return { ok: false, error: error.message };
@@ -139,37 +141,62 @@ async function withVip(action) {
 
 async function listPackages(deviceId, options = {}) {
   if (isHarmonyDevice(deviceId)) return harmonyApps.listPackages(deviceId, options);
-  let res = await runAdb(['-s', deviceId, 'shell', 'cmd', 'package', 'list', 'packages', '-f', '-U', '--show-versioncode'], LONG_TIMEOUT_MS);
+  const generation = resolveDeviceRef(deviceId).generation;
+  const token = inventory.begin(deviceId, generation);
+  const packages = await readPackageRows(deviceId);
+  checkGeneration(deviceId, generation);
+  inventory.finish(deviceId, token, packages);
+  return packages;
+}
+
+function checkGeneration(deviceId, expected) {
+  if (resolveDeviceRef(deviceId).generation !== expected) throw new Error(tr('所选设备尚未连接或未获授权。'));
+}
+
+async function readPackageRows(deviceId, exactName) {
+  const filter = exactName ? [exactName] : [];
+  let res = await runAdb(['-s', deviceId, 'shell', 'cmd', 'package', 'list', 'packages', '-f', '-U', '--show-versioncode', ...filter], LONG_TIMEOUT_MS);
   if (!res.ok || !res.stdout.trim()) {
-    res = await runAdb(['-s', deviceId, 'shell', 'pm', 'list', 'packages', '-f'], LONG_TIMEOUT_MS);
+    res = await runAdb(['-s', deviceId, 'shell', 'pm', 'list', 'packages', '-f', ...filter], LONG_TIMEOUT_MS);
   }
   if (!res.ok) throw new Error(res.error || res.stderr || 'package_list_failed');
   return res.stdout
     .split(/\r?\n/)
     .map(line => parsePackageLine(line))
-    .filter(Boolean)
+    .filter(pkg => pkg && (!exactName || pkg.packageName === exactName))
     .sort((a, b) => a.packageName.localeCompare(b.packageName));
 }
 
 async function getPackageDetail(deviceId, packageName, options = {}) {
   if (isHarmonyDevice(deviceId)) return harmonyApps.getPackageDetail(deviceId, packageName, options);
-  const list = await listPackages(deviceId);
-  const basic = list.find(item => item.packageName === packageName) || { packageName };
+  if (!packageName || packageName !== normalizePackageName(packageName)) throw new Error(tr('请输入有效包名，例如 com.example.app'));
+  const generation = resolveDeviceRef(deviceId).generation;
+  const cached = options.useInventory ? inventory.get(deviceId, generation, packageName) : null;
   const res = await runAdb(['-s', deviceId, 'shell', 'dumpsys', 'package', packageName], LONG_TIMEOUT_MS);
   if (!res.ok) throw new Error(res.error || res.stderr || 'package_detail_failed');
+  checkGeneration(deviceId, generation);
   const text = res.stdout || '';
+  const codePath = firstMatch(text, /codePath=([^\n]+)/);
+  const versionCode = firstMatch(text, /versionCode=(\d+)/);
+  const userId = firstMatch(text, /userId=(\d+)/);
+  // A package can be replaced outside this app, even while this transport is still connected.
+  const matchesDump = cached && versionCode && (!cached.versionCode || cached.versionCode === versionCode) &&
+    (!userId || !cached.uid || userId === cached.uid) && codePath && (codePath === cached.path || codePath === path.posix.dirname(cached.path));
+  const basic = matchesDump && inventory.get(deviceId, generation, packageName) === cached ? cached :
+    (await readPackageRows(deviceId, packageName))[0] || { packageName };
+  checkGeneration(deviceId, generation);
   const detail = {
     ...basic,
     versionName: firstMatch(text, /versionName=([^\s]+)/),
-    versionCode: firstMatch(text, /versionCode=(\d+)/) || basic.versionCode,
-    userId: firstMatch(text, /userId=(\d+)/) || basic.uid,
+    versionCode: versionCode || basic.versionCode,
+    userId: userId || basic.uid,
     firstInstallTime: firstMatch(text, /firstInstallTime=([^\n]+)/),
     lastUpdateTime: firstMatch(text, /lastUpdateTime=([^\n]+)/),
     installer: firstMatch(text, /installerPackageName=([^\s]+)/),
     enabled: parsePackageEnabled(text),
     enabledState: parsePackageEnabledState(text),
     system: basic.system || /pkgFlags=\[[^\]]*\bSYSTEM\b/i.test(text) || String(basic.path || '').startsWith('/system'),
-    apkPath: firstMatch(text, /codePath=([^\n]+)/) || basic.path,
+    apkPath: codePath || basic.path,
     permissions: parsePermissions(text),
     raw: text
   };
@@ -179,7 +206,8 @@ async function getPackageDetail(deviceId, packageName, options = {}) {
 function parsePackageLine(line) {
   const raw = String(line || '').trim();
   if (!raw.startsWith('package:')) return null;
-  const match = raw.match(/^package:(.*?)=([^\s]+)(.*)$/);
+  // Modern APK directories can contain Base64 padding; the last '=' before the exact name separates the path.
+  const match = raw.match(/^package:(.+)=([A-Za-z0-9_.]+)(?:\s+(.*))?$/);
   if (!match) return null;
   const [, apkPath, packageName, rest] = match;
   const uid = firstMatch(rest, /uid:(\d+)/);
@@ -259,7 +287,8 @@ async function launchPackage(deviceId, packageName, options = {}) {
 
 async function installPackage(deviceId, localPath, options = {}) {
   if (isHarmonyDevice(deviceId)) return harmonyApps.installPackage(deviceId, localPath, options);
-  return adbMutationResult(await runRuntimeAdb(['-s', deviceId, 'install', '-r', '-d', localPath], { timeoutMs: 120000, ...options }));
+  try { return adbMutationResult(await runRuntimeAdb(['-s', deviceId, 'install', '-r', '-d', localPath], { timeoutMs: 120000, ...options })); }
+  finally { inventory.invalidate(deviceId); }
 }
 
 async function runPackageAction(deviceId, packageName, action, options = {}) {
@@ -277,7 +306,8 @@ async function runPackageAction(deviceId, packageName, action, options = {}) {
     return adbMutationResult(await runAdb(['-s', deviceId, 'shell', 'pm', 'enable', packageName], DEFAULT_TIMEOUT_MS));
   }
   if (action === 'uninstall') {
-    return adbMutationResult(await runAdb(['-s', deviceId, 'shell', 'pm', 'uninstall', '--user', '0', packageName], LONG_TIMEOUT_MS));
+    try { return adbMutationResult(await runAdb(['-s', deviceId, 'shell', 'pm', 'uninstall', '--user', '0', packageName], LONG_TIMEOUT_MS)); }
+    finally { inventory.invalidate(deviceId); }
   }
   return { ok: false, error: `unsupported_action:${action}` };
 }

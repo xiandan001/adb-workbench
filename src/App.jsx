@@ -44,6 +44,9 @@ import DiagnosticCaptureButton from './components/DiagnosticCaptureButton.jsx';
 import LanguageLoadNotice from './components/LanguageLoadNotice.jsx';
 import useMirrorSessions from './shared/useMirrorSessions.js';
 import useDeviceOperationErrors from './shared/useDeviceOperationErrors.js';
+import { createPathPreferences, emptyPaths } from './shared/pathPreferences.js';
+import { createDirectoryLoader, directoryListing } from './shared/deviceDirectoryRequests.js';
+import PathPreferenceInput from './components/PathPreferenceInput.jsx';
 import { preferredScrollBehavior } from './shared/uiMotionPreferences';
 import { observeUpdaterState, updaterInstallLabel } from './shared/updaterState.js';
 import { readMigratedPreference } from './shared/workbenchStartupPreferences.js';
@@ -240,23 +243,22 @@ function App() {
       setConfirmLoading(false);
     }
   };
-  // 截图保存路径
-  const [screenshotPath, setScreenshotPath] = useState('');
   const [latestScreenshot, setLatestScreenshot] = useState(null);
-  // 录屏保存路径
-  const [screenRecordPath, setScreenRecordPath] = useState('');
-  // 巡检报告与证据包保存路径
-  const [inspectionPath, setInspectionPath] = useState('');
-  const inspectionPathLoadedRef = useRef(false);
-  // 性能导出与分析报告保存路径
-  const [performancePath, setPerformancePath] = useState('');
-  const performancePathLoadedRef = useRef(false);
-  // 任务中心产物保存路径
-  const [taskCenterPath, setTaskCenterPath] = useState('');
-  const taskCenterPathLoadedRef = useRef(false);
-  // 质量中心产物保存路径
-  const [qualityCenterPath, setQualityCenterPath] = useState('');
-  const qualityCenterPathLoadedRef = useRef(false);
+  const [paths, setPaths] = useState(emptyPaths);
+  const { screenshotPath, performancePath, taskCenterPath } = paths;
+  const pathPreferences = useMemo(() => createPathPreferences({
+    save: patch => window.electronAPI?.saveSettingsPatch?.(patch),
+    saveOnClose: window.electronAPI?.flushPathPreferences,
+    onChange: setPaths, onError: () => showToast(tr("本地偏好保存失败，请检查可用存储空间"))
+  }), [showToast]);
+  useEffect(() => {
+    const beforeClose = event => {
+      if (!pathPreferences.flushOnClose()) { event.preventDefault(); event.returnValue = ''; }
+    };
+    window.addEventListener('beforeunload', beforeClose);
+    return () => { window.removeEventListener('beforeunload', beforeClose); void pathPreferences.flush(); };
+  }, [pathPreferences]);
+  useEffect(() => () => { void pathPreferences.flush(); }, [pathPreferences, activeTab, activeSettingsSection, activeSettingsCategory]);
   const [backgroundTasks, setBackgroundTasks] = useState({ inspection: null, performanceReport: null });
   const backgroundTaskHideTimersRef = useRef({});
   const [deviceNames, setDeviceNames] = useState(() => readMigratedPreference('deviceNames', {}));
@@ -266,9 +268,15 @@ function App() {
   const [apkInstallResults, setApkInstallResults] = useState({});
   const [apkPushResults, setApkPushResults] = useState({});
   const [apkPushRemotePaths, setApkPushRemotePaths] = useState({});
-  const [apkBrowserPaths, setApkBrowserPaths] = useState({});
-  const [apkBrowserItemsMap, setApkBrowserItemsMap] = useState({});
-  const [apkBrowserLoadingMap, setApkBrowserLoadingMap] = useState({});
+  const [apkDirectories, setApkDirectories] = useState({});
+  const [handleBrowseApk] = useState(() => createDirectoryLoader(async (id, path) => {
+    if (!window.electronAPI?.adbShellLs) throw new Error(tr('浏览功能需要 Electron 环境'));
+    const result = await window.electronAPI.adbShellLs(id, path);
+    if (!result?.success) throw new Error(getOperationErrorMessage(result?.error));
+    return result;
+  }, (device, patch) => setApkDirectories(entries => ({
+    ...entries, [device.id]: { ...directoryListing(entries, device), generation: device.generation ?? 0, ...patch }
+  }))));
   const [operationLoading, setOperationLoading] = useState({});
   // 记住上次文件选择对话框打开的文件夹路径
   const [lastSelectFolder, setLastSelectFolder] = useState('');
@@ -796,21 +804,9 @@ function App() {
 
   useEffect(() => {
     fetchDevices();
-    const markSettingsLoaded = () => {
-      inspectionPathLoadedRef.current = true;
-      performancePathLoadedRef.current = true;
-      taskCenterPathLoadedRef.current = true;
-      qualityCenterPathLoadedRef.current = true;
-    };
     const applySettings = (settings = {}) => {
-      if (settings.screenshotPath) setScreenshotPath(settings.screenshotPath);
-      if (settings.screenRecordPath) setScreenRecordPath(settings.screenRecordPath);
-      if (settings.inspectionPath) setInspectionPath(settings.inspectionPath);
-      if (settings.performancePath) setPerformancePath(settings.performancePath);
-      if (settings.taskCenterPath) setTaskCenterPath(settings.taskCenterPath);
-      if (settings.qualityCenterPath) setQualityCenterPath(settings.qualityCenterPath);
+      pathPreferences.hydrate(settings);
       if (Array.isArray(settings.pushRemotePathHistory)) setPushRemotePathHistory(settings.pushRemotePathHistory);
-      markSettingsLoaded();
     };
     const loadSettingsFallback = async () => {
       if (!window.electronAPI) return;
@@ -875,7 +871,7 @@ function App() {
       }
     };
     loadTerminalCmdHistory();
-  }, [fetchDevices, refreshConnectionHistory]);
+  }, [fetchDevices, refreshConnectionHistory, pathPreferences]);
 
   useEffect(() => {
     const saveThemes = async () => {
@@ -886,60 +882,6 @@ function App() {
     saveThemes();
   }, [customThemes, customThemesLoaded]);
 
-  // 保存截图路径变化时自动保存
-  useEffect(() => {
-    const saveScreenshotPath = async () => {
-      if (window.electronAPI && screenshotPath) {
-        await window.electronAPI.saveScreenshotPath(screenshotPath);
-      }
-    };
-    saveScreenshotPath();
-  }, [screenshotPath]);
-  // 保存录屏路径变化时自动保存
-  useEffect(() => {
-    const saveScreenRecordPath = async () => {
-      if (window.electronAPI && screenRecordPath) {
-        await window.electronAPI.saveScreenRecordPath(screenRecordPath);
-      }
-    };
-    saveScreenRecordPath();
-  }, [screenRecordPath]);
-  // 保存巡检路径变化时自动保存
-  useEffect(() => {
-    const saveInspectionPath = async () => {
-      if (window.electronAPI && inspectionPathLoadedRef.current) {
-        await window.electronAPI.saveInspectionPath(inspectionPath);
-      }
-    };
-    saveInspectionPath();
-  }, [inspectionPath]);
-  // 保存性能导出路径变化时自动保存
-  useEffect(() => {
-    const savePerformancePath = async () => {
-      if (window.electronAPI && performancePathLoadedRef.current) {
-        await window.electronAPI.savePerformancePath(performancePath);
-      }
-    };
-    savePerformancePath();
-  }, [performancePath]);
-  // 保存任务中心路径变化时自动保存
-  useEffect(() => {
-    const saveTaskCenterPath = async () => {
-      if (window.electronAPI && taskCenterPathLoadedRef.current) {
-        await window.electronAPI.saveTaskCenterPath(taskCenterPath);
-      }
-    };
-    saveTaskCenterPath();
-  }, [taskCenterPath]);
-  // 保存质量中心路径变化时自动保存
-  useEffect(() => {
-    const saveQualityCenterPath = async () => {
-      if (window.electronAPI && qualityCenterPathLoadedRef.current) {
-        await window.electronAPI.saveQualityCenterPath(qualityCenterPath);
-      }
-    };
-    saveQualityCenterPath();
-  }, [qualityCenterPath]);
 
   useEffect(() => {
     const hideLater = (key, task) => {
@@ -1477,27 +1419,6 @@ function App() {
       setApkPushResults(prev => ({ ...prev, [deviceId]: { status: 'error', message: tr("推送失败：{0}", { 0: getOperationErrorMessage(err.message) }) } }));
     } finally {
       setOperationLoading(prev => ({ ...prev, [`push_${deviceId}`]: false }));
-    }
-  };
-
-  const handleBrowseApk = async (deviceId, path) => {
-    setApkBrowserLoadingMap(prev => ({ ...prev, [deviceId]: true }));
-    try {
-      if (window.electronAPI) {
-        const res = await window.electronAPI.adbShellLs(deviceId, path);
-        if (res.success) {
-          setApkBrowserPaths(prev => ({ ...prev, [deviceId]: res.currentPath }));
-          setApkBrowserItemsMap(prev => ({ ...prev, [deviceId]: res.items }));
-        } else {
-          showToast(tr("浏览失败: {0}", { 0: res.error }));
-        }
-      } else {
-        showToast(tr("浏览功能需要 Electron 环境"));
-      }
-    } catch (err) {
-      showToast(tr("浏览失败: {0}", { 0: err.message }));
-    } finally {
-      setApkBrowserLoadingMap(prev => ({ ...prev, [deviceId]: false }));
     }
   };
 
@@ -2097,8 +2018,9 @@ function App() {
                       <p className="mt-1 text-xs">{tr("试试设备名称、型号、序列号或 IP。搜索不会改变当前设备选择。")}</p>
                       <button type="button" onClick={() => setDeviceQuery('')} className={`mt-3 rounded-lg border px-3 py-1.5 text-xs ${t.button.secondary}`}>{tr("清空搜索")}</button>
                     </div>}
-                    {visibleDevices.map(device => (
-                    <DeviceCard
+                    {visibleDevices.map(device => {
+                      const listing = directoryListing(apkDirectories, device);
+                      return <DeviceCard
                       deviceCardDensity={deviceCardDensity}
                       onOpenReproduction={id => setReproductionTarget({ deviceId: id, sessionId: '' })}
                       key={device.id}
@@ -2152,7 +2074,7 @@ function App() {
                       onSelectApkForPush={() => handleSelectApkFile(device.id, 'push')}
                       onInstallApk={() => handleInstallApk(device.id)}
                       onPushApk={() => handlePushApk(device.id)}
-                      onBrowsePath={(path) => handleBrowseApk(device.id, path)}
+                      onBrowsePath={(path) => handleBrowseApk(device, path)}
                       onPullFile={(path) => handlePullFile(device.id, path)}
                       onPushPathChange={(path) => setApkPushRemotePaths(prev => ({ ...prev, [device.id]: path }))}
                       onPushLocalPathChange={(path) => setApkPushPaths(prev => ({ ...prev, [device.id]: path }))}
@@ -2164,9 +2086,11 @@ function App() {
                       apkPushResult={apkPushResults[device.id] ?? null}
                       apkPushRemotePath={apkPushRemotePaths[device.id] !== undefined ? apkPushRemotePaths[device.id] : deviceRemoteRoot(device) + '/'}
                       pushRemotePathHistory={pushRemotePathHistory}
-                      apkBrowserPath={apkBrowserPaths[device.id] ?? deviceRemoteRoot(device)}
-                      apkBrowserItems={apkBrowserItemsMap[device.id] || []}
-                      apkBrowserLoading={apkBrowserLoadingMap[device.id] || false}
+                      apkBrowserPath={listing.path ?? deviceRemoteRoot(device)}
+                      apkBrowserItems={listing.items}
+                      apkBrowserLoading={listing.loading === true}
+                      apkBrowserLoaded={listing.loaded === true}
+                      apkBrowserError={listing.error || ''}
                       operationLoading={operationLoading}
                       onExecuteCommand={handleExecuteCommand}
                       theme={theme}
@@ -2174,11 +2098,10 @@ function App() {
                       onSaveTerminalCommand={command => handleSaveTerminalCommand(command, device.id)}
                       onClearTerminalHistory={() => handleClearTerminalHistory(device.id)}
                       vipStatus={vipStatus}
-                      inspectionPath={inspectionPath}
-                      onInspectionPathChange={setInspectionPath}
+                      pathPreferences={pathPreferences}
                       onOpenMemberCenter={(feature, capability) => openMembership({ deviceId: device.id, feature, capability })}
-                    />
-                  ))}
+                    />;
+                  })}
                   {lockedCount > 0 && (
                     <div className={`col-span-full flex items-center justify-center gap-3 p-6 rounded-xl border-2 border-dashed ${isDarkTheme(t) ? 'border-[#3E4145] bg-slate-800/40' : 'border-slate-300 bg-slate-50'}`}>
                       <Lock size={20} className="text-amber-400" />
@@ -2530,12 +2453,11 @@ function App() {
                     <span className={`font-medium ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("截图保存路径")}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
+                    <PathPreferenceInput
                       type="text"
                       id="screenshotPath"
                       aria-label={tr('截图保存位置')}
-                      value={screenshotPath}
-                      onChange={(e) => setScreenshotPath(e.target.value)}
+                      preferences={pathPreferences} pathKey="screenshotPath"
                       placeholder={tr("默认: %APPDATA%/adb-workbench/screenshot/")}
                       className={`flex-1 border text-sm rounded-lg p-2.5 ${isDarkTheme(t) ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                     />
@@ -2544,7 +2466,8 @@ function App() {
                         if (window.electronAPI) {
                           const result = await window.electronAPI.selectFolder();
                           if (result.success && result.path) {
-                            setScreenshotPath(result.path);
+                            pathPreferences.edit('screenshotPath', result.path);
+                            void pathPreferences.flush();
                           }
                         }
                       }}
@@ -2554,7 +2477,7 @@ function App() {
                     <button
                       onClick={async () => {
                         if (window.electronAPI) {
-                          let targetPath = screenshotPath;
+                          let targetPath = pathPreferences.value('screenshotPath');
                           if (!targetPath) {
                             const userDataResult = await window.electronAPI.getUserDataPath();
                             targetPath = userDataResult.success ? `${userDataResult.path}/screenshot` : '';
@@ -2578,12 +2501,11 @@ function App() {
                     <span className={`font-medium ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("录屏保存路径")}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
+                    <PathPreferenceInput
                       type="text"
                       id="screenRecordPath"
                       aria-label={tr('录屏保存位置')}
-                      value={screenRecordPath}
-                      onChange={(e) => setScreenRecordPath(e.target.value)}
+                      preferences={pathPreferences} pathKey="screenRecordPath"
                       placeholder={tr("默认: %APPDATA%/adb-workbench/screenrecord/")}
                       className={`flex-1 border text-sm rounded-lg p-2.5 ${isDarkTheme(t) ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                     />
@@ -2592,7 +2514,8 @@ function App() {
                         if (window.electronAPI) {
                           const result = await window.electronAPI.selectFolder();
                           if (result.success && result.path) {
-                            setScreenRecordPath(result.path);
+                            pathPreferences.edit('screenRecordPath', result.path);
+                            void pathPreferences.flush();
                           }
                         }
                       }}
@@ -2602,7 +2525,7 @@ function App() {
                     <button
                       onClick={async () => {
                         if (window.electronAPI) {
-                          let targetPath = screenRecordPath;
+                          let targetPath = pathPreferences.value('screenRecordPath');
                           if (!targetPath) {
                             const userDataResult = await window.electronAPI.getUserDataPath();
                             targetPath = userDataResult.success ? `${userDataResult.path}/screenrecord` : '';
@@ -2626,12 +2549,11 @@ function App() {
                     <span className={`font-medium ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("巡检保存路径")}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
+                    <PathPreferenceInput
                       type="text"
                       id="inspectionPath"
                       aria-label={tr('巡检报告保存位置')}
-                      value={inspectionPath}
-                      onChange={(e) => setInspectionPath(e.target.value)}
+                      preferences={pathPreferences} pathKey="inspectionPath"
                       placeholder={tr("默认: %APPDATA%/adb-workbench/inspection/")}
                       className={`flex-1 border text-sm rounded-lg p-2.5 ${isDarkTheme(t) ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                     />
@@ -2640,7 +2562,8 @@ function App() {
                         if (window.electronAPI) {
                           const result = await window.electronAPI.selectFolder();
                           if (result.success && result.path) {
-                            setInspectionPath(result.path);
+                            pathPreferences.edit('inspectionPath', result.path);
+                            void pathPreferences.flush();
                           }
                         }
                       }}
@@ -2650,7 +2573,7 @@ function App() {
                     <button
                       onClick={async () => {
                         if (window.electronAPI) {
-                          let targetPath = inspectionPath;
+                          let targetPath = pathPreferences.value('inspectionPath');
                           if (!targetPath) {
                             const userDataResult = await window.electronAPI.getUserDataPath();
                             targetPath = userDataResult.success ? `${userDataResult.path}/inspection` : '';
@@ -2674,12 +2597,11 @@ function App() {
                     <span className={`font-medium ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("性能导出保存路径")}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
+                    <PathPreferenceInput
                       type="text"
                       id="performancePath"
                       aria-label={tr('性能报告保存位置')}
-                      value={performancePath}
-                      onChange={(e) => setPerformancePath(e.target.value)}
+                      preferences={pathPreferences} pathKey="performancePath"
                       placeholder={tr("默认: %APPDATA%/adb-workbench/performance-monitor/")}
                       className={`flex-1 border text-sm rounded-lg p-2.5 ${isDarkTheme(t) ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                     />
@@ -2688,7 +2610,8 @@ function App() {
                         if (window.electronAPI) {
                           const result = await window.electronAPI.selectFolder();
                           if (result.success && result.path) {
-                            setPerformancePath(result.path);
+                            pathPreferences.edit('performancePath', result.path);
+                            void pathPreferences.flush();
                           }
                         }
                       }}
@@ -2698,7 +2621,7 @@ function App() {
                     <button
                       onClick={async () => {
                         if (window.electronAPI) {
-                          let targetPath = performancePath;
+                          let targetPath = pathPreferences.value('performancePath');
                           if (!targetPath) {
                             const userDataResult = await window.electronAPI.getUserDataPath();
                             targetPath = userDataResult.success ? `${userDataResult.path}/performance-monitor` : '';
@@ -2723,12 +2646,11 @@ function App() {
                     <span className={`font-medium ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("任务中心保存路径")}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
+                    <PathPreferenceInput
                       type="text"
                       id="taskCenterPath"
                       aria-label={tr('任务产物保存位置')}
-                      value={taskCenterPath}
-                      onChange={(e) => setTaskCenterPath(e.target.value)}
+                      preferences={pathPreferences} pathKey="taskCenterPath"
                       placeholder={tr("默认: %APPDATA%/adb-workbench/task-center-artifacts/")}
                       className={`flex-1 border text-sm rounded-lg p-2.5 ${isDarkTheme(t) ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                     />
@@ -2737,7 +2659,8 @@ function App() {
                         if (window.electronAPI) {
                           const result = await window.electronAPI.selectFolder();
                           if (result.success && result.path) {
-                            setTaskCenterPath(result.path);
+                            pathPreferences.edit('taskCenterPath', result.path);
+                            void pathPreferences.flush();
                           }
                         }
                       }}
@@ -2747,7 +2670,7 @@ function App() {
                     <button
                       onClick={async () => {
                         if (window.electronAPI) {
-                          let targetPath = taskCenterPath;
+                          let targetPath = pathPreferences.value('taskCenterPath');
                           if (!targetPath) {
                             const userDataResult = await window.electronAPI.getUserDataPath();
                             targetPath = userDataResult.success ? `${userDataResult.path}/task-center-artifacts` : '';
@@ -2772,12 +2695,11 @@ function App() {
                     <span className={`font-medium ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("质量中心保存路径")}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
+                    <PathPreferenceInput
                       type="text"
                       id="qualityCenterPath"
                       aria-label={tr('质量报告保存位置')}
-                      value={qualityCenterPath}
-                      onChange={(e) => setQualityCenterPath(e.target.value)}
+                      preferences={pathPreferences} pathKey="qualityCenterPath"
                       placeholder={tr("默认: %APPDATA%/adb-workbench/quality-center/")}
                       className={`flex-1 border text-sm rounded-lg p-2.5 ${isDarkTheme(t) ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                     />
@@ -2786,7 +2708,8 @@ function App() {
                         if (window.electronAPI) {
                           const result = await window.electronAPI.selectFolder();
                           if (result.success && result.path) {
-                            setQualityCenterPath(result.path);
+                            pathPreferences.edit('qualityCenterPath', result.path);
+                            void pathPreferences.flush();
                           }
                         }
                       }}
@@ -2796,7 +2719,7 @@ function App() {
                     <button
                       onClick={async () => {
                         if (window.electronAPI) {
-                          let targetPath = qualityCenterPath;
+                          let targetPath = pathPreferences.value('qualityCenterPath');
                           if (!targetPath) {
                             const userDataResult = await window.electronAPI.getUserDataPath();
                             targetPath = userDataResult.success ? `${userDataResult.path}/quality-center` : '';
@@ -2936,13 +2859,7 @@ function App() {
                           onConfirm: async () => {
                           setCustomThemes([]);
                           setCurrentTheme('default');
-                          setScreenshotPath('');
-                          setScreenRecordPath('');
-                          // 重置巡检保存路径
-                          setInspectionPath('');
-                          setPerformancePath('');
-                          setTaskCenterPath('');
-                          setQualityCenterPath('');
+                          for (const key of Object.keys(paths)) pathPreferences.edit(key, '');
                           setScrcpySettings({
                             screenOff: false,
                             stayAwake: true,
@@ -2954,13 +2871,7 @@ function App() {
                           localStorage.setItem('autoUpdateEnabled', 'true');
                           if (window.electronAPI) {
                             await window.electronAPI.saveCustomThemes([]);
-                            await window.electronAPI.saveScreenshotPath('');
-                            await window.electronAPI.saveScreenRecordPath('');
-                            // 同步清空巡检保存路径
-                            await window.electronAPI.saveInspectionPath('');
-                            await window.electronAPI.savePerformancePath('');
-                            await window.electronAPI.saveTaskCenterPath('');
-                            await window.electronAPI.saveQualityCenterPath('');
+                            if (!await pathPreferences.flush()) return;
                             await window.electronAPI.saveSettingsPatch?.({ taskCenterOnboarding: null });
                           }
                           clearConfirmSuppressionMemory();

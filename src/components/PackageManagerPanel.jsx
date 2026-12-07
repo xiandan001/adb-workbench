@@ -2,20 +2,15 @@ import { tr, useLocale } from '../shared/i18n';
 import { canUseMembershipFeature } from '../shared/membershipEntitlements';
 // App 包管理增强面板：保留安装/推送/浏览，并新增应用列表、详情和会员操作。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   CheckCircle2,
   CheckSquare,
   ClipboardCheck,
-  ChevronRight,
-  Copy,
   Database,
   Download,
   Eye,
   EyeOff,
-  File,
-  Folder,
   FolderOpen,
   Info,
   Lock,
@@ -33,6 +28,7 @@ import {
 } from 'lucide-react';
 import DangerConfirmModal from './DangerConfirmModal';
 import SelectMenu from './SelectMenu';
+import DeviceFileBrowser from './DeviceFileBrowser';
 import { acceptsPackagePath, harmonyPackages, launchEntryValue, selectedLaunchEntry } from '../shared/packagePlatform';
 import { isConfirmSuppressed, rememberConfirmSuppressed } from '../shared/confirmMemory';
 import { isDarkTheme } from '../shared/theme';
@@ -86,6 +82,8 @@ function PackageManagerPanel({
   apkBrowserPath,
   apkBrowserItems,
   apkBrowserLoading,
+  apkBrowserLoaded,
+  apkBrowserError,
   operationLoading
 }) {
   const locale = useLocale();
@@ -122,8 +120,16 @@ function PackageManagerPanel({
   });
   const showToastRef = useRef(showToast);
   const detailRequestRef = useRef(0);
+  const listRequestRef = useRef(0);
+  const targetEpoch = useRef(0);
+  const generation = device.generation;
   const onlineRef = useRef(isOnline);
   const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    setPackages([]); setSelectedPackage(null); setDetail(null); setPermissions([]);
+    setConfirmDialog(null); setDetailLoading(false); setLoadingPackages(false);
+    return () => { targetEpoch.current++; listRequestRef.current++; detailRequestRef.current++; };
+  }, [device.id, generation, isOnline]);
 
   const reportFailure = useCallback((message) => {
     setOperationError(message);
@@ -208,9 +214,11 @@ function PackageManagerPanel({
 
   const loadPackages = useCallback(async () => {
     if (!window.electronAPI?.packageList || !isOnline) return;
+    const ticket = ++listRequestRef.current;
     setLoadingPackages(true);
     try {
       const res = await window.electronAPI.packageList({ deviceId: device.id });
+      if (ticket !== listRequestRef.current) return;
       if (res.ok) {
         setPackages(res.packages || []);
         setCapabilities(res.capabilities || null);
@@ -218,15 +226,15 @@ function PackageManagerPanel({
         reportFailure(tr("应用列表加载失败：{0}", { 0: res.error || tr("未知错误") }));
       }
     } catch (error) {
-      reportFailure(tr("应用列表加载异常：{0}", { 0: error.message }));
+      if (ticket === listRequestRef.current) reportFailure(tr("应用列表加载异常：{0}", { 0: error.message }));
     } finally {
-      setLoadingPackages(false);
+      if (ticket === listRequestRef.current) setLoadingPackages(false);
     }
   }, [device.id, isOnline, reportFailure]);
 
   useEffect(() => {
     loadPackages();
-  }, [loadPackages]);
+  }, [loadPackages, generation]);
 
   const selectPackage = async (pkg) => {
     setSelectedPackage(pkg);
@@ -256,13 +264,20 @@ function PackageManagerPanel({
 
   const runPackageAction = async (key, label, action, refresh = true) => {
     if (!selectedPackage || !onlineRef.current || !requireVip()) return;
+    const epoch = targetEpoch.current;
+    const selection = detailRequestRef.current;
     setActionLoading(key);
     try {
       const res = await action(selectedPackage.packageName);
+      if (epoch !== targetEpoch.current) return;
       if (res.ok) {
         showToast?.(tr("{0}完成", { 0: label }));
         if (refresh) await loadPackages();
-        if (selectedPackage) await selectPackage(selectedPackage);
+        if (selection === detailRequestRef.current && mountedRef.current) {
+          if (key === 'uninstall') {
+            detailRequestRef.current++; setSelectedPackage(null); setDetail(null); setPermissions([]); setDetailLoading(false);
+          } else await selectPackage(selectedPackage);
+        }
       } else {
         reportFailure(tr("{0}失败：{1}", { 0: label, 1: res.error || tr("未知错误") }));
       }
@@ -323,13 +338,15 @@ function PackageManagerPanel({
 
   const loadPermissions = async () => {
     if (!selectedPackage || !isOnline || !requireVip()) return;
+    const selection = detailRequestRef.current;
     setActionLoading('permissions');
     try {
       const res = await window.electronAPI.packagePermissions({ deviceId: device.id, packageName: selectedPackage.packageName });
+      if (selection !== detailRequestRef.current) return;
       if (res.ok) setPermissions(res.permissions || []);
       else reportFailure(tr("权限读取失败：{0}", { 0: res.error || tr("未知错误") }));
     } catch (error) {
-      reportFailure(tr("权限读取异常：{0}", { 0: error.message }));
+      if (selection === detailRequestRef.current) reportFailure(tr("权限读取异常：{0}", { 0: error.message }));
     } finally {
       setActionLoading('');
     }
@@ -381,8 +398,10 @@ function PackageManagerPanel({
     if (!capability.supported) { reportFailure(capability.reason); return; }
     const selectedNames = Array.from(selectedPackageNames);
     const targetDeviceId = device.id;
+    const epoch = targetEpoch.current;
+    const selection = detailRequestRef.current;
     const execute = async () => {
-      if (!onlineRef.current) {
+      if (!onlineRef.current || epoch !== targetEpoch.current) {
         reportFailure(tr("设备已离线，批量操作未执行。恢复连接后请重新确认。"));
         return false;
       }
@@ -393,7 +412,7 @@ function PackageManagerPanel({
           action, label, packageNames: selectedNames,
           request: (args) => window.electronAPI.packageBatch(args)
         });
-        if (!mountedRef.current) return true;
+        if (!mountedRef.current || epoch !== targetEpoch.current) return true;
         setBatchResult(summary);
         setSelectedPackageNames(new Set(summary.failures.map(item => item.packageName)));
         if (requestError) {
@@ -402,8 +421,9 @@ function PackageManagerPanel({
         }
         showToast?.(tr("{0}完成：成功 {1}，失败 {2}", { 0: label, 1: summary.successCount, 2: summary.failures.length }));
         await loadPackages();
-        if (!mountedRef.current) return true;
+        if (!mountedRef.current || selection !== detailRequestRef.current) return true;
         if (action === 'uninstall' && selectedPackage && summary.items.some(item => item.packageName === selectedPackage.packageName && item.ok)) {
+          detailRequestRef.current++; setDetailLoading(false);
           setSelectedPackage(null);
           setDetail(null);
           setPermissions([]);
@@ -626,83 +646,10 @@ function PackageManagerPanel({
             </div>
           </div>
 
-          <div className={`p-4 rounded-lg border ${isDark ? 'bg-[#202124]/70 border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-            <div className="flex items-center gap-2 mb-3">
-              <Folder size={14} className="text-purple-500" />
-              <span className={`text-sm font-medium ${t.text}`}>{tr("设备文件")}</span>
-              <span className={`ml-auto text-xs font-mono px-2 py-1 rounded select-all ${isDark ? 'bg-[#3E4145] text-[#E8EAED]' : 'bg-slate-100 text-slate-600'}`}>{apkBrowserPath}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(apkBrowserPath);
-                  showToast?.(tr("路径已复制: {0}", { 0: apkBrowserPath }));
-                }}
-                className={`p-1 transition-colors ${isDark ? 'text-[#9AA0A6] hover:text-cyan-400' : 'text-[#9AA0A6] hover:text-emerald-500'}`}
-                title={tr("复制路径")}
-              >
-                <Copy size={14} />
-              </button>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              {(isHarmony ? ['/', '/data/local/tmp'] : ['/', '/system/app', '/system_ext/app', '/data/app']).map(item => (
-                <button key={item} disabled={!isOnline} onClick={() => onBrowsePath?.(item)} className={`px-3 py-2 text-sm border rounded-lg transition-colors disabled:opacity-50 ${t.button.secondary}`}>
-                  {item === '/' ? tr("/ 根目录") : item}
-                </button>
-              ))}
-            </div>
-            <div className={`mt-3 border rounded-lg max-h-48 overflow-y-auto ${isDark ? 'bg-slate-800/50 border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-              {apkBrowserLoading ? (
-                <div className="p-4 text-center text-sm text-[#9AA0A6]">{tr("加载中...")}</div>
-              ) : apkBrowserItems.length === 0 ? (
-                <div className="p-4 text-center text-sm text-[#9AA0A6]">{tr("暂无文件")}</div>
-              ) : (
-                <div className={`divide-y ${isDark ? 'divide-slate-700' : 'divide-slate-100'}`}>
-                  {apkBrowserItems.map((item, index) => (
-                    <div
-                      key={index}
-                      className={`px-3 py-2 flex items-center justify-between cursor-pointer group ${isDark ? 'hover:bg-[#3E4145]' : 'hover:bg-slate-50'}`}
-                      onClick={() => isOnline && item.isDirectory && item.name !== '.' && onBrowsePath?.(item.path)}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {item.name === '.' ? <ArrowLeft size={14} className="text-slate-400" /> : item.name === '..' ? <ArrowLeft size={14} className="text-blue-400" /> : item.isDirectory ? <Folder size={14} className="text-amber-500" /> : <File size={14} className="text-slate-400" />}
-                        <span className={`text-sm truncate ${item.name === '..' ? 'text-blue-500 font-medium' : item.name === '.' ? 'text-slate-400' : t.text}`}>
-                          {item.name === '.' ? tr("当前目录") : item.name === '..' ? tr("上一级目录") : item.name}
-                        </span>
-                      </div>
-                      {!item.isDirectory && item.name !== '.' && item.name !== '..' ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              navigator.clipboard.writeText(item.path);
-                              showToast?.(tr("路径已复制: {0}", { 0: item.path }));
-                            }}
-                            className={`px-2 py-1 text-xs border rounded opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 ${t.button.secondary}`}
-                          >
-                            <Copy size={12} />{tr("复制")}</button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onPullFile?.(item.path);
-                            }}
-                            disabled={!isOnline || isLoading(`pull_${device.id}_${item.path}`)}
-                            className={`px-2 py-1 text-xs border rounded opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 ${t.button.secondary} disabled:opacity-50`}
-                          >
-                            {isLoading(`pull_${device.id}_${item.path}`) ? <RefreshCw size={12} className="animate-spin" /> : <Download size={12} />}{tr("拉取")}</button>
-                        </div>
-                      ) : item.isDirectory ? (
-                        item.name !== '.' && <ChevronRight size={14} className="text-slate-400" />
-                      ) : (
-                        <span className="text-xs text-slate-400">{item.size}</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
+          <DeviceFileBrowser key={JSON.stringify([device.id, generation, isOnline])}
+            theme={t} isOnline={isOnline} isHarmony={isHarmony} path={apkBrowserPath} items={apkBrowserItems}
+            loaded={apkBrowserLoaded} loading={apkBrowserLoading} error={apkBrowserError} showToast={showToast}
+            onBrowsePath={onBrowsePath} onPullFile={onPullFile} isPulling={path => isLoading(`pull_${device.id}_${path}`)} />
         </div>
 
         {packageSearchVisible && (

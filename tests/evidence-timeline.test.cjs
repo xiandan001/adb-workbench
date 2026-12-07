@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createEvidenceTimeline, resolveEvidenceName, readContextLines } = require('../electron/lib/evidence-timeline.cjs');
+const { createEvidenceTimeline, resolveEvidenceName, readContextLines, indexContextLines } = require('../electron/lib/evidence-timeline.cjs');
 
 const prefix = 'evidence/';
 const manifestName = `${prefix}run-result.json`;
@@ -77,4 +77,8 @@ test('evidence names never escape the archive or rely on a basename', () => {
 test('archive line jumps show bounded adjacent evidence, not an arbitrary alternate path', () => {
   assert.deepEqual(readContextLines('一\r\n二\r\n三\r\n四\r\n五\r\n六', 4), { startLine: 2, text: '二\n三\n四\n五\n六' });
   assert.equal(readContextLines('only one', 3), null);
+  const text = Array.from({ length: 1000 }, (_, i) => (i % 7 === 0 ? '' : String(i))).join('\r\n') + '\r\n';
+  const offsets = indexContextLines(text);
+  assert.ok(offsets.length <= 1 + 1000 / 128);
+  for (const line of [1, 127, 128, 129, 650, 999, 1000, 1001]) assert.deepEqual(readContextLines(text, line, offsets), readContextLines(text, line));
 });

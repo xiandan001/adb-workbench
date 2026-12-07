@@ -4,6 +4,7 @@ const { tr } = require('./localization.cjs');
 const { app, shell, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
 const { exportArtifact } = require('./artifact-export.cjs');
 const { artifactDetails, previewArtifact } = require('./artifact-preview.cjs');
 const { prepareTaskComparison, exportTaskComparison } = require('./artifact-comparison.cjs');
@@ -13,13 +14,42 @@ const QUALITY_CENTER_DIR = 'quality-center';
 
 function register(ipcMain) {
   require('./evidence-review.cjs').registerEvidenceReview(ipcMain, { dialog, getMainWindow: () => require('./app-context.cjs').getMainWindow() });
-  ipcMain.handle('artifacts:list', async () => {
+  const sizeSessions = new WeakMap();
+  async function indexedList(event, withSizes) {
+    const frame = event?.senderFrame;
+    const session = withSizes && frame && frame === event.sender?.mainFrame ? { token: randomUUID() } : null;
+    if (session) sizeSessions.set(frame, session);
+    const items = await listArtifacts();
+    if (session && sizeSessions.get(frame) === session) {
+      session.byId = new Map(items.map(item => [item.id, item]));
+      return { items, sizeToken: session.token };
+    }
+    return { items };
+  }
+  ipcMain.handle('artifacts:list', async (event, args) => {
     try {
-      const items = await listArtifacts({ measure: true });
-      return { ok: true, items };
+      return { ok: true, ...await indexedList(event, args?.deferSizes === true) };
     } catch (error) {
       return { ok: false, error: error.message, items: [] };
     }
+  });
+
+  ipcMain.handle('artifacts:measureSizes', async (event, args) => {
+    const frame = event?.senderFrame, session = frame && sizeSessions.get(frame);
+    const current = () => frame === event?.sender?.mainFrame && session === sizeSessions.get(frame);
+    if (!session?.byId || !current() || !args || args.token !== session.token || !Array.isArray(args.ids) ||
+      args.ids.length > 32 || !args.ids.length || args.ids.some(id => !session.byId.has(id))) return { ok: false };
+    const ids = [...new Set(args.ids)], sizes = [];
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
+      while (current() && cursor < ids.length) {
+        const id = ids[cursor++];
+        let bytes = null;
+        try { bytes = (await artifactDetails(session.byId.get(id))).sizeBytes; } catch { /* Keep unknown distinct from zero. */ }
+        sizes.push({ id, bytes });
+      }
+    }));
+    return current() ? { ok: true, sizes } : { ok: false };
   });
 
   ipcMain.handle('artifacts:openPath', async (event, targetPath) => {
@@ -41,7 +71,7 @@ function register(ipcMain) {
   ipcMain.handle('artifacts:delete', async (event, args) => {
     try {
       const result = await deleteArtifacts(args);
-      return { ok: true, ...result, items: await listArtifacts({ measure: true }) };
+      return { ok: true, ...result, ...await indexedList(event, true) };
     } catch (error) {
       return { ok: false, error: error.message, deleted: [], failed: [] };
     }
@@ -83,7 +113,7 @@ function register(ipcMain) {
   });
 }
 
-async function listArtifacts({ measure = false } = {}) {
+async function listArtifacts() {
   const settings = readSettings();
   const userData = app.getPath('userData');
   const buckets = [];
@@ -104,20 +134,9 @@ async function listArtifacts({ measure = false } = {}) {
   ])));
   buckets.push(...await scanReproduction());
 
-  const items = buckets
+  return buckets
     .filter(Boolean)
     .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
-  // Bound concurrent filesystem work, but never hide older results from search/delete/export.
-  if (!measure) return items;
-  let cursor = 0;
-  await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
-    while (cursor < items.length) {
-      const item = items[cursor++];
-      try { item.sizeBytes = (await artifactDetails(item)).sizeBytes; }
-      catch { item.sizeBytes = null; }
-    }
-  }));
-  return items;
 }
 
 async function scanTroubleshooting(baseDir) {
@@ -218,7 +237,8 @@ async function scanPerformance(baseDirs) {
         deletePath: file,
         reportPath: isReport ? file : '',
         summaryPath: isReport ? '' : file,
-        artifactCount: 1
+        artifactCount: 1,
+        sizeBytes: stat?.size ?? null
       });
     }
   }

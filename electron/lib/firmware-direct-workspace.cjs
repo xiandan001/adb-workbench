@@ -4,7 +4,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { tr } = require('./localization.cjs');
 const { createFirmwareDirectFlow } = require('./firmware-direct-flow.cjs');
 const { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
-  prepareMtkQuickReview, stageMtkQuickReview } = require('./firmware-direct-receipt.cjs');
+  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview } = require('./firmware-direct-receipt.cjs');
 const { preflightFirmware } = require('./firmware-preflight.cjs');
 const { acceptedFlashProfiles } = require('./firmware-direct-profiles.cjs');
 const { parseAdbDeviceRows } = require('./adb-device-parser.cjs');
@@ -184,7 +184,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     ownerFor, getOwnerFrame, toolRoot, toolRoots, prepareTool, canStart, isWindows,
     profiles = acceptedFlashProfiles, ask = require('./app-message-dialog.cjs').ask,
     backend, targetProvider, firmware = { preflightFirmware, prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware,
-      prepareStagedDirectFirmware, prepareMtkQuickReview, stageMtkQuickReview },
+      prepareStagedDirectFirmware, prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview },
     runAdb = require('./adb-runtime.cjs').runAdb, createFlow = createFirmwareDirectFlow,
     resolveMtkPort = queryMtkPortHistory, windowsMtkPorts = listMtkPortReservations, toolsIdle = nativeFlashToolsIdle, mtkBindings, rkBindings,
   } = options;
@@ -199,6 +199,10 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
   const toolChecks = new Map();
   const coldMtkObservations = new WeakMap();
   const onePass = typeof firmware.preflightFirmware === 'function' && typeof firmware.prepareStagedDirectFirmware === 'function';
+  const rkApprovals = new WeakMap();
+  const rkProfiles = profiles.filter(profile => profile.platform === 'rk');
+  const fastRk = isWindows && onePass && typeof firmware.prepareRkQuickReview === 'function' && rkProfiles.length > 0 &&
+    rkProfiles.every(profile => profile.product && profile.mode === 'upgrade' && sessionReviewProfile(profile));
   const mtkProfiles = profiles.filter(profile => profile.platform === 'mtk');
   const fastMtk = isWindows && mtkProfiles.length > 0 && mtkProfiles.every(autoPowerOnProfile) &&
     typeof firmware.prepareMtkQuickReview === 'function' && typeof firmware.stageMtkQuickReview === 'function';
@@ -209,19 +213,45 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     reviewRequests.delete(platform);
   }
   const ownsSessionReview = (platform, review) => sessionReviews.get(platform) === review &&
-    selections.get(platform) === review.selection && getOwnerFrame() === review.selection.frame;
+    selections.get(platform) === review.selection && !review.owner?.isDestroyed?.() && getOwnerFrame() === review.selection.frame;
   function sessionReviewForArm(platform, firmwareId, mode, frame, owner) {
     const review = sessionReviews.get(platform);
     return review && review.selection.id === firmwareId && review.selection.frame === frame && review.owner === owner &&
-      (review.quick ? review.modes.has(mode) : review.approvedMode === mode) &&
+      (review.quick || review.rkDeferred ? review.modes.has(mode) : review.approvedMode === mode) &&
       ownsSessionReview(platform, review) ? review : null;
   }
-  const authorizedPlan = plan => !plan.sessionReview ||
-    (ownsSessionReview(plan.platform, plan.sessionReview) &&
-      (plan.sessionReview.quick ? plan.quickConfirmed === true : plan.sessionReview.approvedMode === plan.mode));
+  function authorizedPlan(plan) {
+    const review = plan.sessionReview;
+    if (!review) return true;
+    if (!ownsSessionReview(plan.platform, review)) return false;
+    if (review.rkDeferred) {
+      const approval = rkApprovals.get(plan);
+      return !!approval && approval.mode === plan.mode && review.modes.get(plan.mode) === plan.profile &&
+        approval.receipt === plan.receipt && approval.sha256 === plan.receipt.sha256 &&
+        approval.contentSha256 === plan.receipt.contentSha256;
+    }
+    return review.quick ? plan.quickConfirmed === true : review.approvedMode === plan.mode;
+  }
   async function unchangedReview(review) {
     try { return await firmware.revalidateDirectFirmware(review.receipt) === true; }
     catch { return false; }
+  }
+  const unchangedRkSource = plan => !plan.sessionReview?.rkDeferred || unchangedReview(plan.sessionReview);
+  function askFirmwareTrust(receipt, profile, mode, digest) {
+    return ask({
+      type: 'warning', title: tr('核对本次固件'),
+      message: tr('仅核对当前文件与所选模式，不会开始刷机。结构检查无法验证固件来源，请确认它来自可信渠道。'),
+      detail: [
+        tr('板卡：{0}', { 0: profile.board }),
+        tr('固件：{0}', { 0: path.basename(receipt.path) }),
+        tr('刷机模式：{0}', { 0: modeLabels[mode]() }),
+        tr('整包指纹（SHA-256）：{0}', { 0: digest.toLowerCase() }),
+        ...(mode === formatMode ? [tr('格式化后下载会先清除存储，可能影响设备配置和校准数据。')]
+          : mode === 'firmware-upgrade' ? [tr('固件升级可能改写分区并清除数据，请先备份。')] : []),
+      ].join('\n'),
+      buttons: [tr('取消'), tr('确认本次固件')], defaultId: 0, cancelId: 0,
+      checkboxLabel: tr('我确认固件来自可信渠道，适用于此板卡和所选刷机模式'),
+    });
   }
   function stopValidation(platform) {
     const validation = validations.get(platform);
@@ -372,7 +402,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         const source = sessionReview ? sessionReview.receipt.path : filePath;
         let structure;
         try {
-          structure = quick ? sessionReview.receipt : onePass ? await firmware.preflightFirmware(platform, source)
+          structure = quick || sessionReview?.rkDeferred ? sessionReview.receipt : onePass ? await firmware.preflightFirmware(platform, source)
             : await firmware.prepareDirectFirmware(platform, source, { signal });
         } catch (error) { return fail(preparationFailure(error?.code)); }
         if (!structure || structure.ok === false) return fail(preparationFailure(structure?.code));
@@ -424,18 +454,29 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
           onPreparation?.('staging-firmware', 0);
           let lastPercent = 0;
           try {
-            preparedCopy = await firmware.prepareStagedDirectFirmware(platform, source, { signal, onProgress: ({ copiedBytes, totalBytes }) => {
+            preparedCopy = await firmware.prepareStagedDirectFirmware(platform, source, { signal,
+              ...(sessionReview?.rkDeferred ? { expectedSource: sessionReview.receipt } : {}), onProgress: ({ copiedBytes, totalBytes }) => {
               if (!(totalBytes > 0)) return;
               const progress = Math.max(0, Math.min(100, Math.floor(copiedBytes / totalBytes * 100)));
               if (progress > lastPercent) { lastPercent = progress; onPreparation?.('staging-firmware', progress); }
             } });
-          } catch (error) { return fail(preparationFailure(error?.code)); }
+          } catch (error) {
+            if (error?.code === 'firmware-changed' && sessionReview?.rkDeferred && ownsSessionReview(platform, sessionReview)) {
+              invalidateSessionReview(platform);
+            }
+            return fail(preparationFailure(error?.code));
+          }
           const sealed = preparedCopy?.firmware;
           let code = !sealed ? 'flash-firmware-unavailable'
             : sealed.chip !== profile.chip || profile.project && sealed.project !== profile.project ? 'flash-firmware-changed'
               : !sessionReview && !digestMatches(profile, sealed) ? 'flash-firmware-content-unverified' : null;
-          if (!code && sessionReview && (sealed.sha256 !== sessionReview.receipt.sha256 ||
-            !await unchangedReview(sessionReview) || !authorizedPlan(plan))) code = 'flash-firmware-changed';
+          if (!code && sessionReview?.rkDeferred) {
+            if (!isHash(sealed.sha256) || !isHash(sealed.contentSha256) || !sealed.path ||
+              path.resolve(sealed.path).toLowerCase() === path.resolve(source).toLowerCase() ||
+              sealed.files?.length !== 1 || sealed.files[0]?.path !== sealed.path || !sealed.files[0].identity ||
+              !await unchangedReview(sessionReview) || !ownsSessionReview(platform, sessionReview)) code = 'flash-firmware-changed';
+          } else if (!code && sessionReview && (sealed.sha256 !== sessionReview.receipt.sha256 ||
+              !await unchangedReview(sessionReview) || !authorizedPlan(plan))) code = 'flash-firmware-changed';
           if (code) {
             await preparedCopy?.release?.();
             if (code === 'flash-firmware-changed' && sessionReview && ownsSessionReview(platform, sessionReview)) invalidateSessionReview(platform);
@@ -443,6 +484,26 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
           }
         }
         return Object.assign(plan, { receipt: preparedCopy?.firmware || structure, preparedCopy });
+      },
+      async reviewSealedRk(plan, { owner, signal }) {
+        const { sessionReview: review, receipt, profile, mode } = plan;
+        const current = () => !signal.aborted && owner === getOwnerFrame() && canStart() &&
+          ownsSessionReview('rk', review) && review.modes.get(mode) === profile;
+        const check = async () => {
+          if (!current()) return cancelled();
+          const intact = await unchangedReview(review) && await firmware.revalidateDirectFirmware(receipt);
+          if (!current()) return cancelled();
+          if (intact) return null;
+          invalidateSessionReview('rk');
+          return fail('flash-firmware-changed');
+        };
+        const before = await check();
+        if (before || !current()) return before || cancelled();
+        const answer = await askFirmwareTrust(receipt, profile, mode, receipt.contentSha256);
+        const after = await check();
+        if (after || !current() || answer?.response !== 1 || answer.checkboxChecked !== true) return after || cancelled();
+        rkApprovals.set(plan, { receipt, mode, sha256: receipt.sha256, contentSha256: receipt.contentSha256 });
+        return { ok: true };
       },
       async scan(plan, { signal, fresh = false }) {
         const targets = getTargets();
@@ -494,7 +555,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         (Boolean(plan.profile.product) || sameSerial(anchor.serial, target.serial) ||
           sameSerial(anchor.serial, plan.profile.bootSerial) && sameSerial(target.serial, plan.profile.usb.serial)),
       async confirm(plan, target, { owner, signal }) {
-        if (signal.aborted || owner !== getOwnerFrame()) return false;
+        if (signal.aborted || owner !== getOwnerFrame() || plan.sessionReview?.rkDeferred && !authorizedPlan(plan)) return false;
         const dangerous = plan.mode === formatMode;
         const coldMtk = plan.coldStart && plan.platform === 'mtk';
         const quick = plan.sessionReview?.quick === true;
@@ -531,7 +592,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         const confirmed = !signal.aborted && owner === getOwnerFrame() && answer?.response === 1 &&
           (!checkboxLabel || answer.checkboxChecked === true);
         if (quick && confirmed) plan.quickConfirmed = ownsSessionReview(plan.platform, plan.sessionReview);
-        return quick ? plan.quickConfirmed === true : confirmed;
+        return quick ? plan.quickConfirmed === true : confirmed && (!plan.sessionReview?.rkDeferred || authorizedPlan(plan));
       },
       async stage(plan, context) {
         if (plan.sessionReview?.quick) {
@@ -554,6 +615,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         return staged;
       },
       validate: async (plan, staged) => authorizedPlan(plan) && staged.firmware.sha256 === plan.receipt.sha256 &&
+        (!plan.sessionReview?.rkDeferred || staged.firmware === plan.receipt && await unchangedRkSource(plan)) &&
         await firmware.revalidateDirectFirmware(staged.firmware) && authorizedPlan(plan),
       async armVendor(plan, anchor, staged, context) {
         let autoTargetPresent = false;
@@ -616,21 +678,21 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         const checked = await backend.prepareRk({
           tool: plan.tool, firmware: staged.firmware, target,
           scanTarget: () => scanQualifiedRk(plan, target.location),
-          beforeRamBoot: async () => authorizedPlan(plan) && await context.beforeDispatch() && await toolsIdle() && authorizedPlan(plan),
+          beforeRamBoot: async () => authorizedPlan(plan) && await context.beforeDispatch() && await toolsIdle() &&
+            (!plan.sessionReview?.rkDeferred || await unchangedRkSource(plan) && await firmware.revalidateDirectFirmware(staged.firmware)) &&
+            authorizedPlan(plan),
         });
         if (!checked?.ok) return { transferCompleted: false, code: 'flash-rk-storage-unverified' };
         return backend.write({ platform: 'rk', tool: plan.tool, target: checked.target, firmware: staged.firmware, options }, {
           ...context, async beforeDispatch() {
             if (!authorizedPlan(plan) || !await context.beforeDispatch(checked.target) || !await toolsIdle() ||
+                !await unchangedRkSource(plan) ||
                 !await firmware.revalidateDirectFirmware(staged.firmware) || !authorizedPlan(plan)) return false;
             context.onWriteStart();
             return true;
           },
         });
       },
-      verify: (plan, candidate) => verifyBoot(plan, candidate, {
-        queryUsb: () => getTargets().queryDirectUsb(), runAdb, retries: plan.sessionReview || plan.profile.boot ? 55 : 18,
-      }),
     },
   });
   const enabledModes = platform => isWindows ? trustedModes(profiles, platform) : [];
@@ -644,6 +706,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
       ...(modes.some(mode => requiresSessionReview(platform, mode)) ? { sessionReviewRequired: true } : {}),
       ...(platform === 'mtk' && profiles.some(profile => modes.includes(profile.mode) && autoPowerOnProfile(profile)) ? { mtkAutoPowerOn: true } : {}),
       ...(platform === 'mtk' && fastMtk && modes.length ? { mtkFastReview: true } : {}),
+      ...(platform === 'rk' && fastRk && modes.length ? { rkFastReview: true } : {}),
       ...(tool ? { toolReady: tool.ok === true } : {}),
       ...(bindingsFor(platform) ? { savedTarget: display } : {}), ...flow.status(platform) };
   };
@@ -677,7 +740,9 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     owner.once?.('closed', close);
     try {
       const quick = platform === 'mtk' && fastMtk;
+      const rkDeferred = platform === 'rk' && fastRk;
       const receipt = quick ? await firmware.prepareMtkQuickReview(saved.filePath, { signal: controller.signal })
+        : rkDeferred ? await firmware.prepareRkQuickReview(saved.filePath, { signal: controller.signal })
         : await firmware.prepareDirectFirmware(platform, saved.filePath, { signal: controller.signal });
       if (!stillOwned()) return cancelled();
       if (!receipt || receipt.ok === false) return fail(preparationFailure(receipt?.code));
@@ -696,11 +761,12 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
       if (reviewModes.size) {
         const boards = new Set([...reviewModes.values()].map(profile => profile.board));
         if (boards.size !== 1 || ![...boards][0]) return fail('flash-profile-no-match');
-        if ((!quick && !isHash(receipt.sha256)) || !receipt.path || !Array.isArray(receipt.files) || !receipt.files.length) return fail('flash-firmware-read-failed');
+        if ((!quick && !rkDeferred && !isHash(receipt.sha256)) || !receipt.path || !Array.isArray(receipt.files) || !receipt.files.length ||
+            rkDeferred && (receipt.files.length !== 1 || receipt.files[0]?.path !== receipt.path || !receipt.files[0].identity)) return fail('flash-firmware-read-failed');
         const [board] = boards;
-        sessionReviews.set(platform, { selection: saved, receipt, owner, modes: reviewModes, approvedMode: null, quick });
+        sessionReviews.set(platform, { selection: saved, receipt, owner, modes: reviewModes, approvedMode: null, quick, rkDeferred });
         return { ok: true, reviewRequired: true, modes: [...reviewModes.keys()], board,
-          ...(quick ? { quickReview: true } : { fingerprint: receipt.sha256.toLowerCase() }) };
+          ...(quick || rkDeferred ? { quickReview: true } : { fingerprint: receipt.sha256.toLowerCase() }) };
       }
       if (approved.length) return { ok: true, modes: approved };
       if (!contentMismatch) return fail('flash-profile-no-match');
@@ -723,7 +789,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     if (reviewRequests.has(platform) || flow.active?.()) return fail('flash-busy');
     const review = sessionReviews.get(platform);
     const profile = review?.modes.get(payload.mode);
-    if (review?.selection !== saved || review.owner !== owner || !profile || review.quick) return fail('flash-firmware-review-required');
+    if (review?.selection !== saved || review.owner !== owner || !profile || review.quick || review.rkDeferred) return fail('flash-firmware-review-required');
     const request = Symbol();
     reviewRequests.set(platform, request);
     const stillOwned = () => reviewRequests.get(platform) === request && ownsSessionReview(platform, review) && !flow.active?.();
@@ -741,20 +807,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
       if (before) return before;
       if (!stillOwned()) return cancelled();
       const mode = payload.mode;
-      const answer = await ask({
-        type: 'warning', title: tr('核对本次固件'),
-        message: tr('仅核对当前文件与所选模式，不会开始刷机。结构检查无法验证固件来源，请确认它来自可信渠道。'),
-        detail: [
-          tr('板卡：{0}', { 0: profile.board }),
-          tr('固件：{0}', { 0: path.basename(review.receipt.path) }),
-          tr('刷机模式：{0}', { 0: modeLabels[mode]() }),
-          tr('整包指纹（SHA-256）：{0}', { 0: review.receipt.sha256.toLowerCase() }),
-          ...(mode === formatMode ? [tr('格式化后下载会先清除存储，可能影响设备配置和校准数据。')]
-            : mode === 'firmware-upgrade' ? [tr('固件升级可能改写分区并清除数据，请先备份。')] : []),
-        ].join('\n'),
-        buttons: [tr('取消'), tr('确认本次固件')], defaultId: 0, cancelId: 0,
-        checkboxLabel: tr('我确认固件来自可信渠道，适用于此板卡和所选刷机模式'),
-      });
+      const answer = await askFirmwareTrust(review.receipt, profile, mode, review.receipt.sha256);
       if (!stillOwned()) return cancelled();
       const after = await checkReview();
       if (after) return after;
