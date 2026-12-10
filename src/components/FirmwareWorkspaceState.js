@@ -68,6 +68,49 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
     if (alive.current) setStates(prior => ({ ...prior, [type]: { ...prior[type], ...data } }));
   }, []);
 
+  const updateVerification = useCallback((type, firmwareId, change, expected) => {
+    if (!alive.current) return;
+    setStates(prior => {
+      const file = prior[type]?.file;
+      if (!file || file.firmwareId !== firmwareId || (expected && file.verification?.phase !== expected)) return prior;
+      const verification = typeof change === 'function' ? change(file.verification) : change;
+      return { ...prior, [type]: { ...prior[type], file: { ...file, verification } } };
+    });
+  }, []);
+
+  const verifyPickedFile = useCallback(async (api, type, firmwareId) => {
+    let result;
+    try {
+      result = await api.firmwareDirectValidateFile(type, { firmwareId });
+    } catch { /* Use the same inline failure for a broken IPC connection. */ }
+    if (!alive.current) return;
+    const modes = Array.isArray(result?.modes) ? result.modes : [];
+    let verification;
+    if (result?.ok && result.reviewRequired === true) {
+      const eligible = modes.filter(value => reviewModes[type]?.has(value));
+      const fingerprint = fingerprintOf(result);
+      const quickReview = result.quickReview === true;
+      if (eligible.length && (quickReview || fingerprint) && typeof result.board === 'string' && result.board.trim()) {
+        verification = {
+          phase: 'review-required', modes: eligible, board: result.board, ...(quickReview ? { quickReview: true } : { fingerprint }),
+        };
+      }
+    } else if (result?.ok && modes.length) {
+      verification = { phase: 'passed', modes };
+    }
+    const fingerprint = contentFingerprint(result);
+    verification ??= { phase: 'failed', code: result?.code || 'flash-firmware-read-failed', ...(fingerprint ? { fingerprint } : {}) };
+    updateVerification(type, firmwareId, verification, 'checking');
+    return verification;
+  }, [updateVerification]);
+
+  const adoptFile = useCallback((api, type, file, feedback) => {
+    const validate = file.ok && typeof file.firmwareId === 'string' && file.firmwareId &&
+      typeof api?.firmwareDirectValidateFile === 'function';
+    update(type, { ...feedback, file: validate ? { ...file, verification: { phase: 'checking' } } : file });
+    if (validate) void verifyPickedFile(api, type, file.firmwareId);
+  }, [update, verifyPickedFile]);
+
   const refresh = useCallback(async (type, force = false) => {
     const token = Symbol();
     request.current[type] = token;
@@ -113,12 +156,12 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
       update(platform, { restoringFile: true });
       try {
         const result = await api.firmwareRestoreFile(platform);
-        if (stillCurrent() && result?.fileName) update(platform, { file: result });
+        if (stillCurrent() && result?.fileName) adoptFile(api, platform, result);
       } catch { /* A recent path is optional; the file picker remains available. */ }
       finally { if (stillCurrent()) update(platform, { restoringFile: false }); }
     }, 0);
     return () => clearTimeout(timer);
-  }, [active, busy, platform, update]);
+  }, [active, busy, platform, update, adoptFile]);
 
   function invalidateOtherStatus(type) {
     const other = type === 'rk' ? 'mtk' : 'rk';
@@ -162,42 +205,6 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
       }
       update(type, { error: toolActionError(result, openToolError()) });
     }
-  }
-
-  function updateVerification(type, firmwareId, change, expected) {
-    if (!alive.current) return;
-    setStates(prior => {
-      const file = prior[type]?.file;
-      if (!file || file.firmwareId !== firmwareId || (expected && file.verification?.phase !== expected)) return prior;
-      const verification = typeof change === 'function' ? change(file.verification) : change;
-      return { ...prior, [type]: { ...prior[type], file: { ...file, verification } } };
-    });
-  }
-
-  async function verifyPickedFile(api, type, firmwareId) {
-    let result;
-    try {
-      result = await api.firmwareDirectValidateFile(type, { firmwareId });
-    } catch { /* Use the same inline failure for a broken IPC connection. */ }
-    if (!alive.current) return;
-    const modes = Array.isArray(result?.modes) ? result.modes : [];
-    let verification;
-    if (result?.ok && result.reviewRequired === true) {
-      const eligible = modes.filter(value => reviewModes[type]?.has(value));
-      const fingerprint = fingerprintOf(result);
-      const quickReview = result.quickReview === true;
-      if (eligible.length && (quickReview || fingerprint) && typeof result.board === 'string' && result.board.trim()) {
-        verification = {
-          phase: 'review-required', modes: eligible, board: result.board, ...(quickReview ? { quickReview: true } : { fingerprint }),
-        };
-      }
-    } else if (result?.ok && modes.length) {
-      verification = { phase: 'passed', modes };
-    }
-    const fingerprint = contentFingerprint(result);
-    verification ??= { phase: 'failed', code: result?.code || 'flash-firmware-read-failed', ...(fingerprint ? { fingerprint } : {}) };
-    updateVerification(type, firmwareId, verification, 'checking');
-    return verification;
   }
 
   async function reviewPickedFile(api, type, mode, options) {
@@ -251,10 +258,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
         if (result?.cancelled) {
           if (!states[type]?.file) delete recentRequest.current[type];
         } else if (result?.fileName || result?.filePath || result?.code) {
-          const validate = result.ok && typeof result.firmwareId === 'string' && result.firmwareId &&
-            typeof api?.firmwareDirectValidateFile === 'function';
-          update(type, { feedbackKind: kind, error: '', notice: '', file: validate ? { ...result, verification: { phase: 'checking' } } : result });
-          if (validate) void verifyPickedFile(api, type, result.firmwareId);
+          adoptFile(api, type, result, { feedbackKind: kind, error: '', notice: '' });
         } else {
           update(type, { feedbackKind: kind, notice: '', error: result?.error || tr('固件文件不可访问，请重新选择。') });
         }

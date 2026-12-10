@@ -48,9 +48,10 @@ function stationMatches(expected, actual) {
   return host(expected.host) === host(actual.host) && (expected.mode !== 'udp' || !expected.localPort || expected.localPort === actual.localPort);
 }
 async function runIpQuery(lease, step, signal) {
-  const abort = () => ({ ok:false, stopRun:true, status:'unverified', error:tr('IP Control 连接或对端已改变，请重新核对。') });
-  if (!lease?.isCurrent() || signal?.aborted) return abort();
   const command = compileQuery(step.ipCommandId);
+  const snapshot = (e, status) => [require('./task-protocol-review.cjs').capture(command || {commandId:step.ipCommandId},e,status)];
+  const abort = () => ({ ok:false, stopRun:true, status:'unverified', transactions:snapshot(null,'unverified'), error:tr('IP Control 连接或对端已改变，请重新核对。') });
+  if (!lease?.isCurrent() || signal?.aborted) return abort();
   if (!command) return { ...abort(), error:invalid().message };
   const id = await lease.send(step.id, command.commandId, signal);
   for (let i = 0; i <= 300; i++) {
@@ -60,7 +61,7 @@ async function runIpQuery(lease, step, signal) {
       const verdict = e?.tx && e?.rx && row.writeState === 'written' && row.replyCheck?.status;
       const status = ['pass','fail'].includes(verdict) ? verdict : 'unverified';
       const label = status === 'unverified' ? (e?.ack ? tr('已接收（ACK），未收到最终回包') : tr('未确认设备返回最终结果。')) : status.toUpperCase();
-      return { ok: status === 'pass', status, stopRun:status === 'unverified', error:status === 'pass' ? '' : label,
+      return { ok: status === 'pass', status, transactions:snapshot(e,status), stopRun:status === 'unverified', error:status === 'pass' ? '' : label,
         output:[command.commandId, label, ...['tx','ack','rx'].filter(k => e?.[k]).map(k => k.toUpperCase()+': '+e[k].hex.toUpperCase()),
           ...(Number.isFinite(row?.elapsedMs) ? [row.elapsedMs+' ms'] : [])].join('\n') };
     }

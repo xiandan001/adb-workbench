@@ -85,6 +85,34 @@ test('MTK elevated success finishes promptly without ADB and releases the staged
   assert.equal(f.flow.isProtected(), false);
 });
 
+const rkAutoPlan = () => ({ ok: true, coldStart: true, autoPowerOn: true, profile: { product: 'fixture' } });
+test('RK power-on grants one arrival after an acknowledged empty baseline and never enters target selection', async () => {
+  const f = fixture({ options: { prepare: async () => rkAutoPlan() } });
+  await f.arm('rk', '', { coldStart: true, autoPowerOn: true });
+  assert.equal(f.status('rk').phase, 'waiting');
+  assert.deepEqual(f.confirms, [undefined]);
+  assert.equal((await f.flow.choose('rk', f.status('rk').id, a.id, owner)).ok, false);
+  f.configure([a]); await f.tick();
+  assert.deepEqual(f.writes, [a.id]); assert.equal(f.status('rk').phase, 'written');
+  await f.tick(); assert.equal(f.writes.length, 1);
+});
+
+test('RK power-on rejects an early arrival, duplicate targets, or a target change before write', async () => {
+  for (const scenario of ['baseline', 'while-confirming', 'two-arrivals', 'changed-at-gate']) {
+    let scanning = 0, arrived = false;
+    const f = fixture({ options: {
+      prepare: async () => rkAutoPlan(),
+      confirm: async () => { if (scenario === 'while-confirming') arrived = true; return true; },
+      scan: async () => ({ ok: true, candidates: scenario === 'baseline' ? [a] : !arrived ? [] :
+        scenario === 'two-arrivals' ? [a, b] : scenario === 'changed-at-gate' && ++scanning > 1 ? [b] : [a] }),
+    } });
+    await f.arm('rk', '', { coldStart: true, autoPowerOn: true });
+    arrived = true; await f.tick();
+    assert.equal(f.status('rk').phase, 'failed', scenario);
+    assert.deepEqual(f.writes, [], scenario);
+  }
+});
+
 test('unregistered MTK shows wait before discovery, then protects the exact confirmed vendor session', async () => {
   let vendor, end;
   const f = fixture({ options: {

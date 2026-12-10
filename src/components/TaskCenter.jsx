@@ -561,6 +561,18 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     });
   };
 
+  const openPreparedDraft = () => replaceDraft(async () => {
+    try {
+      const response = await window.electronAPI?.taskPreparedDraft?.();
+      if (!response?.ok || !response.script) { showToast?.(tr('没有可载入的 Agent 草案，或草案已过期。')); return; }
+      const next = { ...cloneScript(response.script), id: 'script-' + crypto.randomUUID() };
+      setSelectedScriptId(next.id); setDraft(next); setSavedFingerprint('');
+      setSavedRun(null); setSelectedDeviceIds([]);
+      setEditorMode('advanced'); setWorkspaceView('editor'); setConfigurationFocus({ key:'targets' });
+      showToast?.(tr('草案已载入编辑器，尚未运行。请核对工位和参数。'));
+    } catch { showToast?.(tr('无法读取草案，请重试。')); }
+  });
+
   const applyQuickTemplate = (templateId, afterApply) => {
     if (templateId === 'external') {
       importStressScript();
@@ -1258,6 +1270,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           onRecord={startRecording}
           recordingGuide={onboardingInteractionActive && onboardingStage === ONBOARDING_STAGES.RECORDING_ENTRY}
           onImport={importStressScript}
+          onPreparedDraft={openPreparedDraft}
           onCreate={createScript}
           onTemplate={applyQuickTemplate}
           onOpenScript={openScriptEditor}
@@ -1436,7 +1449,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           initialError={onboardingLoadError}
         />
       )}
-      {selectedTask && <TaskCenterResultDrawer key={selectedTask.id} task={selectedTask} theme={t} onClose={() => setSelectedTaskId('')} onCancel={cancelTask} onOpenPath={openTaskPath}
+      {selectedTask && <TaskCenterResultDrawer key={selectedTask.id} task={selectedTask} savedRun={history.some(item => item.id === selectedTask.id)} theme={t} onClose={() => setSelectedTaskId('')} onCancel={cancelTask} onOpenPath={openTaskPath}
         onOpenAnalysis={onOpenAnalysis}
         onCompareParent={task => { setComparisonSelection({ beforeId: task.parentTaskId, afterId: task.id }); setSelectedTaskId(''); setComparisonOpen(true); }}
         onRerun={task => { if (task) { setActiveTasks(items => [task, ...items.filter(item => item.id !== task.id)]); setSelectedTaskId(task.id); } }} />}

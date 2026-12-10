@@ -13,8 +13,84 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const smallMp4 = Buffer.from('000000106674797069736f6d00000200', 'hex');
 const sourceId = '12345678-1234-4123-8123-123456789abc';
 const exported = '2026-12-03T05:00:00.000Z';
+const agent = require('../electron/lib/mcp-evidence-review.cjs');
 const metadata = files => ({ version: 1, title: '测试证据', type: 'performance', deviceId: 'device-fixture', exportedAt: exported,
   files: files.map(({ name, text }) => ({ path: name, bytes: Buffer.byteLength(text) })) });
+
+test('MCP offline timeline binds refs to the actual open ZIP; checks CRC/source changes, redacts and never accepts paths', async t => {
+  const root = await fixture(t), output = path.join(root,'first.zip'), second = path.join(root,'second.zip');
+  const log = { name:'evidence/device-timeline.jsonl', text:[0,1,2].map(i=>JSON.stringify({offsetMs:i*50,sourceTime:'host-receipt',
+    text:i === 1 ? '12-07 08:00:00.000  100  200 E AndroidRuntime: FATAL EXCEPTION: main password=secretXYZ' : 'surrounding log '+i})).join('\n') };
+  const legacy = { name:'evidence/device.log', text:'no common clock' };
+  const inner = {schemaVersion:1,title:'synthetic',status:'completed',id:sourceId,deviceId:'device-fixture',startedAt:1,endedAt:3,warnings:[],markers:[],clockBasis:'host-monotonic',
+    files:[log,legacy].map(r=>({name:path.posix.basename(r.name),label:'source',bytes:Buffer.byteLength(r.text),truncated:false}))};
+  const files = [log,legacy,{name:'evidence/manifest.json',text:JSON.stringify(inner)}];
+  const pack = (name, entries)=>fs.writeFile(name,zipBytes([{name:'manifest.json',text:JSON.stringify({...metadata(entries),type:'reproduction'})},...entries]));
+  await pack(output,files); await pack(second,files);
+  let pick=output; const sender=new EventEmitter(), frame={}; sender.mainFrame=frame;
+  const owner={webContents:sender,isDestroyed:()=>false}, ipc=new Map(), ev={sender,senderFrame:frame};
+  registerEvidenceReview({handle:(k,v)=>ipc.set(k,v)},{getMainWindow:()=>owner,dialog:{showOpenDialog:async()=>({canceled:false,filePaths:[pick]})}});
+  const open=()=>ipc.get('artifacts:openEvidencePackage')(ev);
+  const list=args=>agent.call('evidence_timeline',args), detail=args=>agent.call('evidence_event_context',args);
+  assert.equal((await list({})).code,'EVIDENCE_NO_OPEN_PACKAGE');
+  const {review} = await open(); t.after(()=>ipc.get('artifacts:closeEvidencePackage')(ev,{id:review.id}));
+  for (const args of [{path:output},{offset:1},{limit:100000}]) assert.equal((await list(args)).code,'EVIDENCE_INVALID_ARGUMENT');
+  const page=await list({limit:1}); assert.ok(page.ok); assert.equal(page.totalEvents,3); assert.equal(page.nextOffset,1);
+  assert.equal(page.packageRef,review.id); assert.equal(page.unalignedSourceCount,1);
+  const next=await list({packageRef:page.packageRef,offset:1,limit:1});
+  const eventRef=next.events[0].eventRef; assert.ok(eventRef); assert.equal(eventRef,review.timeline.events[1].eventRef);
+  const args = {packageRef:page.packageRef,eventRef};
+  const [excerpt,desktop] = await Promise.all([detail(args),ipc.get('artifacts:readEvidencePackage')(ev,{id:review.id,name:log.name,line:2})]);
+  assert.equal(desktop.ok,true); assert.equal(desktop.highlightedLine,2); assert.ok(desktop.text.includes('secretXYZ'));
+  assert.ok(excerpt.ok); assert.equal(excerpt.event.offsetMs,50); assert.equal(excerpt.before[0].offsetMs,0); assert.equal(excerpt.after[0].offsetMs,100);
+  assert.equal(excerpt.sources[0].line,2); assert.ok(JSON.stringify(excerpt).includes('FATAL EXCEPTION'));
+  assert.ok(!JSON.stringify(excerpt).includes('secretXYZ')); assert.ok(!JSON.stringify(excerpt).includes('device-fixture'));
+  assert.equal((await detail({...args,name:'evidence/device.log'})).code,'EVIDENCE_INVALID_ARGUMENT');
+  await fs.appendFile(output,'changed');
+  assert.equal((await list({packageRef:page.packageRef})).code,'EVIDENCE_PACKAGE_CHANGED');
+  assert.equal((await detail(args)).code,'EVIDENCE_PACKAGE_CHANGED');
+  pick=second; const {review:newReview}=await open(); assert.notEqual(newReview.id,review.id);
+  assert.equal((await detail(args)).code,'EVIDENCE_REFERENCE_EXPIRED');
+  assert.equal((await detail({...args,packageRef:newReview.id})).code,'EVIDENCE_REFERENCE_EXPIRED');
+  sender.emit('destroyed'); assert.equal((await list({})).code,'EVIDENCE_NO_OPEN_PACKAGE');
+});
+
+test('unknown clocks never become event ordering; missing, unanchored and unreadable text stay explicit', async t => {
+  const root=await fixture(t), output=path.join(root,'legacy.zip'), evs=new Map();
+  const logs={name:'evidence/device-timeline.jsonl',text:JSON.stringify({sourceTime:'unmapped',offsetMs:55,text:'old log'})};
+  const video={name:'evidence/video.mp4',text:smallMp4}, id=sourceId;
+  const make=async files=>fs.writeFile(output,zipBytes(files));
+  const member=(rows,type)=>({name:'manifest.json',text:JSON.stringify({...metadata(rows),type})});
+  const inner={schemaVersion:1,id,title:'fixture',deviceId:'device-fixture',startedAt:1,endedAt:2,status:'partial',warnings:[],
+    markers:[{id,note:'freeze',offsetMs:5,at:1,videoOffsetMs:1}],files:[logs,video].map(f=>({name:path.posix.basename(f.name),bytes:Buffer.byteLength(f.text),label:'evidence',truncated:false}))};
+  const rows=[logs,video,{name:'evidence/manifest.json',text:JSON.stringify(inner)}]; await make([member(rows,'reproduction'),...rows]);
+  const sender=new EventEmitter(),frame={};sender.mainFrame=frame;const owner={webContents:sender,isDestroyed:()=>false},event={sender,senderFrame:frame};
+  registerEvidenceReview({handle:(n,fn)=>evs.set(n,fn)},{getMainWindow:()=>owner,dialog:{showOpenDialog:async()=>({canceled:false,filePaths:[output]})}});
+  const open=()=>evs.get('artifacts:openEvidencePackage')(event);
+  const close=async review=>evs.get('artifacts:closeEvidencePackage')(event,{id:review.id});
+  const current=async()=>agent.call('evidence_timeline',{});
+  const detail=(p,e)=>agent.call('evidence_event_context',{packageRef:p.packageRef,eventRef:e.eventRef});
+  let {review}=await open(); t.after(()=>sender.emit('destroyed'));
+  let page=await current();assert.equal(page.partial,true);assert.equal(page.events.length,2);
+  const marker=await detail(page,page.events.find(e=>e.kind==='marker'));
+  assert.deepEqual([marker.ordering,marker.event.timing,marker.event.offsetMs,marker.before,marker.after],['unknown','unknown',null,[],[]]);
+  assert.equal(marker.sources[0].reason,'not_text'); assert.ok(!JSON.stringify(marker).includes(smallMp4.toString('base64')));
+  await close(review);
+  const run={name:'evidence/run-result.json',text:JSON.stringify({schemaVersion:1,status:'failed',startedAt:exported,deviceRuns:[{deviceId:'do-not-disclose',
+    steps:[{id:'s',index:0,type:'rs232Query',label:'test step',detail:'private',status:'failed',endedAt:exported}]}],extraSecret:'DO_NOT_DUMP_RUN_MANIFEST'})};
+  await make([member([run],'task'),run]); ({review}=await open());page=await current();
+  const task=await detail(page,page.events[0]); assert.equal(task.sources[0].reason,'no_anchored_text');
+  assert.ok(!JSON.stringify(task).includes('DO_NOT_DUMP_RUN_MANIFEST'));
+  await close(review);
+  const step=JSON.parse(run.text); step.deviceRuns[0].steps[0].artifact='one.log'; run.text=JSON.stringify(step);
+  const bad={name:'evidence/one.log',text:'DO_NOT_RETURN_DAMAGED_RAW',crc:4};
+  await make([member([run,bad],'task'),run,bad]); ({review}=await open()); page=await current();
+  assert.equal((await detail(page,page.events[0])).code,'EVIDENCE_SOURCE_UNREADABLE');
+  // Navigation to another top-level document releases the old ref immediately.
+  sender.emit('did-start-navigation',{},'replacement',false,true);
+  assert.equal((await current()).code,'EVIDENCE_NO_OPEN_PACKAGE');
+  await close(review);
+});
 
 async function fixture(t) {
   const parent = await fs.realpath(os.tmpdir());

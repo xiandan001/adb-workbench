@@ -1,4 +1,6 @@
-const { tr } = require('./localization.cjs');
+const { tr, withLocale } = require('./localization.cjs');
+const { reviewDescriptions, instructions: reviewInstructions, recoveryAction, scopeTools, logPageSize, isLogPage } = require('./mcp-guidance.cjs');
+const { workerToken, callFirmwareStation } = require('./firmware-mcp-local.cjs');
 // MCP HTTP Server 集成 - 提供 AI 工具接口
 // 该模块启动一个 HTTP 服务器，实现 MCP（Model Context Protocol）协议
 // 通过 log-analyzer / ai-analyze 的 getter/setter 操作共享日志与 AI 状态
@@ -33,6 +35,7 @@ let mcpServerInstance = null;
 let mcpStarting = null;
 let launchCheck = null;
 let mcpEnabled = false;
+let readFirmwareSnapshot = () => null;
 let mcpRevision = 0;
 let mcpExpiryTimer = null;
 const mcpSessions = new Map();
@@ -40,7 +43,17 @@ const mcpAiRequests = new Map();
 // MCP 会话清理定时器需要随服务生命周期启停，避免反复启动/停止后累积 interval。
 let mcpSessionCleanupTimer = null;
 
-function buildMcpTools() {
+function offlineProviders() {
+  const review = require('./mcp-task-review.cjs');
+  return [review.createRunReader(id => require('./task-center.cjs').loadAgentRunReview(id)),
+    require('./mcp-evidence-review.cjs'), require('./mcp-task-draft.cjs'), require('./mcp-protocol-panel.cjs'),
+    require('./mcp-firmware.cjs').createFirmwareReader(platform => readFirmwareSnapshot(platform), Date.now,
+      (op, args) => workerToken() ? callFirmwareStation(op, args) : null),
+    require('./mcp-firmware-prepare.cjs').createFirmwarePreparation()];
+}
+
+function buildMcpTools(providers = offlineProviders()) {
+  const descriptions = reviewDescriptions();
   return [
     {
       name: 'device_list',
@@ -247,7 +260,11 @@ function buildMcpTools() {
       name: 'ai_clear',
       description: tr("清空 AI 分析结果和对话上下文，使下一次分析从头开始。"),
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }
-    }
+    },
+    ...providers.flatMap(provider => provider.tools.map(tool => {
+      const [title, description] = descriptions[tool.name];
+      return { ...tool, title, description, annotations: { ...tool.annotations, title } };
+    })),
   ];
 }
 
@@ -541,15 +558,34 @@ async function callMcpTool(name, args, signal) {
 }
 
 function startMcpHttpServer() {
-  const tools = buildMcpTools();
+  const providers = offlineProviders(), toolNames = new Set(buildMcpTools(providers).map(tool => tool.name));
+  const offline = new Map(providers.flatMap(p => p.tools.map(tool => [tool.name,p])));
+  const firmwarePreparation = offline.get('firmware_prepare');
 
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
+  // The listening socket can inherit the locale of the IPC call that started it.
+  const server = http.createServer((req, res) => withLocale(undefined, () => handleRequest(req, res)));
+  server.once('close', () => firmwarePreparation?.dispose?.());
+  async function handleRequest(req, res) {
+    const port = req.socket?.localPort || mcpPort;
+    const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+    const origin = req.headers.origin;
+    // Bind both Host and browser Origin to this listener. Native clients normally omit Origin.
+    if (!hosts.includes(req.headers.host) || (origin !== undefined && !hosts.some(host => origin === 'http://' + host))) {
+      res.statusCode = 403; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(jsonRpcError(null, -32000, 'Untrusted origin'))); return;
+    }
+    let url;
+    try { url = new URL(req.url ?? '/', 'http://' + hosts[0]); }
+    catch { res.statusCode = 400; res.end(); return; }
+    if (origin) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version');
+    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
 
-    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    if (req.method === 'OPTIONS') { res.statusCode = ['/mcp','/health','/mcp/config'].includes(url.pathname) ? 204 : 404; res.end(); return; }
+    if (url.pathname === '/mcp' && /^Bearer\s+veylo-review-/i.test(req.headers.authorization || '')) {
+      res.statusCode = 403; res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify(jsonRpcError(null,-32000,'Remove the obsolete dedicated review credential before using the unified MCP endpoint'))); return;
+    }
 
     if (req.method === 'GET' && url.pathname === '/health') {
       res.setHeader('Content-Type', 'application/json');
@@ -565,7 +601,21 @@ function startMcpHttpServer() {
     }
 
     if (url.pathname === '/mcp') {
+      const requestedScope = url.searchParams.getAll('scope');
+      const scope = requestedScope[0] ?? null;
+      if (requestedScope.length > 1 || scope !== null && !Object.hasOwn(scopeTools, scope)) {
+        res.statusCode = 400; res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(jsonRpcError(null, -32602, 'Invalid MCP scope'))); return;
+      }
+      const sid = req.headers['mcp-session-id'];
+      const session = mcpSessions.get(sid);
+      if (sid && (!session || session.scope !== scope)) {
+        res.statusCode = 404; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(jsonRpcError(null, -32001, 'Unknown MCP session'))); return;
+      }
       if (req.method === 'POST') {
+        if ((req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
+          res.statusCode = 415; res.end(); return;
+        }
         let body;
         try { body = await readJsonBody(req, 2 * 1024 * 1024); } catch {
           res.statusCode = 400;
@@ -573,18 +623,24 @@ function startMcpHttpServer() {
           res.end(JSON.stringify(jsonRpcError(null, -32700, 'Parse error')));
           return;
         }
+        if (!body || Array.isArray(body) || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
+          res.statusCode = 400; res.setHeader('Content-Type','application/json');
+          res.end(JSON.stringify(jsonRpcError(null,-32600,'Invalid request'))); return;
+        }
         const id = body.id ?? null;
 
         if (body.method === 'initialize') {
           const sessionId = randomUUID();
-          mcpSessions.set(sessionId, { createdAt: Date.now() });
+          const version = body.params?.protocolVersion === MCP_PROTOCOL_VERSION ? MCP_PROTOCOL_VERSION : '2025-06-18';
+          mcpSessions.set(sessionId, { createdAt: Date.now(), version, scope });
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/json');
           res.setHeader('Mcp-Session-Id', sessionId);
           res.end(JSON.stringify(jsonRpcResult(id, {
-            protocolVersion: MCP_PROTOCOL_VERSION,
+            protocolVersion: version,
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION }
+            serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
+            instructions: reviewInstructions(scope)
           })));
           return;
         }
@@ -600,6 +656,15 @@ function startMcpHttpServer() {
           res.end(JSON.stringify(jsonRpcResult(id, {}))); return;
         }
         if (body.method === 'tools/list') {
+          let tools = buildMcpTools(providers);
+          if (scope) tools = tools.filter(tool => scopeTools[scope].includes(tool.name));
+          else tools = tools.filter(tool => tool.name !== 'firmware_flash' && tool.name !== 'firmware_prepare');
+          if (scope === 'logs') {
+            for (const tool of tools.filter(tool => isLogPage(tool.name))) {
+              tool.inputSchema.properties.limit.default = logPageSize;
+              tool.inputSchema.properties.limit.description = tr('返回条数，默认 {0}', { 0: logPageSize });
+            }
+          }
           res.statusCode = 200; res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify(jsonRpcResult(id, { tools }))); return;
         }
@@ -616,12 +681,13 @@ function startMcpHttpServer() {
             return;
           }
           const toolName = body.params?.name;
-          const toolArgs = body.params?.arguments ?? {};
-          if (!toolName) {
+          const toolArgs = body.params?.arguments === undefined ? {} : body.params.arguments;
+          if (!toolNames.has(toolName) || scope && !scopeTools[scope].includes(toolName) ||
+              (toolName === 'firmware_flash' || toolName === 'firmware_prepare') && (scope !== 'firmware' || !session)) {
             res.statusCode = 200; res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify(jsonRpcError(id, -32602, 'Missing tool name'))); return;
+            res.end(JSON.stringify(jsonRpcError(id, -32602, toolName ? 'Unknown tool' : 'Missing tool name'))); return;
           }
-          const controller = toolName === 'ai_analyze' ? new AbortController() : null;
+          const controller = toolName === 'ai_analyze' || toolName === 'firmware_prepare' ? new AbortController() : null;
           const sessionId = req.headers['mcp-session-id'];
           const requestKey = controller && mcpSessions.has(sessionId) ? `${sessionId}:${JSON.stringify(id)}` : null;
           const disconnected = () => { if (!res.writableEnded) controller?.abort(); };
@@ -631,14 +697,43 @@ function startMcpHttpServer() {
             mcpAiRequests.set(requestKey, controller);
           }
           try {
-            const result = await callMcpTool(toolName, toolArgs, controller?.signal);
+            let result;
+            if (offline.has(toolName)) {
+              const provider = offline.get(toolName);
+              let value = await (toolName === 'firmware_prepare'
+                ? provider.call(toolName, toolArgs, sessionId, controller.signal) : provider.call(toolName, toolArgs));
+              if (toolName === 'firmware_status' && scope !== 'firmware' && value?.canRunFromMcp) {
+                value = { ...value, canRunFromMcp: false };
+              }
+              const stillEnabled = canUseMembershipFeature(await readMcpMembership(),'mcp') && mcpEnabled && revision === mcpRevision;
+              if (!stillEnabled || res.destroyed) {
+                if (!res.destroyed) { res.statusCode=403;res.end(); }
+                return;
+              }
+              if (value?.ok && provider.isCurrent && !provider.isCurrent(value)) {
+                const isPackage = toolName === 'evidence_timeline' || toolName === 'evidence_event_context';
+                value = { ok: false, code: isPackage ? 'EVIDENCE_REFERENCE_EXPIRED' : 'REVIEW_REFERENCE_EXPIRED' };
+              }
+              let encoded = JSON.stringify(value);
+              if (value?.ok === false || Buffer.byteLength(encoded) > 256*1024) {
+                if (value?.ok !== false) value = {ok:false,code:'MCP_RESULT_TOO_LARGE'};
+                value = { ...value, action: recoveryAction(value) };
+                encoded = JSON.stringify(value);
+              }
+              result = {content:[{type:'text',text:encoded}], isError:value?.ok === false,
+                ...(mcpSessions.get(sessionId)?.version === '2025-06-18' && {structuredContent:value}) };
+            } else {
+              const args = scope === 'logs' && isLogPage(toolName) && toolArgs?.limit == null
+                ? { ...toolArgs, limit: logPageSize } : toolArgs;
+              result = await callMcpTool(toolName, args, controller?.signal);
+            }
             if (res.destroyed) return;
             res.statusCode = 200; res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify(jsonRpcResult(id, result)));
           } catch (e) {
             if (res.destroyed) return;
             res.statusCode = 200; res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify(jsonRpcError(id, -32000, e?.message ?? 'Tool execution failed')));
+            res.end(JSON.stringify(jsonRpcError(id, -32000, offline.has(toolName) ? 'Stored result or plan unavailable' : e?.message ?? 'Tool execution failed')));
           } finally {
             if (requestKey && mcpAiRequests.get(requestKey) === controller) mcpAiRequests.delete(requestKey);
             if (controller) res.off('close', disconnected);
@@ -665,12 +760,13 @@ function startMcpHttpServer() {
         const sid = req.headers['mcp-session-id'];
         if (sid) for (const [key, controller] of mcpAiRequests) if (key.startsWith(`${sid}:`)) { controller.abort(); mcpAiRequests.delete(key); }
         if (sid) mcpSessions.delete(sid);
+        if (sid) firmwarePreparation?.discardSession?.(sid);
         res.statusCode = 204; res.end(); return;
       }
     }
 
     res.statusCode = 404; res.end();
-  });
+  }
 
   return server;
 }
@@ -792,6 +888,7 @@ function closeMcpServer() {
   for (const controller of mcpAiRequests.values()) controller.abort();
   mcpAiRequests.clear();
   if (mcpServerInstance) {
+    require('./mcp-task-draft.cjs').clear?.();
     try {
       mcpServerInstance.close();
       mcpServerInstance.closeAllConnections();
@@ -816,6 +913,8 @@ function normalizeMcpPackageName(value) {
 
 module.exports = {
   register,
+  isFirmwareStationConfigured: () => Boolean(workerToken()),
+  setFirmwareSnapshot(reader) { readFirmwareSnapshot = reader; },
   initMcpServer,
   closeMcpServer,
   synchronizeMcpMembership,

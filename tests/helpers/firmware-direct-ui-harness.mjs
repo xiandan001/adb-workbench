@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'rolldown/utils';
@@ -15,12 +14,6 @@ const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.p
 const text = node => typeof node === 'string' || typeof node === 'number' ? String(node)
   : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join(' ');
 const button = (tree, label) => nodes(tree).find(node => node.type === 'button' && text(node).trim() === label);
-const changeTarget = (app, value) => {
-  button(app.render().tree, '更换目标').props.onClick();
-  const select = nodes(app.render().tree).find(node => node.type === 'selection' && node.props.ariaLabel === '刷机目标');
-  assert.ok(select.props.options.some(option => option.value === value));
-  select.props.onChange(value);
-};
 
 function mount(api, options = {}) {
   let platform = options.platform || 'mtk';
@@ -74,4 +67,4 @@ function mount(api, options = {}) {
 
 const copy = value => JSON.parse(JSON.stringify(value));
 
-export { button, changeTarget, copy, flush, modeOptions, mount, nodes, readyFile, text };
+export { button, copy, flush, modeOptions, mount, nodes, readyFile, text };

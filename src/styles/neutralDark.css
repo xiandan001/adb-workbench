@@ -39,6 +39,15 @@ html[data-workbench-theme="graphite"] body { background-color: var(--graphite-pa
       border-color: var(--graphite-border);
     }
     :is([class~="border-[#5F6368]"], [class~="border-slate-400"], [class~="border-slate-500"]) { border-color: var(--graphite-border-strong); }
+    [data-package-manager] {
+      background-color: var(--graphite-page);
+      border-top-color: var(--graphite-border);
+    }
+    :is([data-package-manager-surface], [data-device-file-browser]) {
+      background-color: var(--graphite-panel);
+      border-color: var(--graphite-border);
+    }
+    [data-device-file-browser] .divide-y > :not(:last-child) { border-color: var(--graphite-border); }
     :is([class~="text-[#E8EAED]"], [class~="text-slate-100"], [class~="text-slate-200"], [class~="text-slate-300"], [class~="text-slate-700"], [class~="text-slate-800"], [class~="text-slate-900"]) {
       color: var(--graphite-text);
     }

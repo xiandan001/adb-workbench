@@ -1,7 +1,6 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
-import { SERIAL_VIEW_LIMIT } from '../shared/serialWorkspace';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, Copy, Eraser, ClipboardPaste, Save, TerminalSquare } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Eraser, ClipboardPaste, Save, Search, TerminalSquare, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -9,6 +8,9 @@ import SelectMenu from './SelectMenu';
 import AiContextButton from './AiContextButton';
 import { localEchoTerminalInput, mapTerminalKey, normalizeTerminalNewlines, prepareTerminalPaste } from '../shared/serialTerminalInput';
 import { createSerialTerminalReader, createSerialTerminalWriter } from '../shared/serialTerminalTransport';
+import { createSerialTerminalSearch } from '../shared/serialTerminalSearch';
+
+const SERIAL_TERMINAL_SCROLLBACK = 50_000;
 
 function PasteConfirmation({ paste, theme, onConfirm, onCancel }) {
   useLocale();
@@ -34,6 +36,9 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
   const writerRef = useRef(null);
   const actionsRef = useRef(null);
   const syncInputRef = useRef(null);
+  const searchButtonRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const searchTimer = useRef(null);
   const [focused, setFocused] = useState(false);
   const [replaying, setReplaying] = useState(Boolean(snapshot.sessionId));
   const [sendError, setSendError] = useState('');
@@ -42,12 +47,18 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
   const [truncated, setTruncated] = useState(false);
   const [paste, setPaste] = useState(null);
   const [aiSelection, setAiSelection] = useState(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResult, setSearchResult] = useState('');
+  const [searchCount, setSearchCount] = useState(null);
+  const [searchHighlight, setSearchHighlight] = useState(false);
   const connected = snapshot.status === 'connected';
   const sessionId = snapshot.sessionId;
   const live = useRef({ active, activation: 0, connected, sessionId, settings, replaying: Boolean(sessionId), paused: false, readFailed: false, showToast });
   const button = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.secondary}`;
 
   useEffect(() => { termRef.current?.textarea?.setAttribute('aria-label', tr("串口终端输入")); }, [locale]);
+  useLayoutEffect(() => { if (searchOpen) searchInputRef.current?.focus(); }, [searchOpen]);
 
   useLayoutEffect(() => {
     if (live.current.active !== active) live.current.activation++;
@@ -61,20 +72,31 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     let pasting = false;
     let frame;
     const host = hostRef.current;
-    const term = new Terminal({ cursorBlink: true, cursorStyle: 'bar', scrollback: SERIAL_VIEW_LIMIT, fontSize: 13, lineHeight: 1.2,
+    const term = new Terminal({ cursorBlink: true, cursorStyle: 'bar', scrollback: SERIAL_TERMINAL_SCROLLBACK, fontSize: 13, lineHeight: 1.2,
       fontFamily: '"Cascadia Mono", Consolas, monospace', convertEol: false, disableStdin: true, altClickMovesCursor: false,
       linkHandler: { activate: event => event.preventDefault() }, windowOptions: {} });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
     termRef.current = term;
+    const keywordSearch = createSerialTerminalSearch({
+      term, onResult: (result, count) => { setSearchResult(result); setSearchCount(count); },
+      onSearchSelection: () => setAiSelection(null), onHighlight: setSearchHighlight,
+    });
     term.textarea.setAttribute('aria-label', tr("串口终端输入"));
     const canInput = () => !disposed && live.current.active && live.current.connected && !live.current.replaying && !live.current.paused && !live.current.readFailed && !document.hidden && document.hasFocus();
+    let reportedFocus = false;
+    const reportShortcutFocus = focused => {
+      if (reportedFocus === focused) return;
+      reportedFocus = focused;
+      window.electronAPI?.serialTerminalFocus?.(focused);
+    };
     const syncInput = () => {
       const disabled = !canInput();
       term.options.disableStdin = disabled;
       term.textarea.readOnly = disabled;
       term.textarea.setAttribute('aria-disabled', String(disabled));
+      reportShortcutFocus(!disabled && document.activeElement === term.textarea);
     };
     syncInputRef.current = syncInput;
     syncInput();
@@ -116,14 +138,31 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
       requestPaste(event.clipboardData?.getData('text/plain') || '');
     };
     host.addEventListener('paste', pasteEvent, true);
-    const focus = () => setFocused(true);
-    const blur = () => { lastKey = null; setFocused(false); };
+    const focus = () => { setFocused(true); syncInput(); };
+    const blur = () => { lastKey = null; setFocused(false); reportShortcutFocus(false); };
     term.textarea.addEventListener('focus', focus);
     term.textarea.addEventListener('blur', blur);
     const windowFocus = () => { syncInput(); setFocused(document.hasFocus() && document.activeElement === term.textarea); };
     window.addEventListener('focus', windowFocus);
     window.addEventListener('blur', windowFocus);
     term.attachCustomKeyEventHandler(event => {
+      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'c' &&
+          canInput() && document.activeElement === term.textarea) {
+        event.preventDefault();
+        if (event.type === 'keydown' && !event.repeat) {
+          lastKey = null;
+          writerRef.current?.interrupt();
+        }
+        return false;
+      }
+      if (live.current.active && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        if (event.type === 'keydown') {
+          lastKey = null;
+          term.selectAll();
+        }
+        return false;
+      }
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') {
         event.preventDefault();
         if (event.type === 'keydown') settingsButtonRef.current?.focus();
@@ -140,7 +179,9 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     const disposables = [
       term.parser.registerOscHandler(52, () => true),
       term.parser.registerOscHandler(8, () => true),
-      term.onSelectionChange(() => setAiSelection({ sessionId: live.current.sessionId, selected: Boolean(term.getSelection().trim()) })),
+      term.onSelectionChange(() => {
+        if (keywordSearch.selectionChanged()) setAiSelection({ sessionId: live.current.sessionId, selected: Boolean(term.getSelection().trim()) });
+      }),
       term.onKey(event => { lastKey = event; }),
       term.onData(data => {
         const key = lastKey;
@@ -169,22 +210,34 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     document.addEventListener('visibilitychange', visibility);
     actionsRef.current = {
       copy, pasteClipboard, performPaste,
-      clearScreen() { term.clear(); term.write('\x1b[2J\x1b[H'); },
+      search: keywordSearch,
+      clearScreen() {
+        clearTimeout(searchTimer.current);
+        keywordSearch.clear();
+        setSearchResult('');
+        term.clear();
+        term.write('\x1b[2J\x1b[H');
+      },
       resize,
       deactivate() {
         lastKey = null;
+        clearTimeout(searchTimer.current);
+        keywordSearch.clear();
         readerRef.current?.pause();
         term.blur();
-        Promise.resolve().then(() => { if (!disposed) setPaste(null); });
+        Promise.resolve().then(() => { if (!disposed) { setPaste(null); setSearchOpen(false); setSearchQuery(''); setSearchResult(''); } });
       },
     };
     return () => {
       disposed = true;
+      clearTimeout(searchTimer.current);
+      keywordSearch.dispose();
       readerRef.current?.dispose();
       writerRef.current?.dispose();
       observer.disconnect();
       cancelAnimationFrame(frame);
       host.removeEventListener('paste', pasteEvent, true);
+      reportShortcutFocus(false);
       term.textarea.removeEventListener('focus', focus);
       term.textarea.removeEventListener('blur', blur);
       window.removeEventListener('focus', windowFocus);
@@ -200,11 +253,14 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
 
   useEffect(() => {
     const term = termRef.current;
-    if (term) term.options.theme = settings.style === 'classic'
+    if (!term) return;
+    const colors = settings.style === 'classic'
       ? { background: '#000000', foreground: '#e5e7eb', cursor: '#e5e7eb', selectionBackground: '#64748b80' }
       : isDark ? { background: '#111827', foreground: '#e5e7eb', cursor: '#34d399', selectionBackground: '#2563eb80' }
         : { background: '#f8fafc', foreground: '#0f172a', cursor: '#059669', selectionBackground: '#93c5fd80' };
-  }, [isDark, settings.style]);
+    term.options.theme = searchHighlight ? { ...colors, selectionBackground: '#925115',
+      selectionInactiveBackground: '#925115', selectionForeground: '#ffffff' } : colors;
+  }, [isDark, settings.style, searchHighlight]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -233,7 +289,11 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
       write: args => window.electronAPI.serialTerminalWrite(args),
       canWrite: () => !disposed && live.current.connected && live.current.sessionId === sessionId,
       onError: message => { if (!disposed) { live.current.paused = true; setSendError(message); syncInputRef.current?.(); } },
-      onSent: content => { if (!disposed && live.current.settings.localEcho) termRef.current?.write(localEchoTerminalInput(content)); },
+      onSent: content => {
+        if (disposed) return;
+        if (content.includes('\x03')) live.current.showToast?.(tr("已写入中断字符 0x03，是否停止以设备端为准。"));
+        if (live.current.settings.localEcho) termRef.current?.write(localEchoTerminalInput(content));
+      },
     });
     writerRef.current = writer;
     syncInputRef.current?.();
@@ -272,23 +332,74 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
   const inputReady = active && connected && !replaying && !sendError && !readError;
   const aiSelected = aiSelection?.selected === true && aiSelection.sessionId === sessionId;
   const aiEmpty = !aiSelected && Array.isArray(snapshot.entries) && !snapshot.entries.some(row => row.sessionId === sessionId);
+  const openSearch = () => {
+    setSearchOpen(true);
+    searchInputRef.current?.focus();
+  };
+  const closeSearch = () => {
+    clearTimeout(searchTimer.current);
+    actionsRef.current?.search.clear();
+    setSearchOpen(false);
+    setSearchResult('');
+    setSearchQuery('');
+    searchButtonRef.current?.focus();
+  };
+  const findMatch = previous => {
+    clearTimeout(searchTimer.current);
+    void actionsRef.current?.search.find(searchQuery, previous);
+  };
+  const updateQuery = value => {
+    clearTimeout(searchTimer.current);
+    actionsRef.current?.search.clear();
+    setSearchQuery(value);
+    setSearchResult('');
+    if (value.trim()) searchTimer.current = setTimeout(() => void actionsRef.current?.search.find(value), 120);
+  };
 
-  return <section aria-label={tr("串口终端")} className="space-y-3">
+  return <section aria-label={tr("串口终端")} className="space-y-3" onKeyDownCapture={event => {
+    if (!active || paste || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return;
+    event.preventDefault();
+    event.stopPropagation();
+    openSearch();
+  }}>
     <div className="flex flex-wrap items-center gap-2"><AiContextButton disabled={!aiSelected && (!sessionId || aiEmpty)} context={() => {
-      const text = termRef.current?.getSelection() || '';
+      const text = actionsRef.current?.search.hasSearchSelection() ? '' : termRef.current?.getSelection() || '';
       return text.trim() ? { view: { origin: 'serial-selection', title: tr('串口终端选区'), question: tr('请分析这段已选择的串口上下文。'), text, deviceId: '' } }
         : { reference: { kind: 'serial', workspace: 'terminal', sessionId } };
     }} />{aiEmpty && <span className={`text-xs ${theme.textMuted}`}>{tr('没有可带入 AI 工作区的上下文。')}</span>}</div>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p role="status" className={`inline-flex items-center gap-1.5 text-xs ${inputReady && focused ? 'text-emerald-500' : theme.textMuted}`}><TerminalSquare size={15} />{!connected ? tr("未连接 · 终端只读") : replaying ? tr("正在恢复最近输出，暂不可输入…") : sendError || readError ? tr("输入已暂停") : focused ? tr("输入已激活 · Ctrl+C 发送中断") : tr("已连接 · 点击终端后输入")}</p>
-      <div className="flex flex-wrap gap-1.5"><button type="button" onClick={() => actionsRef.current?.copy()} className={button} title="Ctrl+Shift+C"><Copy size={13} />{tr("复制选区")}</button><button type="button" onClick={() => actionsRef.current?.pasteClipboard()} disabled={!inputReady} className={button} title={tr("Ctrl+Shift+V；多行粘贴需确认")}><ClipboardPaste size={13} />{tr("粘贴")}</button><button type="button" onClick={() => actionsRef.current?.clearScreen()} className={button} title={tr("仅清理终端显示，不清除收发记录")}><Eraser size={13} />{tr("清屏")}</button><button type="button" onClick={onSave} disabled={busy || !snapshot.entries.length} className={button} title={tr("保存当前收发记录，可能包含敏感输入")}><Save size={13} />{saving ? tr("保存中…") : tr("保存收发记录")}</button></div>
+      <div className="flex flex-wrap gap-1.5"><button type="button" ref={searchButtonRef} onClick={openSearch} className={button} aria-expanded={searchOpen} aria-controls={searchOpen ? `${id}-search` : undefined} title={tr("查找（{0}）", { 0: 'Ctrl+F' })}><Search size={13} />{tr("查找")}</button><button type="button" onClick={() => actionsRef.current?.copy()} className={button} title="Ctrl+Shift+C"><Copy size={13} />{tr("复制选区")}</button><button type="button" onClick={() => actionsRef.current?.pasteClipboard()} disabled={!inputReady} className={button} title={tr("Ctrl+Shift+V；多行粘贴需确认")}><ClipboardPaste size={13} />{tr("粘贴")}</button><button type="button" onClick={() => actionsRef.current?.clearScreen()} className={button} title={tr("仅清理终端显示，不清除收发记录")}><Eraser size={13} />{tr("清屏")}</button><button type="button" onClick={onSave} disabled={busy || !snapshot.entries.length} className={button} title={tr("保存当前收发记录，可能包含敏感输入")}><Save size={13} />{saving ? tr("保存中…") : tr("保存收发记录")}</button></div>
     </div>
     {sendError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="min-w-0 flex-1 break-words">{tr(sendError)}</span><button type="button" onClick={resume} disabled={!connected} className={button}>{tr("恢复输入")}</button></div>}
     {readError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="min-w-0 flex-1 break-words">{tr(readError)}</span><button type="button" onClick={retryRead} className={button}>{tr("重试接收")}</button></div>}
     {notice && <p role="status" className="text-xs text-amber-500">{tr(notice)}</p>}
     {truncated && <p role="status" className="text-xs text-amber-500">{tr("终端较早输出已截断，仅恢复原始接收缓存中最近的内容；收发记录独立保留。")}</p>}
+    {searchOpen && <div id={`${id}-search`} role="search" aria-label={tr("搜索终端输出")} className={`flex flex-wrap items-center gap-2 rounded-lg border p-2 ${theme.input}`}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSearch(); }
+      }}>
+      <div className="flex min-w-[12rem] flex-1 items-center gap-2">
+        <Search size={14} aria-hidden="true" className={theme.textMuted} />
+        <input ref={searchInputRef} value={searchQuery} maxLength={256} autoComplete="off" spellCheck={false} aria-label={tr("搜索终端输出")} placeholder={tr("搜索终端输出")}
+          className={`min-w-0 flex-1 rounded border border-current/20 bg-transparent px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 ${theme.text}`}
+          onChange={event => updateQuery(event.target.value)} onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); findMatch(event.shiftKey); }
+          }} />
+      </div>
+      {searchCount && <span data-serial-search-count className={`shrink-0 rounded-md bg-slate-400/10 px-2 py-1 text-xs font-medium tabular-nums ${theme.text}`}
+        aria-label={tr("当前第 {0} 个匹配，共 {1} 个", { 0: searchCount.current, 1: searchCount.total })}>{searchCount.current}/{searchCount.total}</span>}
+      <span role="status" className={`text-xs ${theme.textMuted}`}>{searchResult === 'found' ? tr("已定位匹配") : searchResult === 'none' ? tr("未找到匹配")
+        : searchResult === 'unavailable' ? tr("未能加载终端搜索，请重试") : tr("仅查本地终端输出")}</span>
+      <div className="flex gap-1">
+        <button type="button" className={button} disabled={!searchQuery.trim()} onClick={() => findMatch(true)} title={tr("上一处匹配（{0}）", { 0: 'Shift+Enter' })} aria-label={tr("上一处匹配")}><ChevronUp size={14} /></button>
+        <button type="button" className={button} disabled={!searchQuery.trim()} onClick={() => findMatch(false)} title="Enter" aria-label={tr("下一处匹配")}><ChevronDown size={14} /></button>
+        <button type="button" className={button} onClick={closeSearch} title="Esc" aria-label={tr("关闭搜索")}><X size={14} /></button>
+      </div>
+    </div>}
     <div className={`rounded-lg border p-2 ${settings.style === 'classic' ? 'border-slate-600 bg-black' : isDark ? 'border-slate-600 bg-[#111827]' : 'border-slate-200 bg-slate-50'}`}><div ref={hostRef} className="h-[360px] min-w-0 overflow-hidden" /></div>
-    <p className={`text-[11px] ${theme.textMuted}`}>{tr("终端最多回滚 {0} 个显示行，原始接收缓存上限 {1} MiB；较长文本可能折行。", { 0: SERIAL_VIEW_LIMIT.toLocaleString(getLocale()), 1: 16 })}</p>
+    <p className={`text-[11px] ${theme.textMuted}`}>{tr("终端最多回滚 {0} 个显示行，原始接收缓存上限 {1} MiB；较长文本可能折行。", { 0: SERIAL_TERMINAL_SCROLLBACK.toLocaleString(getLocale()), 1: 16 })}</p>
     <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr("Tab 补全、方向键历史由设备端 Shell 支持；Ctrl+C / Ctrl+D / Ctrl+Z 原样交给设备，Ctrl+Shift+M 移出终端焦点。清屏只清显示，不清收发记录。保存的收发记录可能包含敏感输入。")}</p>
     <button ref={settingsButtonRef} type="button" aria-expanded={settings.expanded} aria-controls={`${id}-settings`} onClick={() => onSettings({ expanded: !settings.expanded })} className={`inline-flex items-center gap-1 rounded py-1 text-xs ${theme.textMuted}`}><ChevronDown size={13} className={settings.expanded ? '' : '-rotate-90'} />{tr("终端设置")}</button>
     {settings.expanded && <div id={`${id}-settings`} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-400/20 p-3">

@@ -1,7 +1,7 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
 // H5: 导入 memo 用于 LogRow 性能优化
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useDeferredValue, useRef, memo } from 'react';
-import { Copy, Terminal, Radio, X, Sparkles, Loader2, Maximize2, Minimize2, FileDown, Brain, ChevronDown, BookmarkPlus, Pause } from "lucide-react";
+import { Terminal, Radio, X, Sparkles, Loader2, Maximize2, Minimize2, FileDown, Brain, ChevronDown, BookmarkPlus, Pause } from "lucide-react";
 import { isDarkTheme } from '../shared/theme';
 import { fingerprintLogLines, logEvidenceScopeKey, nearbyHiddenLogEvidence, normalizeLogBuffers, normalizeLogFilter, resolveLogEvidenceRow, restoreLogEvidenceFromSession, sameLogEvidenceRow } from '../shared/logWorkspace';
 import LogSessionManager from './LogSessionManager';
@@ -36,6 +36,7 @@ import { isLogAnalysisAnswer, isLogAnalysisTerminal, logAnalysisAttemptMatches, 
 import LogAnalysisStatus from './LogAnalysisStatus.jsx';
 import LogAnalysisComposer from './LogAnalysisComposer.jsx';
 import LogDisplayInfo from './LogDisplayInfo.jsx';
+import LogMcpGuidance from './LogMcpGuidance.jsx';
 import LogFocusToolbar from './LogFocusToolbar.jsx';
 import { shouldExitLogFocus } from '../shared/logFocus.js';
 import LanguageLoadNotice from './LanguageLoadNotice.jsx';
@@ -203,7 +204,7 @@ export default function LogAnalyzer({ theme }) {
       } catch { /* Optional MCP metadata. */ }
     })();
     return () => { active = false; };
-  }, [vipStatus]);
+  }, [vipStatus, mcpHelpVisible]);
   // AI 分析状态
   const [usageTarget, setUsageTarget] = useState(null);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
@@ -2006,7 +2007,7 @@ export default function LogAnalyzer({ theme }) {
           onClick={() => setMcpHelpVisible(false)}
         >
           <div
-            className={`w-[640px] max-h-[85vh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200'}`}
+            className={`w-[640px] max-w-[calc(100%_-_2rem)] max-h-[85vh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${isDark ? 'bg-[#2D2F33] border-[#3E4145] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-800'}`}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -2022,6 +2023,7 @@ export default function LogAnalyzer({ theme }) {
               </div>
               <button
                 onClick={() => setMcpHelpVisible(false)}
+                aria-label={tr('关闭')}
                 className={`p-1.5 rounded-lg transition-colors ${isDark ? 'hover:bg-[#3E4145] text-slate-400' : 'hover:bg-slate-100 text-slate-500'}`}
               >
                 <X size={18} />
@@ -2030,11 +2032,10 @@ export default function LogAnalyzer({ theme }) {
 
             {/* Body */}
             <div className="px-6 py-5 overflow-y-auto flex-1 space-y-5">
-              {/* Intro */}
-              <div className={`text-xs leading-relaxed ${isDark ? 'text-[#9AA0A6]' : 'text-slate-600'}`}>{tr("MCP 服务让 AI 工具（Claude CLI、Cursor、Trae 等）能够直接读取和控制本应用的日志、应用包、性能采样和设备巡检能力，无需手动复制粘贴结果。")}</div>
-
-              {/* Tool Groups */}
-              {[
+              <LogMcpGuidance port={mcpPort} running={mcpRunning} isDark={isDark} configTab={mcpConfigTab} onConfigTab={setMcpConfigTab} />
+              <details className="space-y-3 rounded-xl border border-current/15 p-4">
+                <summary className="cursor-pointer text-sm font-semibold">{tr('其他 MCP 工具')}</summary>
+                {[
                 {
                   title: tr("设备与日志控制"),
                   icon: '🎮',
@@ -2043,7 +2044,7 @@ export default function LogAnalyzer({ theme }) {
                     { name: 'device_list', desc: tr("列出所有 ADB 连接的设备") },
                     { name: 'capture_start', desc: tr("选择设备并开始抓取日志"), extra: tr("可选 buffers 指定缓冲区：main / system / radio / events / crash / kernel") },
                     { name: 'capture_stop', desc: tr("停止当前抓取") },
-                    { name: 'log_clear', desc: tr("清空日志") },
+                    { name: 'log_clear', desc: tr('清空所选日志来源的本机显示和缓存，不修改设备日志缓冲。') },
                   ],
                 },
                 {
@@ -2097,7 +2098,7 @@ export default function LogAnalyzer({ theme }) {
                     {group.tools.map((tool) => (
                       <div
                         key={tool.name}
-                        className={`flex items-start gap-3 px-3 py-2 rounded-lg ${isDark ? 'bg-slate-700/40' : 'bg-slate-50'}`}
+                        className={`flex flex-wrap items-start gap-3 px-3 py-2 rounded-lg ${isDark ? 'bg-slate-700/40' : 'bg-slate-50'}`}
                       >
                         <code className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-mono font-semibold ${isDark ? 'bg-cyan-500/20 text-cyan-300' : 'bg-cyan-100 text-cyan-700'}`}>
                           {tool.name}
@@ -2112,83 +2113,8 @@ export default function LogAnalyzer({ theme }) {
                     ))}
                   </div>
                 </div>
-              ))}
-
-              {/* Config */}
-              <div>
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-sm">⚙️</span>
-                  <span className={`text-xs font-bold uppercase tracking-wide ${isDark ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("配置方法")}</span>
-                  <div className={`flex-1 h-px ${isDark ? 'bg-[#3E4145]' : 'bg-slate-200'}`} />
-                </div>
-
-                {/* Config Tabs */}
-                <div className={`flex gap-1 mb-2 p-1 rounded-lg ${isDark ? 'bg-slate-700/50' : 'bg-slate-100'}`}>
-                  {[
-                    { id: 'trae', label: 'Trae / Cursor' },
-                    { id: 'claude', label: 'Claude Code' },
-                    { id: 'codex', label: 'Codex' },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      onClick={() => setMcpConfigTab(tab.id)}
-                      className={`flex-1 px-3 py-1.5 text-[11px] font-medium rounded-md transition-all ${
-                        mcpConfigTab === tab.id
-                          ? (isDark ? 'bg-[#2D2F33] text-cyan-300 shadow' : 'bg-white text-cyan-600 shadow-sm')
-                          : (isDark ? 'text-[#9AA0A6] hover:text-[#E8EAED]' : 'text-slate-500 hover:text-slate-700')
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Config Content with Copy */}
-                <div className="relative">
-                  <button
-                    onClick={() => {
-                      let config = '';
-                      if (mcpConfigTab === 'trae') {
-                        config = JSON.stringify({
-                          mcpServers: {
-                            'Android Log Analyzer MCP': {
-                              url: `http://127.0.0.1:${mcpPort}/mcp`,
-                              headers: {},
-                            },
-                          },
-                        }, null, 2);
-                      } else if (mcpConfigTab === 'claude') {
-                        config = `claude mcp add --transport http android-log-analyzer http://127.0.0.1:${mcpPort}/mcp`;
-                      } else if (mcpConfigTab === 'codex') {
-                        config = `# ~/.codex/config.toml\n[mcp_servers.android-log-analyzer]\ntransport = "http"\nurl = "http://127.0.0.1:${mcpPort}/mcp"`;
-                      }
-                      navigator.clipboard.writeText(config);
-                    }}
-                    className={`absolute top-2 right-2 z-10 flex items-center gap-1 px-2 py-1 text-[11px] rounded transition-colors ${isDark ? 'bg-[#3E4145] hover:bg-slate-600 text-[#E8EAED]' : 'bg-[#3E4145] hover:bg-slate-600 text-[#E8EAED]'}`}
-                  >
-                    <Copy size={11} />{tr(" 复制")}</button>
-                  <pre className={`px-3 py-3 pr-16 rounded-lg text-[11px] leading-relaxed font-mono overflow-x-auto ${isDark ? 'bg-slate-900 text-emerald-300 border border-[#3E4145]' : 'bg-slate-900 text-emerald-300'}`}>
-{mcpConfigTab === 'trae' ? `{
-  "mcpServers": {
-    "Android Log Analyzer MCP": {
-      "url": "http://127.0.0.1:${mcpPort}/mcp",
-      "headers": {}
-    }
-  }
-}` : mcpConfigTab === 'claude' ? tr("# 方式一：CLI 命令（推荐）\nclaude mcp add --transport http android-log-analyzer http://127.0.0.1:{0}/mcp\n\n# 方式二：编辑 ~/.claude.json 或项目根目录 .mcp.json\n{\n  \"mcpServers\": {\n    \"android-log-analyzer\": {\n      \"type\": \"streamable-http\",\n      \"url\": \"http://127.0.0.1:{1}/mcp\"\n    }\n  }\n}", { 0: mcpPort, 1: mcpPort }) : `# ~/.codex/config.toml
-[mcp_servers.android-log-analyzer]
-transport = "http"
-url = "http://127.0.0.1:${mcpPort}/mcp"`}
-                  </pre>
-                </div>
-
-                {/* Config file path hint */}
-                <div className={`mt-1.5 text-[11px] ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>
-                  {mcpConfigTab === 'trae' && tr("配置文件：Trae 的 mcp.json / Cursor 的 settings.json")}
-                  {mcpConfigTab === 'claude' && tr("CLI 命令直接添加，或编辑 ~/.claude.json / .mcp.json")}
-                  {mcpConfigTab === 'codex' && tr("配置文件：~/.codex/config.toml")}
-                </div>
-              </div>
+                ))}
+              </details>
             </div>
 
             {/* Footer */}

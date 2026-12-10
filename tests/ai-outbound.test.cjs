@@ -26,21 +26,32 @@ async function waitUntil(predicate) { for (let index = 0; index < 100; index++) 
 function fixture(options = {}) {
   const owner = Object.assign(new EventEmitter(), { id: 1, mainFrame: {}, isDestroyed: () => false, send() {} });
   const other = Object.assign(new EventEmitter(), { id: 2, mainFrame: {}, isDestroyed: () => false, send() {} });
-  const calls = [], activities = [];
+  const calls = [], activities = [], errors = [], destroyed = [];
   const request = (requestOptions, callback) => {
     const req = new EventEmitter();
     req.setTimeout = () => req;
-    req.destroy = error => { queueMicrotask(() => req.emit('error', error)); };
+    req.destroy = error => { destroyed.push('request'); if (error) queueMicrotask(() => req.emit('error', error)); };
     req.end = text => {
       calls.push({ options: requestOptions, body: JSON.parse(text) });
       if (options.hold) return;
       setImmediate(() => {
-        const res = new EventEmitter(); res.statusCode = options.httpStatus || 200; res.headers = {}; res.destroy = () => {};
+        if (options.interrupt === 'request') { req.emit('close'); return; }
+        const res = new EventEmitter(); res.statusCode = options.httpStatus || 200; res.headers = {}; res.destroy = () => destroyed.push('response');
         callback(res);
+        if (options.interrupt === 'aborted' || options.interrupt === 'close') {
+          res.emit('data', Buffer.from('partial data'));
+          res.emit(options.interrupt);
+          if (options.interrupt === 'aborted') res.emit('close');
+          req.emit('close');
+          return;
+        }
+        if (options.requestCloseWithResponse) req.emit('close');
         const value = { choices: [{ message: { content: 'fixture answer' } }], usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 } };
         if (JSON.parse(text).stream) res.emit('data', Buffer.from('data: ' + JSON.stringify({ usage: value.usage }) + '\n\ndata: [DONE]\n\n'));
         else res.emit('data', Buffer.from(JSON.stringify(value)));
         res.emit('end');
+        res.emit('close');
+        req.emit('close');
       });
     };
     return req;
@@ -51,9 +62,9 @@ function fixture(options = {}) {
   const send = (text, streaming = false, signal) => new Promise((resolve, reject) => {
     const req = transport.request({ hostname: 'builtin.fixture', path: '/v1/chat', method: 'POST', port: 443, signal,
       headers: { Authorization: 'Bearer fixture-credential' } }, response => { response.on('data', () => {}); response.on('end', resolve); });
-    req.on('error', reject); req.end(body(text, streaming));
+    req.on('error', error => { errors.push(error); reject(error); }); req.end(body(text, streaming));
   });
-  return { transport, owner, other, calls, activities, send };
+  return { transport, owner, other, calls, activities, errors, destroyed, send };
 }
 
 test('final outbound request redacts every role and rejects unsupported or oversized bodies', () => {
@@ -120,6 +131,37 @@ test('declining and owner destruction cancel queued/active requests without hidd
   const next = f.send('closing owner'); const closed = assert.rejects(next, { code: 'AI_SEND_CANCELLED' });
   await waitUntil(() => f.transport.gate.list(f.owner).pending.length === 1);
   f.owner.emit('destroyed'); await closed; assert.equal(f.calls.length, 0);
+});
+
+for (const interrupt of ['request', 'aborted', 'close']) {
+  test(`premature AI ${interrupt} promptly fails once after approved dispatch`, async t => {
+    const f = fixture({ interrupt }); t.after(() => f.transport.cleanup());
+    const sent = f.send('interrupt fixture', true); sent.catch(() => {});
+    await waitUntil(() => f.transport.gate.list(f.owner).pending.length === 1);
+    assert.equal(f.calls.length, 0);
+    const previewId = f.transport.gate.list(f.owner).pending[0].id;
+    f.transport.gate.get(f.owner, { previewId });
+    await f.transport.gate.decide(f.owner, { previewId, decision: 'send' });
+    await waitUntil(() => f.errors.length > 0);
+    await assert.rejects(sent, { code: 'ECONNRESET' });
+    await turn();
+    assert.equal(f.errors.length, 1);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.transport.gate.list(f.owner).operations[0].status, 'failed');
+  });
+}
+
+test('request close after response arrival and normal response close do not destroy a completed AI request', async t => {
+  const f = fixture({ requestCloseWithResponse: true }); t.after(() => f.transport.cleanup());
+  const sent = f.send('complete fixture', true);
+  await waitUntil(() => f.transport.gate.list(f.owner).pending.length === 1);
+  const previewId = f.transport.gate.list(f.owner).pending[0].id;
+  f.transport.gate.get(f.owner, { previewId });
+  await f.transport.gate.decide(f.owner, { previewId, decision: 'send' });
+  await sent; await turn();
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.destroyed, []);
+  assert.equal(f.transport.gate.list(f.owner).operations[0].status, 'completed');
 });
 
 test('IPC rejects forged subframes and exposes no authorization headers', async t => {

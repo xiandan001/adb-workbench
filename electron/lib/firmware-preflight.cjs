@@ -223,7 +223,7 @@ async function inspectMediatek(handle, size, file, files) {
   return files.some(item => item.status !== 'present') ? { ...metadata, code: 'missing-files' } : { ...metadata, ok: true };
 }
 
-async function preflightFirmware(platform, filePath) {
+async function preflightFirmware(platform, filePath, { requireCanonical = false } = {}) {
   const formats = { rk: { extension: '.img', name: 'rk-update-img' }, mtk: { extension: '.xml', name: 'mtk-flash-xml' } };
   const expected = typeof platform === 'string' && Object.hasOwn(formats, platform) ? formats[platform] : null;
   const fileName = typeof filePath === 'string' ? path.basename(filePath) : '';
@@ -234,6 +234,7 @@ async function preflightFirmware(platform, filePath) {
     if (!path.isAbsolute(filePath) || /^[\\/]{2}/.test(filePath)) throw failure('file-unavailable');
     const directory = await fs.realpath(path.dirname(filePath));
     if (/^[\\/]{2}/.test(directory)) throw failure('file-unavailable');
+    if (requireCanonical && normalizedPath(directory) !== normalizedPath(path.dirname(filePath))) throw failure('unsafe-reference');
     const resolved = path.join(directory, fileName);
     const details = await withStableFile(resolved, (handle, size) => {
       result.sizeBytes = size;

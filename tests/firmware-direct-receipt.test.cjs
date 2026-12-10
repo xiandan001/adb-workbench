@@ -40,6 +40,40 @@ test('whole MTK package carries stable digest and detects changed dependency wit
   assert.notEqual((await prepareDirectFirmware('mtk', f.manifest)).sha256, receipt.sha256);
 });
 
+test('optional byte progress advances within a large member and covers the whole MTK receipt', async t => {
+  const f = await fixture(t);
+  await fs.truncate(f.image, 65 * 1024 * 1024);
+  const files = [], bytes = [];
+  const receipt = await prepareDirectFirmware('mtk', f.manifest, {
+    onProgress: event => files.push(event),
+    onBytes: event => bytes.push({ event, completedFiles: files.length }),
+  });
+  const totalBytes = (await Promise.all(receipt.files.map(member => fs.stat(member.path)))).reduce((sum, member) => sum + member.size, 0);
+  assert.deepEqual(bytes[0].event, { readBytes: 0, totalBytes });
+  assert.deepEqual(bytes.at(-1).event, { readBytes: totalBytes, totalBytes });
+  assert.ok(bytes.some(({ event, completedFiles }) =>
+    event.readBytes > 1024 * 1024 && event.readBytes < totalBytes && completedFiles < receipt.files.length));
+  assert.ok(bytes.every(({ event }, index) => event.totalBytes === totalBytes &&
+    Number.isSafeInteger(event.readBytes) && (!index || event.readBytes > bytes[index - 1].event.readBytes)));
+  assert.deepEqual(files, receipt.files.map((_, i) => ({ checked: i + 1, total: receipt.files.length })));
+  assert.equal(receipt.sha256, (await prepareDirectFirmware('mtk', f.manifest)).sha256);
+});
+
+test('even the last progress notification cannot bypass digest cancellation or file identity checks', async t => {
+  const f = await fixture(t);
+  const stop = new AbortController();
+  await assert.rejects(prepareDirectFirmware('mtk', f.manifest, {
+    signal: stop.signal, onBytes: ({ readBytes, totalBytes }) => {
+      if (readBytes === totalBytes) stop.abort();
+    },
+  }), { code: 'cancelled' });
+  await assert.rejects(prepareDirectFirmware('mtk', f.manifest, {
+    onBytes: ({ readBytes, totalBytes }) => {
+      if (readBytes === totalBytes) writeFileSync(f.image, 'second!!');
+    },
+  }), { code: 'firmware-changed' });
+});
+
 test('MTK quick review and same-volume staging never stream a partition and keep both aliases read-only', {
   skip: process.platform !== 'win32',
 }, async t => {

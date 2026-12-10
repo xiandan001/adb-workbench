@@ -142,12 +142,13 @@ test('reselection launches a fresh check even at the same path; cancellation and
   const ui = mount({
     firmwareRestoreFile: async () => file('restored'),
     firmwareChooseFile: async () => selected,
-    firmwareDirectValidateFile: (platform, { firmwareId }) => new Promise(resolve => checks.push({ platform, firmwareId, resolve })),
+    firmwareDirectValidateFile: (platform, { firmwareId }) => firmwareId === 'restored'
+      ? Promise.resolve({ ok: true, modes: ['upgrade'] }) : new Promise(resolve => checks.push({ platform, firmwareId, resolve })),
     firmwareDirectArm: async () => assert.fail('Choosing a file must not arm a firmware job'),
   });
   await flush();
   assert.equal(ui.view().file.firmwareId, 'restored');
-  assert.equal(ui.view().file.verification, undefined);
+  assert.equal(ui.view().file.verification?.phase, 'passed');
   assert.equal(checks.length, 0);
 
   await ui.view().act('file');
@@ -224,7 +225,7 @@ test('a replacement mismatch copies only its exact fingerprint and opens the too
   ui.unmount();
 });
 
-test('restored MTK performs validation only on review; mode cancellation and same-path replacement do not reuse approval', async () => {
+test('restored MTK is validated automatically; mode cancellation and same-path replacement do not reuse approval', async () => {
   const calls = [], modes = ['download-only', 'format-all-download'];
   const file = firmwareId => ({ ok: true, fileName: 'flash.xml', filePath: 'C:/firmware/flash.xml', firmwareId });
   let approve = true, validationFingerprint = 'a'.repeat(64);
@@ -244,7 +245,7 @@ test('restored MTK performs validation only on review; mode cancellation and sam
   }, { platformHint: 'mtk', requestId: 'restored-mtk' }, storage);
   await flush();
   assert.equal(ui.view().file.firmwareId, 'restored');
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, [['validate', 'mtk', 'restored']]);
   assert.equal(await ui.view().act('review', 'download-only'), true);
   assert.deepEqual(calls, [['validate', 'mtk', 'restored'], ['review', 'mtk', 'restored', 'download-only']]);
   assert.equal(ui.view().file.verification.approvedMode, 'download-only');
@@ -268,19 +269,22 @@ test('restored MTK performs validation only on review; mode cancellation and sam
   ui.unmount();
 });
 
-test('leaving a restored MTK review before validation finishes never opens a late confirmation', async () => {
+test('leaving a restored MTK review before refreshed validation finishes never opens a late confirmation', async () => {
   let finishValidation;
+  const validated = { ok: true, reviewRequired: true, modes: ['download-only'], fingerprint: 'a'.repeat(64), board: 'IFPD-G520' };
+  let validations = 0;
   const ui = mount({
     firmwareRestoreFile: async () => ({ ok: true, fileName: 'flash.xml', firmwareId: 'restored' }),
-    firmwareDirectValidateFile: () => new Promise(resolve => { finishValidation = resolve; }),
+    firmwareDirectValidateFile: () => ++validations === 1 ? Promise.resolve(validated) : new Promise(resolve => { finishValidation = resolve; }),
     firmwareDirectReviewFile: () => assert.fail('Left the page before review'),
   }, { platformHint: 'mtk', requestId: 'restored-mtk' });
   await flush();
-  const review = ui.view().act('review', 'download-only');
+  const review = ui.view().act('review', 'download-only', { refresh: true });
   assert.equal(ui.view().file.verification.phase, 'checking');
+  assert.equal(validations, 2);
   ui.active(false);
   ui.view();
-  finishValidation({ ok: true, reviewRequired: true, modes: ['download-only'], fingerprint: 'a'.repeat(64), board: 'IFPD-G520' });
+  finishValidation(validated);
   assert.equal(await review, false);
   assert.equal(ui.view().file.verification.approvedMode, undefined);
   ui.unmount();
@@ -288,13 +292,14 @@ test('leaving a restored MTK review before validation finishes never opens a lat
 
 for (const [platform, modes, fileName] of [
   ['mtk', ['download-only', 'format-all-download'], 'flash.xml'], ['rk', ['upgrade'], 'update.img'],
-]) test(`${platform} quick checks revalidate each picker ticket and never open a separate review dialog`, async () => {
+]) test(`${platform} quick checks validate restored and newly selected firmware without opening a separate review dialog`, async () => {
   const calls = [];
   let next = 0;
   let finish;
   const quickReview = { ok: true, reviewRequired: true, quickReview: true, modes, board: 'IFPD-G520' };
   const api = {
     firmwareStatus: async () => vendorStatus('installed'),
+    firmwareRestoreFile: async () => ({ ok: true, fileName, firmwareId: 'restored' }),
     firmwareChooseFile: async () => ({ ok: true, fileName, filePath: 'C:/firmware/' + fileName, firmwareId: 'picked-' + ++next }),
     firmwareDirectValidateFile: (_platform, { firmwareId }) => {
       calls.push(firmwareId);
@@ -304,6 +309,10 @@ for (const [platform, modes, fileName] of [
     firmwareDirectReviewFile: () => assert.fail('Quick check must not request a separate review'),
   };
   const ui = mount(api, { platformHint: platform, requestId: platform });
+  await flush();
+  assert.equal(ui.view().file.firmwareId, 'restored');
+  assert.equal(ui.view().file.verification?.quickReview, true);
+  assert.deepEqual(calls, ['restored']);
   await ui.view().act('file');
   await flush();
   assert.deepEqual(JSON.parse(JSON.stringify(ui.view().file.verification)), {
@@ -318,13 +327,13 @@ for (const [platform, modes, fileName] of [
   await flush();
   assert.equal(ui.view().file.firmwareId, 'picked-3');
   assert.equal(ui.view().file.verification.quickReview, true);
-  assert.deepEqual(calls, ['picked-1', 'picked-2', 'picked-3']);
+  assert.deepEqual(calls, ['restored', 'picked-1', 'picked-2', 'picked-3']);
 
   assert.equal(await ui.view().act('review', modes.at(-1), { checkOnly: true, jobId: 'expired' }), true);
   assert.equal(ui.view().file.verification.reviewedJobId, 'expired');
   assert.equal(ui.view().file.verification.approvedMode, undefined);
   assert.equal(Object.hasOwn(ui.view().file.verification, 'fingerprint'), false);
-  assert.deepEqual(calls, ['picked-1', 'picked-2', 'picked-3', 'picked-3']);
+  assert.deepEqual(calls, ['restored', 'picked-1', 'picked-2', 'picked-3', 'picked-3']);
   ui.unmount();
 });
 
@@ -343,9 +352,9 @@ test('RK recent file receives fresh verification and review only for whole-packa
     firmwareDirectArm: () => assert.fail('Reviewing is not starting'),
   }, { platformHint: 'rk', requestId: 'restored-rk' });
   await flush();
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, [['validate', 'rk', 'restored-rk']]);
   assert.equal(await ui.view().act('review', 'download-only'), false);
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, [['validate', 'rk', 'restored-rk']]);
   assert.equal(await ui.view().act('review', 'upgrade'), true);
   assert.deepEqual(calls, [['validate', 'rk', 'restored-rk'], ['review', 'rk', 'restored-rk', 'upgrade']]);
   assert.deepEqual(ui.view().file.verification.modes, ['upgrade']);

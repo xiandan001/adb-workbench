@@ -14,14 +14,47 @@ function failure(code) {
     invalid_input: () => tr('AI 请求内容无效或超过大小限制。'),
     unavailable: () => tr('内置 AI 暂不可用，请稍后重试。'),
     timeout: () => tr('AI 请求超时，未自动重试。'),
-    network: () => tr('无法连接内置 AI，未自动重试。'),
+    network: () => tr('无法连接内置 AI。请检查网络或代理设置；材料已保留，未自动重试。'),
+    network_dns: () => tr('内置 AI 的域名无法解析。请检查 DNS 或代理设置；材料已保留，未自动重试。'),
+    network_tls: () => tr('无法验证内置 AI 的 HTTPS 证书。请检查系统时间、证书链或代理设置；未自动重试。'),
+    network_interrupted: () => tr('内置 AI 连接已中断。请检查网络或代理，连接恢复后可用原材料重新核对。'),
     AI_SEND_EXPIRED: () => tr('AI 发送预览已过期，请重新准备。'),
+    AI_SEND_PREVIEW_TIMEOUT: () => tr('AI 预览准备超时，未发送。'),
+    AI_SEND_WORKER: () => tr('AI 预览处理器异常，未发送。'),
+    AI_SEND_QUEUE: () => tr('待处理 AI 请求过多，请先取消或完成现有请求。'),
+    AI_SEND_ENDPOINT: () => tr('AI 目标地址与内置服务不匹配，未发送。'),
+    AI_SEND_OWNER: () => tr('AI 发送窗口已关闭，未发送。'),
+    AI_SEND_CHANGED: () => tr('AI 请求批次已冻结，新增内容需要新的预览。'),
+    AI_SEND_VIP: () => tr('AI 分析需要有效会员授权。'),
     auth: () => tr('内置 AI 认证暂不可用，请稍后重试。'),
     rate_limit: () => tr('内置 AI 当前繁忙或额度不足，未自动重试。'),
     response: () => tr('内置 AI 返回无效结果，未自动重试。'),
     output_limit: () => tr('AI 结果超过本次大小限制，请缩小问题范围。')
   };
   return { ok: false, code, error: messages[code]() };
+}
+
+function transportFailure(error, signal, authorized) {
+  if (signal?.aborted || error?.name === 'AbortError') return failure('cancelled');
+  // Guard and native errors also arrive on the request's error event. Use
+  // trusted codes only: a raw error may include endpoint, proxy or body data.
+  switch (error?.code) {
+    case 'ABORT_ERR': case 'AI_SEND_CANCELLED': return failure('cancelled');
+    case 'AI_SEND_EXPIRED': case 'AI_SEND_QUEUE': case 'AI_SEND_WORKER': case 'AI_SEND_ENDPOINT':
+    case 'AI_SEND_OWNER': case 'AI_SEND_CHANGED': case 'AI_SEND_VIP': return failure(error.code);
+    case 'AI_SEND_INPUT': case 'AI_SEND_LIMIT': return failure('invalid_input');
+    case 'AI_BUILTIN_UNAVAILABLE': case 'AI_BUILTIN_INVALID': return failure('unavailable');
+    case 'AI_SEND_RESPONSE_LIMIT': return failure('output_limit');
+    case 'AI_SEND_TIMEOUT': return failure(authorized ? 'timeout' : 'AI_SEND_PREVIEW_TIMEOUT');
+    case 'ETIMEDOUT': case 'ESOCKETTIMEDOUT': return failure('timeout');
+    case 'ENOTFOUND': case 'EAI_AGAIN': return failure('network_dns');
+    case 'ECONNRESET': case 'EPIPE': return failure('network_interrupted');
+    case 'CERT_HAS_EXPIRED': case 'CERT_NOT_YET_VALID': case 'DEPTH_ZERO_SELF_SIGNED_CERT':
+    case 'SELF_SIGNED_CERT_IN_CHAIN': case 'UNABLE_TO_GET_ISSUER_CERT':
+    case 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY': case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
+    case 'ERR_TLS_CERT_ALTNAME_INVALID': return failure('network_tls');
+    default: return failure('network');
+  }
 }
 
 function readUsage(raw) {
@@ -89,6 +122,7 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
       let req;
       let response;
       let timer;
+      let authorized = false;
       const stop = () => {
         try { response?.destroy(); } catch { /* Cleanup must not expose transport errors. */ }
         try { req?.destroy(); } catch { /* Cleanup must not expose transport errors. */ }
@@ -103,21 +137,25 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
         resolve(result);
       };
       const onAbort = () => finish(failure('cancelled'), true);
-      const onError = error => finish(failure(signal?.aborted || error?.name === 'AbortError' || error?.code === 'AI_SEND_CANCELLED'
-        ? 'cancelled' : error?.code === 'AI_SEND_EXPIRED' ? 'AI_SEND_EXPIRED' : 'network'), true);
-      const startTimer = () => { if (!settled && !timer) timer = setTimeout(() => finish(failure('timeout'), true), LIMITS.timeoutMs); };
+      const onError = error => finish(transportFailure(error, signal, authorized), true);
+      const startTimer = () => {
+        authorized = true;
+        if (!settled && !timer) timer = setTimeout(() => finish(failure('timeout'), true), LIMITS.timeoutMs);
+      };
       if (!deferTimeoutUntilAuthorized) startTimer();
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) { onAbort(); return; }
       try {
         req = request({ ...prepared.options, signal }, res => {
           response = res;
-          res.on('error', () => finish(failure('network'), true));
+          res.on('error', onError);
           res.on('aborted', () => finish(failure('network'), true));
           res.on('close', () => { if (!res.complete) finish(failure('network'), true); });
           if (settled) { stop(); return; }
           if (res.statusCode !== 200) {
-            const code = [401, 403].includes(res.statusCode) ? 'auth' : res.statusCode === 429 ? 'rate_limit' : 'response';
+            const code = [401, 403].includes(res.statusCode) ? 'auth' : res.statusCode === 429 ? 'rate_limit'
+              : res.statusCode === 413 ? 'invalid_input' : [408, 504].includes(res.statusCode) ? 'timeout'
+                : [502, 503].includes(res.statusCode) ? 'unavailable' : 'response';
             finish(failure(code), true);
             return;
           }
@@ -168,4 +206,5 @@ function createBuiltinBatchClient(options) {
   };
 }
 
-module.exports = { createBuiltinClient, createBuiltinBatchClient, LIMITS };
+module.exports = { createBuiltinClient, createBuiltinBatchClient, LIMITS,
+  classifyBuiltinTransportError: transportFailure, createBuiltinFailure: failure };

@@ -9,12 +9,11 @@ function stateFrom(previous, response) {
     enabled: typeof response.enabled === 'boolean' ? response.enabled : previous?.enabled,
     modes: Array.isArray(response.modes) ? response.modes : previous?.modes,
     sessionReviewRequired: typeof response.sessionReviewRequired === 'boolean' ? response.sessionReviewRequired : previous?.sessionReviewRequired,
-    mtkAutoPowerOn: typeof response.mtkAutoPowerOn === 'boolean' ? response.mtkAutoPowerOn : previous?.mtkAutoPowerOn,
+    powerOnOnly: typeof response.powerOnOnly === 'boolean' ? response.powerOnOnly : previous?.powerOnOnly,
     mtkFastReview: typeof response.mtkFastReview === 'boolean' ? response.mtkFastReview : previous?.mtkFastReview,
     rkFastReview: typeof response.rkFastReview === 'boolean' ? response.rkFastReview : previous?.rkFastReview,
     job: Object.hasOwn(response, 'job') ? response.job : previous?.job,
     globalBusy: typeof response.busy === 'boolean' ? response.busy : previous?.globalBusy,
-    savedTarget: Object.hasOwn(response, 'savedTarget') ? response.savedTarget : previous?.savedTarget,
     toolReady: typeof response.toolReady === 'boolean' ? response.toolReady : previous?.toolReady,
   };
 }
@@ -110,15 +109,11 @@ export function useFirmwareDirect({ platform, active, firmwareId, api = globalTh
       : readError?.platform === platform ? readError : null,
     busy, running, cancelling, unavailable: !api?.firmwareDirectState,
     arm: value => request(() => api?.firmwareDirectArm?.(platform, value)),
-    choose: value => request(() => api?.firmwareDirectChoose?.(platform, value)),
-    enterLoader: id => request(() => api?.firmwareDirectEnterLoader?.(platform, id)),
     cancel: id => request(() => api?.firmwareDirectCancel?.(platform, id), true),
-    registerTarget: api?.firmwareDirectRegisterTarget ? () => setup('register', () => api.firmwareDirectRegisterTarget(platform)) : undefined,
     clearReviewError: () => setActionError(previous => previous?.platform === platform && previous.firmwareId === firmwareId &&
       ['flash-firmware-changed', 'flash-firmware-review-required'].includes(previous.code) ? null : previous),
     prepareTool: api?.firmwareDirectPrepareTool ? options => setup(options?.local ? 'tool-local' : 'tool', () => options?.local
       ? api.firmwareDirectPrepareTool(platform, { local: true }) : api.firmwareDirectPrepareTool(platform)) : undefined,
-    registeringTarget: setupAction === 'register',
     preparingTool: setupAction === 'tool' || setupAction === 'tool-local',
     preparingLocalTool: setupAction === 'tool-local',
   };

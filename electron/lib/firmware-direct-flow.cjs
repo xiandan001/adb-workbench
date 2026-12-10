@@ -64,9 +64,9 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
     job.timer?.unref?.();
   }
 
-  async function snapshot(job, fresh = false) {
-    const result = await services.scan(job.plan, { signal: job.abort.signal, fresh });
-    if (result?.code === 'flash-platform-mismatch' || result?.code === 'flash-mtk-auto-target-present') {
+  async function snapshot(job, fresh = false, powerBaseline = false) {
+    const result = await services.scan(job.plan, { signal: job.abort.signal, fresh, powerBaseline });
+    if (['flash-platform-mismatch', 'flash-mtk-auto-target-present', 'flash-rk-auto-target-unconfirmed'].includes(result?.code)) {
       return { candidates: [], anchor: null, blocked: result.code };
     }
     if (!result?.ok || !Array.isArray(result.candidates)) return null;
@@ -119,10 +119,12 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
         if (!alive(job)) return;
         if (!result?.ok) { finish(job, result?.cancelled ? 'cancelled' : 'failed', result?.code || 'flash-cancelled'); return; }
       }
-      const baseline = await snapshot(job);
+      const autoRk = job.platform === 'rk' && job.plan.autoPowerOn;
+      const baseline = await snapshot(job, autoRk, autoRk);
       if (!alive(job)) return;
       if (!baseline) { finish(job, 'failed', 'flash-usb-unavailable'); return; }
       if (baseline.blocked) { finish(job, 'failed', baseline.blocked); return; }
+      if (autoRk && (baseline.anchor || baseline.candidates.length)) { finish(job, 'failed', 'flash-rk-auto-target-present'); return; }
       job.anchor = baseline.anchor || null;
       if (job.plan.profile?.product && !job.anchor && !job.plan.coldStart) { finish(job, 'failed', 'flash-anchor-required'); return; }
       const only = !job.plan.coldStart && !request.targetHint && baseline.candidates.length === 1 ? baseline.candidates[0] : null;
@@ -139,6 +141,14 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       if (!alive(job)) { await staged?.release?.(); return; }
       if (!staged?.firmware) { finish(job, 'failed', staged?.code || 'flash-plan-changed'); return; }
       job.staged = staged;
+      if (autoRk) {
+        // A device connected during staging or either consent is not a post-arming arrival.
+        const ready = await snapshot(job, true, true);
+        if (!alive(job)) return;
+        if (!ready || ready.blocked || ready.anchor || ready.candidates.length) {
+          finish(job, 'failed', !ready ? 'flash-usb-unavailable' : ready.blocked || 'flash-rk-auto-target-present'); return;
+        }
+      }
       job.deadline = now() + waitMs;
       if (job.plan.elevatedMtk) { await armVendor(job); return; }
       if (only) { await dispatch(job, only); return; }
@@ -162,6 +172,10 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       }
       if (!fresh) {
         Object.assign(job, { candidates: [], phase: 'waiting', code: 'flash-usb-unavailable' });
+      } else if (job.platform === 'rk' && job.plan.autoPowerOn) {
+        if (fresh.anchor || fresh.candidates.length > 1) { finish(job, 'failed', 'flash-rk-auto-target-unconfirmed'); return; }
+        if (fresh.candidates.length === 1) { await dispatch(job, fresh.candidates[0]); return; }
+        Object.assign(job, { candidates: [], phase: 'waiting', code: undefined });
       } else if (job.anchor) {
         const matched = fresh.candidates.filter(target => services.matchesAnchor(job.anchor, target, job.plan));
         if (matched.length === 1) { await dispatch(job, matched[0], true); return; }
@@ -206,13 +220,14 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       if (!services.canStart(job.owner) || !await services.validate(job.plan, job.staged, { signal: job.abort.signal })) {
         finish(job, 'failed', 'flash-plan-changed'); return;
       }
-      const sameTarget = item => item.id === target.id && item.identity === target.identity &&
+      const sameTarget = item => item.location === target.location && item.id === target.id && item.identity === target.identity &&
         item.selector === target.selector && (!automatic || services.matchesAnchor(job.anchor, item, job.plan));
       const fresh = await writeGateSnapshot(job);
       if (!alive(job)) return;
       if (expired(job)) { finish(job, 'cancelled', 'flash-wait-expired'); return; }
       if (fresh?.blocked) { finish(job, 'failed', fresh.blocked); return; }
-      const exact = fresh?.candidates.find(sameTarget);
+      const singleRequired = job.platform === 'rk' && job.plan.autoPowerOn;
+      const exact = (!singleRequired || fresh?.candidates.length === 1) && fresh?.candidates.find(sameTarget);
       if (!exact || !services.canStart(job.owner)) { finish(job, 'failed', 'flash-plan-changed'); return; }
       const coldMtk = job.platform === 'mtk' && job.plan.coldStart === true;
       if (!job.plan.profile?.product) job.phase = 'writing';
@@ -223,7 +238,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
           const latest = await writeGateSnapshot(job);
           const stillApproved = item => item.id === handoff.id && item.identity === handoff.identity && item.selector === handoff.selector &&
             item.location === exact.location && (!automatic || services.matchesAnchor(job.anchor, item, job.plan));
-          return canCheckWriteTarget(job) && latest?.candidates.some(stillApproved);
+          return canCheckWriteTarget(job) && (!singleRequired || latest?.candidates.length === 1) && latest?.candidates.some(stillApproved);
         },
         onWriteStart: () => { if (alive(job) && job.phase === 'checking') job.phase = 'writing'; },
         onReady: info => { if (coldMtk) markVendorReady(job, 'checking', info); },
@@ -268,7 +283,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
     if (result?.transferCompleted !== true) {
       const safeCodes = new Set(['flash-plan-changed', 'flash-mtk-port-unknown', 'flash-cancelled', 'flash-wait-expired',
         'flash-tool-unavailable', 'flash-rk-storage-unverified', 'flash-target-unavailable', 'flash-busy', 'flash-vendor-busy',
-        'flash-mtk-auto-target-present']);
+        'flash-mtk-auto-target-present', 'flash-rk-auto-target-unconfirmed', 'flash-platform-mismatch']);
       const nativeCodes = { 'mtk-uac-cancelled': 'flash-cancelled', 'mtk-target-mismatch': 'flash-plan-changed', 'mtk-mode-mismatch': 'flash-mode-mismatch',
         'mtk-tool-start-failed': 'flash-tool-unavailable', 'mtk-wait-expired': 'flash-wait-expired' };
       const code = safeCodes.has(result?.code) ? result.code :

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const { setImmediate: flush } = require('node:timers/promises');
 
 const source = fs.readFileSync(require.resolve('../src/components/DeviceWifiDialog.jsx'), 'utf8');
+const styles = fs.readFileSync(require.resolve('../src/components/DeviceWifiDialog.css'), 'utf8');
 const load = source.match(/const loadView = useCallback\((async current => \{[\s\S]+?\n {2}\}), \[deviceId\]\);/)[1];
 const operate = source.match(/async function run\(kind, task, accept, reject\) \{[\s\S]+?\n {2}\}/)[0];
 const initial = { ok: true, enabled: true, ssid: 'Current', canWrite: true };
@@ -18,6 +19,14 @@ function harness(readView, schedule = callback => callback()) {
   const [loadView, run] = vm.runInNewContext(`[( ${load} ), ( ${operate} )]`, ctx);
   return { state, current, busyRef, loadView: () => loadView(current), run };
 }
+
+test('Wi-Fi modal dims the page without filtering the Chromium backdrop layer', () => {
+  assert.match(source, /dialog\.showModal\(\)/);
+  const backdrop = styles.match(/\.device-wifi-dialog::backdrop\s*\{([^}]+)\}/)?.[1];
+  assert.match(backdrop ?? '', /\bbackground(?:-color)?:\s*#[\da-f]{8}\b/i);
+  const filter = backdrop.match(/backdrop-filter\s*:\s*([^;]+)/i)?.[1].trim().toLowerCase();
+  assert.equal(filter ?? 'none', 'none');
+});
 
 test('a late cached list cannot undo a switch after the progressive status has enabled the controls', async () => {
   let finishList;

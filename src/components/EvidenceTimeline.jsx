@@ -47,6 +47,7 @@ function stepStatus(status) {
 export default function EvidenceTimeline({ timeline, selectedId, onSelect, onOpen, isDark, subtle }) {
   useLocale();
   const [source, setSource] = useState('all');
+  const [reference, setReference] = useState(''), [invalidRef, setInvalidRef] = useState(false);
   const list = useRef(null), active = useRef(null);
   const selected = timeline.events.find(event => event.id === selectedId);
   const first = timeline.events.find(event => event.id === timeline.firstAnomalyId);
@@ -68,6 +69,21 @@ export default function EvidenceTimeline({ timeline, selectedId, onSelect, onOpe
         <Flag size={12} aria-hidden="true" />{tr('定位首个异常')}
       </button>}
     </div>
+    {timeline.events.some(event => event.eventRef) && <details className="rounded-md border border-current/15 px-2 py-1.5 text-xs">
+      <summary className="cursor-pointer">{tr('定位 Agent 事件引用')}</summary>
+      <form className="mt-2 flex flex-wrap items-center gap-1.5" onSubmit={e => {
+        e.preventDefault();
+        const match = timeline.events.find(event => event.eventRef === reference.trim());
+        setInvalidRef(!match);
+        if (match) { setSource('all'); onSelect(match); }
+      }}>
+        <input type="text" aria-label={tr('事件引用')} maxLength={64} value={reference}
+          placeholder={tr('粘贴当前证据包的事件引用')} onChange={e => { setReference(e.target.value); setInvalidRef(false); }}
+          className="min-w-0 flex-1 rounded border border-current/25 bg-transparent px-2 py-1.5" />
+        <button type="submit" disabled={!reference.trim()} className="rounded border border-current/25 px-2 py-1.5 disabled:opacity-40">{tr('定位引用')}</button>
+      </form>
+      {invalidRef && <p role="status" className="mt-1 text-amber-600">{tr('此引用不属于当前打开的证据包。')}</p>}
+    </details>}
     {timeline.partial && <p className={`text-xs ${subtle}`}>{tr('仅展示包内已采集的事件，部分记录缺失或超出预览范围。')}</p>}
     {!!events.length && <>
       <label className="flex items-center gap-2 text-xs"><span className={subtle}>{tr('事件来源')}</span>

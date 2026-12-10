@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { CheckCircle2, ChevronDown, Download, Loader2, TriangleAlert } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, TriangleAlert } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
 import SelectMenu from './SelectMenu.jsx';
@@ -19,7 +19,7 @@ const phaseLabels = {
   preparing: () => tr('正在核对刷机固件…'),
   confirming: () => tr('等待确认本次刷机'),
   waiting: () => tr('等待刷机设备'),
-  'choice-required': () => tr('请选择要刷写的设备'),
+  'choice-required': () => tr('无法确定唯一刷机目标，请取消后重新准备。'),
   checking: () => tr('正在复查刷机目标…'),
   authorizing: () => tr('正在启动 MTK 刷机工具…'),
   armed: () => tr('刷机工具已就绪'),
@@ -51,8 +51,6 @@ function writeDetail(job) {
   const stagePercent = validPercent(job.stagePercent);
   return stagePercent === undefined ? '' : tr('当前阶段 {0}%', { 0: stagePercent });
 }
-const keepConnectedBeforeReady = () => tr('工具就绪前请保持 USB 连接和供电，不要重启或断电。');
-const waitBeforePowerOn = () => tr('等到界面提示等待刷机设备后，再给断电的设备上电。');
 const keepSameDevice = () => tr('保持目标设备接在原 USB 口，不要换线或更换设备。');
 const waitForAutoPowerOn = () => tr('请保持目标设备断电，等刷机工具提示就绪后再上电。');
 const errors = {
@@ -67,9 +65,11 @@ const errors = {
   'flash-profile-no-match': () => tr('该固件尚未完成应用内直刷验收，可使用厂商工具。'),
   'flash-firmware-content-unverified': () => tr('固件结构检查通过，但整包内容与已验收的直刷版本不一致。请选择已验收固件，或使用厂商工具。'),
   'flash-firmware-review-required': () => tr('本次核对已失效，请重新核对固件。'),
-  'flash-anchor-required': () => tr('请先用 USB ADB 连接一台受支持的设备，再开始直刷。'),
-  'flash-mtk-port-unknown': () => tr('这个 USB 口还没有记录 MTK 下载端口。请先让目标设备进入一次刷机模式，回到 Android 后用同一 USB 口重试。'),
+  'flash-anchor-required': () => tr('无法确认原目标，请检查连接并重试。'),
+  'flash-mtk-port-unknown': () => tr('未能确认 MTK 下载端口。请只连接这一台设备，保持同一 USB 口，重试等待上电。'),
   'flash-mtk-auto-target-present': () => tr('单设备自动直刷要求其他刷机设备先断开，目标设备先断电。'),
+  'flash-rk-auto-target-present': () => tr('已检测到刷机设备。请断开其他刷机设备，让目标设备断电后重新准备。'),
+  'flash-rk-auto-target-unconfirmed': () => tr('未能唯一确认 RK 刷机设备。请只保留一台目标设备，断电后重新准备。'),
   'flash-rk-storage-unverified': () => tr('未能核实 RK 芯片或存储。请检查驱动和 USB 连接后重试。'),
   'flash-vendor-busy': () => tr('厂商刷机工具仍在运行。请等待现有任务结束并关闭工具。'),
   'flash-mode-mismatch': () => tr('刷机工具执行模式与所选模式不一致，未确认刷写结果。'),
@@ -83,9 +83,7 @@ const errors = {
   'flash-boot-unverified': () => tr('请检查设备能否启动，并核对固件版本。'),
   'flash-wait-expired': () => tr('等待刷机设备超时，可再次开始。'),
 };
-const errorText = (code, coldStart) => code === 'flash-mtk-port-unknown' && coldStart
-  ? tr('未能确认 MTK 下载端口。请只连接这一台设备，保持同一 USB 口，重试等待上电。')
-  : Object.hasOwn(errors, code) ? errors[code]() : tr('固件刷机操作未完成，请重试。');
+const errorText = code => Object.hasOwn(errors, code) ? errors[code]() : tr('固件刷机操作未完成，请重试。');
 
 function firmwareMismatchActions({ button, theme, disabled, fingerprint, onCopyPath, onOpenVendor, onCopyFingerprint, feedback }) {
   const action = callback => () => { if (!disabled) void callback(); };
@@ -111,14 +109,12 @@ function firmwareMismatchActions({ button, theme, disabled, fingerprint, onCopyP
   </div>;
 }
 
-export default function FirmwareDirectPanel({ direct, platform, theme, file, targetHint, blocked, onCopyFirmwarePath,
+export default function FirmwareDirectPanel({ direct, platform, theme, file, blocked, onCopyFirmwarePath,
   onOpenVendor, onCopyFirmwareFingerprint, handoffFeedback, handoffDisabled, onReviewFirmware, reviewPending, reviewFeedback }) {
   useLocale();
   const title = useId();
   const [choice, setChoice] = useState(null);
-  const [targetChoice, setTargetChoice] = useState(null);
-  const [targetDisclosure, setTargetDisclosure] = useState(null);
-  const { enabled, job: currentJob, busy, running, error, unavailable, savedTarget, registeringTarget, toolReady, preparingTool, preparingLocalTool } = direct;
+  const { enabled, job: currentJob, busy, running, error, unavailable, toolReady, preparingTool, preparingLocalTool } = direct;
   const modes = (direct.modes || []).filter(mode => Object.hasOwn(modeLabels, mode));
   const defaultMode = defaultModes[platform];
   const preferred = choice?.platform === platform ? choice.mode : defaultMode;
@@ -163,39 +159,17 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
   const dark = isDarkTheme(theme);
   const accent = dark ? 'text-amber-300' : 'text-amber-700';
   const button = 'inline-flex min-h-10 min-w-0 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
-  const available = enabled === true;
+  const available = enabled === true && direct.powerOnOnly === true;
   const formatsStorage = mode === 'format-all-download';
   const modeRisk = available && !running && (formatsStorage
     ? tr('格式化后下载会先清除存储，可能影响设备配置和校准数据。')
     : mode === 'firmware-upgrade' ? tr('固件升级可能改写分区并清除数据，请先备份。') : null);
   const modeRiskId = `${title}-mode-risk`;
-  const autoPowerOn = platform === 'mtk' && direct.mtkAutoPowerOn === true;
-  const autoJob = platform === 'mtk' && job?.autoPowerOn === true;
-  const entryButtonVisible = job?.phase === 'armed' && !autoJob && !job.coldStart && job.entryAvailable && typeof direct.enterLoader === 'function';
-  const entryBlocked = Boolean(busy || blocked || job?.entryRequested);
-  const savedLabel = savedTarget?.label ? [savedTarget.label, savedTarget.port].filter(Boolean).join(' · ') : '';
-  const targetOptions = [
-    ...(savedLabel ? [{ value: 'saved', label: tr('使用已保存的 USB 目标（设备可未连接）') }] : []),
-    { value: 'connected', label: tr('当前 USB 设备') },
-    { value: 'cold', label: autoPowerOn ? tr('单设备上电自动刷机（无需 ADB 或登记）') : tr('等待设备上电（无需 ADB 或登记）') },
-  ];
-  const targetContext = JSON.stringify([platform, targetHint || null]);
-  const defaultTarget = targetHint ? 'connected' : savedLabel ? 'saved' : 'cold';
-  const preferredTarget = targetChoice?.context === targetContext ? targetChoice.value : defaultTarget;
-  const selectedTarget = targetOptions.find(option => option.value === preferredTarget) || targetOptions.find(option => option.value === defaultTarget);
-  const coldTarget = selectedTarget.value === 'cold';
-  const autoTarget = coldTarget && autoPowerOn;
-  const target = selectedTarget.value === 'saved' ? { useSavedTarget: true } :
-    coldTarget ? { coldStart: true } : targetHint ? { targetHint } : {};
-  const coldJob = job?.coldStart === true;
-  const selectTarget = value => {
-    setTargetChoice({ context: targetContext, value });
-    setTargetDisclosure(null);
-  };
-  const optionsOpen = targetDisclosure === targetContext;
+  const autoJob = available && job?.autoPowerOn === true;
+  const powerReady = autoJob && !job.code && (platform === 'rk' ? job.phase === 'waiting' : job.phase === 'armed');
   const targetBlocked = Boolean(busy || blocked);
   const needsTool = toolReady === false;
-  const canArm = Boolean(enabled && ready && mode && !running && !targetBlocked && !needsTool && !contentMismatch &&
+  const canArm = Boolean(available && ready && mode && !running && !targetBlocked && !needsTool && !contentMismatch &&
     (sessionReview ? reviewed || quickChecked : !verification || modeVerified));
   const showReview = sessionReview && ready && !contentMismatch && (quickReview
     ? verification?.phase !== 'checking' && (!quickPackage || reviewExpired)
@@ -209,22 +183,13 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
     onCopyPath: typeof file.filePath === 'string' && file.filePath ? onCopyFirmwarePath : undefined, onOpenVendor,
     onCopyFingerprint: onCopyFirmwareFingerprint, feedback: handoffFeedback,
   }) : null;
-  const optionsId = `${title}-target-options`;
   const mismatch = (error ? error.code : job?.code) === 'flash-platform-mismatch';
-  const registerAction = direct.registerTarget && <button type="button" disabled={targetBlocked}
-    aria-busy={registeringTarget} className={`${button} ${theme.button.secondary}`} onClick={() => {
-      if (targetBlocked) return;
-      void direct.registerTarget();
-    }}>
-    {registeringTarget && <Loader2 size={14} aria-hidden="true" className="shrink-0 animate-spin" />}
-    {tr('登记当前 USB 目标')}
-  </button>;
   return <section className={`min-w-0 space-y-3 self-start rounded-lg border p-3 ${theme.input}`} aria-labelledby={title}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
         <h4 id={title} className="text-sm font-semibold">{tr('应用内直刷')}</h4>
         {!available && <p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>
-          {enabled === false || unavailable ? errors['flash-profile-unverified']() : !error && tr('正在检查直刷支持…')}
+          {typeof enabled === 'boolean' || unavailable ? errors['flash-profile-unverified']() : !error && tr('正在检查直刷支持…')}
         </p>}
         {available && !ready && !job && <p className={`mt-1 text-xs ${theme.textMuted}`}>{errors['flash-firmware-unavailable']()}</p>}
       </div>
@@ -256,10 +221,10 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
           aria-describedby={modeRisk ? modeRiskId : undefined}
           onClick={() => {
             if (!canArm) return;
-            void direct.arm({ firmwareId: file.firmwareId, mode, ...target });
+            void direct.arm({ firmwareId: file.firmwareId, mode, coldStart: true });
           }}>
-          {busy && !registeringTarget ? <Loader2 size={15} className="shrink-0 animate-spin" aria-hidden="true" /> : <Download size={15} className="shrink-0" aria-hidden="true" />}
-          {autoTarget ? tr('准备上电自动刷机') : coldTarget ? tr('等待设备上电') : tr('开始刷机')}
+          {busy ? <Loader2 size={15} className="shrink-0 animate-spin" aria-hidden="true" /> : <Download size={15} className="shrink-0" aria-hidden="true" />}
+          {tr('准备上电自动刷机')}
         </button>}
       </div>}
     </div>
@@ -293,49 +258,25 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
       </>}
       {verification?.phase === 'failed' && <>
         <p className="font-medium">{tr('未开始刷机：固件校验未通过')}</p>
-        <p>{errorText(Object.hasOwn(errors, verification.code) ? verification.code : 'flash-firmware-read-failed', coldTarget)}</p>
+        <p>{errorText(Object.hasOwn(errors, verification.code) ? verification.code : 'flash-firmware-read-failed')}</p>
         {mismatchActions}
       </>}
       {sessionReview && reviewFeedback}
     </div>}
-    {available && !running && <div className="space-y-2 border-t border-current/10 pt-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="min-w-0 break-words text-xs">
-          <span className={`${theme.textMuted} me-2`}>{tr('刷机目标')}</span>
-          <span className="font-medium">{selectedTarget.value === 'saved' ? savedLabel : selectedTarget.label}</span>
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {!coldTarget && <button type="button" disabled={targetBlocked} className={`${button} ${theme.button.secondary}`}
-            onClick={() => { if (!targetBlocked) selectTarget('cold'); }}>{tr('改为等待上电')}</button>}
-          {!autoTarget && !savedLabel && registerAction}
-          {targetOptions.length > 1 && <button type="button" disabled={targetBlocked} aria-controls={optionsId} aria-expanded={optionsOpen}
-            className={`${button} ${theme.button.secondary}`} onClick={() => setTargetDisclosure(optionsOpen ? null : targetContext)}>
-            {tr('更换目标')}
-            <ChevronDown aria-hidden="true" size={14} className={optionsOpen ? 'rotate-180' : ''} />
-          </button>}
-        </div>
-      </div>
-      {optionsOpen && <div id={optionsId} className="flex flex-wrap items-center gap-2">
-        <SelectMenu ariaLabel={tr('刷机目标')} value={selectedTarget.value} isDark={dark} compact options={targetOptions}
-          disabled={targetBlocked} onChange={selectTarget} />
-        {(savedLabel || autoTarget) && registerAction}
-      </div>}
-      {autoTarget && <div role="status" className={`space-y-1 rounded-md border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-xs leading-5 ${accent}`}>
-        {showReview && !quickReview && <p className="font-medium">{tr('尚未开始等待上电，请先核对本次固件。')}</p>}
-        <p>{tr('不需要预先识别 COM 端口。只连接一台待刷设备，并保持断电。')}</p>
-      </div>}
-      {!autoTarget && !savedLabel && registerAction && <p className={`text-xs leading-5 ${theme.textMuted}`}>
-        {tr('先通过 USB 调试连接目标设备，再登记。之后可在设备未连接时使用已保存的目标。')}
-      </p>}
+    {available && !running && <div className={`space-y-1 border-t border-current/10 pt-2 text-xs leading-5 ${theme.textMuted}`}>
+      <p className="font-medium">{tr('单设备上电自动刷机（无需 ADB 或登记）')}</p>
+      {showReview && !quickReview && <p>{tr('尚未开始等待上电，请先核对本次固件。')}</p>}
+      <p>{platform === 'mtk' ? tr('不需要预先识别 COM 端口。只连接一台待刷设备，并保持断电。')
+        : tr('准备前让目标设备保持断电，并断开其他刷机设备。')}</p>
     </div>}
     {modeRisk && <p id={modeRiskId} role="status" className={`flex items-start gap-2 rounded-md px-2.5 py-2 text-xs leading-5 ${formatsStorage
       ? `bg-red-500/10 ${dark ? 'text-red-300' : 'text-red-800'}` : `bg-amber-500/10 ${accent}`}`}>
       <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
       {modeRisk}
     </p>}
-    {busy && !registeringTarget && !preparingTool && !status && <div role="status" className={`space-y-1 text-xs ${theme.textMuted}`}>
+    {busy && !preparingTool && !status && <div role="status" className={`space-y-1 text-xs ${theme.textMuted}`}>
       <p>{phaseLabels.preparing()}</p>
-      <p className={accent}>{autoTarget ? waitForAutoPowerOn() : coldTarget ? waitBeforePowerOn() : keepConnectedBeforeReady()}</p>
+      <p className={accent}>{waitForAutoPowerOn()}</p>
     </div>}
     {status && <div className="space-y-2 border-t border-current/10 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -348,14 +289,12 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
           {job.targetLabel && <p className={`mt-0.5 break-words text-xs ${theme.textMuted}`}>{job.targetLabel}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
-          {entryButtonVisible && <button type="button" className={`${button} ${theme.button.primary}`} disabled={entryBlocked}
-            onClick={() => { if (!entryBlocked) void direct.enterLoader(job.id); }}>{tr('进入刷机模式')}</button>}
           {cancellableDirectPhases.has(job.phase) && <button type="button" className={`${button} ${theme.button.secondary}`}
             disabled={direct.cancelling} onClick={() => void direct.cancel(job.id)}>{tr('取消')}</button>}
         </div>
       </div>
-      {(['preparing', 'confirming', 'authorizing'].includes(job.phase) || autoJob && job.phase === 'waiting') && <p className={`text-xs leading-5 ${accent}`}>
-        {autoJob ? waitForAutoPowerOn() : coldJob ? (job.phase === 'preparing' ? waitBeforePowerOn() : keepSameDevice()) : keepConnectedBeforeReady()}
+      {(autoJob && !powerReady && ['preparing', 'confirming', 'authorizing', 'waiting'].includes(job.phase)) && <p className={`text-xs leading-5 ${accent}`}>
+        {waitForAutoPowerOn()}
       </p>}
       {preparation === 'staging-firmware' && <>
         <progress className="h-2 w-full accent-cyan-500" max={100} value={preparationPercent} aria-label={tr('固件准备进度')} />
@@ -364,40 +303,13 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
           {preparationPercent !== undefined && <span>{preparationPercent}%</span>}
         </p>
       </>}
-      {job.phase === 'waiting' && !autoJob && <p className={`text-xs leading-5 ${theme.textMuted}`}>
-        {platform === 'rk' ? (job.coldStart
-          ? tr('按板卡要求断电上电或长按电源键进入 Loader / Maskrom，识别后选定目标。')
-          : tr('保持同一 USB 口，按板卡要求断电上电或长按电源键进入 Loader / Maskrom。'))
-          : coldJob ? tr('只连接一台待刷设备，连接 Touch 线后给目标设备上电进入 Download；识别后选定目标。')
-            : tr('请手动让目标设备进入刷机模式。')}
-      </p>}
       {job.phase === 'authorizing' && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('如出现 Windows 管理员授权，请手动确认；工具就绪后再让设备进入刷机模式。')}</p>}
-      {job.phase === 'armed' && autoJob && <div role="status" className={`space-y-1 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2 text-xs leading-5 ${dark ? 'text-emerald-300' : 'text-emerald-700'}`}>
-        <p className="font-semibold">{tr('现在给设备上电，工具识别到下载端口后会自动开始刷机。')}</p>
+      {powerReady && <div role="status" className={`space-y-1 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2 text-xs leading-5 ${dark ? 'text-emerald-300' : 'text-emerald-700'}`}>
+        <p className="font-semibold">{platform === 'rk'
+          ? tr('现在给目标设备上电，按板卡要求进入 Loader / Maskrom；系统将自动核对目标并刷机。')
+          : tr('现在给设备上电，工具识别到下载端口后会自动开始刷机。')}</p>
         <p>{tr('只连接这台待刷设备，不要更换 USB 口或连接其他刷机设备。')}</p>
       </div>}
-      {job.phase === 'armed' && !autoJob && <div role="status" className={`space-y-1 text-xs leading-5 ${theme.textMuted}`}>
-        <p>{job.entryRequested ? tr('已请求进入刷机模式，正在等待设备出现。') : platform === 'mtk'
-          ? coldJob ? tr('工具已就绪，正在等待选定设备的下载端口。')
-            : tr('工具就绪后，将 Touch 线接到已登记的电脑 USB 口，再给目标设备断电上电。')
-          : tr('请按设备说明手动进入刷机模式。')}</p>
-        {platform === 'mtk' && coldJob && <p>{tr('若下载端口已消失，请保持同一台设备和同一个 USB 口，断电后重新上电。')}</p>}
-        {!job.entryRequested && entryButtonVisible && <p>{tr('也可点击「进入刷机模式」，无需手动重启设备。')}</p>}
-        {job.entryRequested && <p>{keepSameDevice()}</p>}
-      </div>}
-      {job.phase === 'choice-required' &&
-        <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('请核对板卡后选择；选定目标并确认前不会写入。')}</p>}
-      {job.phase === 'choice-required' && <ul className="max-h-48 space-y-2 overflow-y-auto">
-        {(job.candidates || []).map(candidate => <li key={candidate.id}>
-          <button type="button" className={`${button} w-full justify-start text-left ${theme.button.secondary}`} disabled={busy}
-            onClick={() => void direct.choose({ jobId: job.id, targetId: candidate.id })}>
-            <span className="min-w-0">
-              <span className="block break-words">{candidate.label}</span>
-              {candidate.details && <span className={`block break-words text-xs ${theme.textMuted}`}>{candidate.details}</span>}
-            </span>
-          </button>
-        </li>)}
-      </ul>}
       {(writing || verifying) && <>
         {!formatProgressPending && <div className="firmware-write-meter" data-indeterminate={meterPercent === undefined || undefined}>
           <progress max={100} value={meterPercent} aria-label={percent === undefined && stepPercent !== undefined ? writeStatus : tr('刷机进度')} />
@@ -412,12 +324,12 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, tar
       </>}
       {job.code && job.code !== 'flash-platform-mismatch' && (job.phase !== 'cancelled' || job.code === 'flash-wait-expired') &&
         <p role={firmwareCheckFailed(job.code) ? 'alert' : undefined}
-          className={`break-words text-xs leading-5 ${job.phase === 'failed' ? accent : theme.textMuted}`}>{errorText(job.code, coldJob)}</p>}
+          className={`break-words text-xs leading-5 ${job.phase === 'failed' ? accent : theme.textMuted}`}>{errorText(job.code)}</p>}
       {mismatchActions}
     </div>}
     {mismatch ? <p role="alert" className={`flex items-start gap-2 rounded-md bg-amber-500/10 px-2.5 py-2 text-xs leading-5 ${accent}`}>
       <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
       {errors['flash-platform-mismatch']()}
-    </p> : error && <p role="alert" className={`text-xs ${accent}`}>{errorText(error.code, coldTarget)}</p>}
+    </p> : error && <p role="alert" className={`text-xs ${accent}`}>{errorText(error.code)}</p>}
   </section>;
 }

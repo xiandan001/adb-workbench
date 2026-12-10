@@ -9,6 +9,7 @@ const STATE = 'checkpoint.json';
 const OWNER = 'stress-run-id.json';
 const ID = /^task-[\d]+-[a-f0-9]{1,32}$/i;
 const MAX_FAILURES = 120;
+const protocolReview = require('./task-protocol-review.cjs');
 const text = (value, n = 256) => String(value || '').slice(0, n);
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
@@ -69,6 +70,7 @@ function save(root, task) {
   }
   atomicJson(path.join(dir, STATE), { version: 1, id: task.id, scriptName: text(task.scriptName),
     artifactBaseDir: task.artifactBaseDir, directoryNonce: task.stressDirectoryNonce,
+    protocolReview: task.protocolReview || protocolReview.plan(task.script,task.deviceRuns.length),
     createdAt: task.createdAt, startedAt: task.startedAt, updatedAt: new Date().toISOString(),
     completedSteps: count(task.committedStressSteps), failedSteps: count(task.committedStressFailedSteps), offset: count(task.stressJournalOffset),
     devices: task.deviceRuns.map(run => ({ id: text(run.originalDeviceId || run.deviceId, 300), completed: count(run.completedRounds),
@@ -76,10 +78,11 @@ function save(root, task) {
 }
 
 function recordRound(root, task, run, round) {
+  const targetIndex = task.deviceRuns.indexOf(run);
   if (round.status === 'cancelled') run.cancelledRounds = count(run.cancelledRounds) + 1;
   const failures = task.stressFailures ||= [];
   for (const step of round.steps) if (step.status === 'failed' && failures.length < MAX_FAILURES) {
-    failures.push({ deviceId: text(run.deviceId, 300), round: round.index, step: text(step.label), error: text(step.error, 512) });
+    failures.push({ deviceId: text(run.deviceId, 300), targetIndex, round: round.index, stepId:step.id, step: text(step.label), error: text(step.error, 512) });
   }
   for (const warning of round.warnings) if (warning.fail && failures.length < MAX_FAILURES) {
     failures.push({ deviceId: text(run.deviceId, 300), round: round.index, step: text(warning.label), error: text(warning.detail || warning.type, 512) });
@@ -92,7 +95,9 @@ function recordRound(root, task, run, round) {
   const fd = fs.openSync(file, 'a', 0o600);
   try {
     const bytes = Buffer.from(JSON.stringify({ deviceId: run.deviceId, originalDeviceId: run.originalDeviceId || run.deviceId, index: round.index, startedAt: round.startedAt,
-      endedAt: round.endedAt, status: round.status, steps: round.steps.map(s => ({ id: s.id, status: s.status, label: text(s.label),
+      endedAt: round.endedAt, status: round.status,
+      ...(task.protocolReview && { transactions:task.protocolReview.transactions.filter(t=>t.targetIndex === targetIndex && t.round === round.index), transactionTruncation:task.protocolReview.truncated }),
+      steps: round.steps.map(s => ({ id: s.id, status: s.status, label: text(s.label),
         ...(s.error && { error: text(s.error, 512) }), ...(s.rs232Outcome && { rs232Outcome: s.rs232Outcome }),
         ...(Array.isArray(s.rs232Cases) && { rs232Cases: s.rs232Cases.slice(0, 50).map(c => ({ index: c.index, format: c.format,
           actionStatus: c.actionStatus, readStatus: c.readStatus, status: c.status, expected: text(c.expected, 744), actual: c.actual == null ? null : text(c.actual, 744) })) }) })),
@@ -128,11 +133,19 @@ function reconcileTail(dir, raw) {
   const key = { success: 'completed', failed: 'failed', cancelled: 'cancelled' }[row.status];
   if (!key || !device || row.index !== device.completed + device.failed + device.cancelled + 1 || !Array.isArray(row.steps) || !Array.isArray(row.warnings)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
   device[key]++;
+  const targetIndex = raw.devices.indexOf(device);
+  if (raw.protocolReview?.version === 1 && Array.isArray(raw.protocolReview.transactions)) {
+    for (const item of (Array.isArray(row.transactions) ? row.transactions : []).slice(0,128)) {
+      const tx = protocolReview.copyTransaction(item);
+      if (tx?.targetIndex === targetIndex && tx.round === row.index) protocolReview.append(raw.protocolReview,tx);
+    }
+    if (row.transactionTruncation) raw.protocolReview.truncated = true;
+  }
   raw.updatedAt = row.endedAt;
   raw.completedSteps = count(raw.completedSteps) + row.steps.filter(s => s.status === 'success').length;
   raw.failedSteps = count(raw.failedSteps) + row.steps.filter(s => s.status === 'failed').length;
   raw.failures = Array.isArray(raw.failures) ? raw.failures : [];
-  for (const step of row.steps) if (step.status === 'failed' && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, round: row.index, step: step.label, error: step.error });
+  for (const step of row.steps) if (step.status === 'failed' && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, targetIndex, round: row.index, stepId:step.id, step: step.label, error: step.error });
   for (const w of row.warnings) if (w.fail && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, round: row.index, step: w.label, error: w.type });
 }
 
@@ -174,18 +187,21 @@ function restoreArtifactDir(checkpoint, raw, id, allowedBases) {
 
 function recovered(root, id, allowedBases) {
   const dir = directory(root, id), file = path.join(dir, STATE), stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > 512 * 1024) return null;
+  if (!stat.isFile() || stat.size > 1024 * 1024) return null;
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (raw.version !== 1 || raw.id !== id || !Array.isArray(raw.devices) || !raw.devices.length || raw.devices.length > 32 ||
     !raw.devices.every(d => typeof d?.id === 'string' && d.id && ['completed', 'failed', 'cancelled'].every(k => d[k] === count(d[k])))) return null;
+  raw.protocolReview = protocolReview.savedReview(raw.protocolReview, raw.devices.length);
   reconcileTail(dir, raw);
   const error = tr('压测已中断，仅保留已记录结果；未自动重发命令。');
   const deviceRuns = raw.devices.map(d => ({ deviceId: text(d.id, 300), status: 'cancelled', completedRounds: d.completed,
     failedRounds: d.failed, cancelledRounds: d.cancelled, steps: [], stressRounds: [] }));
   const failures = Array.isArray(raw.failures) ? raw.failures.slice(0, MAX_FAILURES).filter(x => x && typeof x === 'object').map(f => ({
-    deviceId: text(f.deviceId, 300), round: count(f.round), step: text(f.step), error: text(f.error, 512) })) : [];
+    deviceId: text(f.deviceId, 300), round: count(f.round), step: text(f.step), error: text(f.error, 512),
+    ...(typeof f.stepId === 'string' && {stepId:text(f.stepId)}), ...(Number.isSafeInteger(f.targetIndex) && {targetIndex:f.targetIndex}) })) : [];
   const output = restoreArtifactDir(dir, raw, id, allowedBases);
   const record = { id, scriptName: text(raw.scriptName), mode: 'stress', status: 'cancelled', interrupted: true, error,
+    ...(raw.protocolReview?.version === 1 && {protocolReview:raw.protocolReview}),
     createdAt: text(raw.createdAt, 40), startedAt: text(raw.startedAt, 40), endedAt: text(raw.updatedAt, 40),
     completedSteps: count(raw.completedSteps), failedSteps: count(raw.failedSteps), deviceRuns, logs: [], artifactDir: output,
     runResultPath: path.join(output, 'run-result.json'), stressSummary: { ...summary({ deviceRuns, cancelled: true, stressFailures: failures }), reason: error } };

@@ -52,7 +52,7 @@ function renderer(name, props, initial = {}) {
     select(value) {
       selection = value;
       assert.ok(selectionHandler, 'Selection changes must update the AI action without needing terminal I/O');
-      vm.runInNewContext(`(${selectionHandler})()`, { term, live: { current: { sessionId: props.snapshot?.sessionId } }, session: props.session, terminal: props.terminal,
+      vm.runInNewContext(`(${selectionHandler})()`, { term, keywordSearch: { selectionChanged: () => true }, live: { current: { sessionId: props.snapshot?.sessionId } }, session: props.session, terminal: props.terminal,
         setAiSelection: value => { values.aiSelection = value; } });
     } };
 }

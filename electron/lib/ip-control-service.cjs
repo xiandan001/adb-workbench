@@ -314,6 +314,7 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
     };
   }
   return { connect, disconnect, send, read, dispose, connectionStatus, currentSessionId, taskTarget, reserveTask, snapshotForAnalysis,
+    readProtocolPanel: (limit,id) => state.sessionId && transactions ? {sessionId:state.sessionId,rows:transactions.reviewEvidence(limit,id)} : null,
     snapshotForExport, clearRecords, isRecordScopeCurrent };
 }
 

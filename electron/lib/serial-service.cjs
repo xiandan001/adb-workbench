@@ -32,6 +32,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   let terminalPendingBytes = 0;
   let terminalPendingCount = 0;
   const state = { status: 'disconnected', path: '', config: { ...DEFAULT_CONFIG }, sessionId: '', error: '', sending: false };
+  let lastPortInventory = null;
   let active = null;
   let protocolTaskLease = null;
   let revision = 0;
@@ -176,7 +177,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       const ports = await enumerate();
       if (!Array.isArray(ports)) throw new Error(tr("驱动返回的端口列表无效"));
       const seen = new Set();
-      return ports.filter(port => {
+      const normalized = ports.filter(port => {
         if (!validPath(port?.path) || seen.has(port.path.toLowerCase())) return false;
         seen.add(port.path.toLowerCase());
         return true;
@@ -184,7 +185,9 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
         .filter(key => typeof port[key] === 'string')
         .map(key => [key, port[key].slice(0, 512)])))
         .sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true, sensitivity: 'base' }));
-    } catch (error) { throw new Error(tr("串口列表读取失败，请检查驱动后刷新：{0}", { 0: brief(error) })); }
+      lastPortInventory = { observedAt: Date.now(), ports: normalized.map(port => ({ ...port })) };
+      return normalized;
+    } catch (error) { lastPortInventory = null; throw new Error(tr("串口列表读取失败，请检查驱动后刷新：{0}", { 0: brief(error) })); }
   }
 
   function finishStream(session) {
@@ -655,7 +658,8 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     if (active) await requestClose(active);
   }
 
-  return { listPorts, snapshot, metadata, connect, disconnect, send, terminalRead, terminalWrite, protocolTaskConnection, reserveProtocolTask, protocolSelfCheck,
+  return { listPorts, cachedPortInventory: () => lastPortInventory && structuredClone(lastPortInventory), snapshot, metadata, connect, disconnect, send, terminalRead, terminalWrite, protocolTaskConnection, reserveProtocolTask, protocolSelfCheck,
+    readProtocolPanel: (limit, id) => state.sessionId && transactions ? {sessionId:state.sessionId,rows:transactions.reviewEvidence(limit,id,state.sessionId)} : null,
     hasActiveConnection: () => !!active,
     clear, sealReceive, markSaved, needsQuitConfirmation, dispose };
 }

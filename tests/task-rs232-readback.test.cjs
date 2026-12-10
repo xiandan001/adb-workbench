@@ -50,6 +50,10 @@ test('compare only final correlated readback evidence, include both frames and n
   assert.match(result.output, /RX: FE09584248434D44020332CF/);
   const mismatch = await runReadbackCase(fakeLease(), step, 1);
   assert.equal(mismatch.status, 'fail'); assert.equal(mismatch.observation.expected, '1'); assert.equal(mismatch.observation.actual, '50');
+  const [write, read] = mismatch.transactions;
+  assert.equal(write.role,'action'); assert.equal(read.role,'readback'); assert.equal(read.commandId,'lango-043');
+  assert.equal(read.status,'pass','the wire frame is valid'); assert.equal(read.caseStatus,'fail','readback value differs');
+  assert.equal(read.expected,'1'); assert.equal(read.actual,'50'); assert.equal(read.rx,'FE09584248434D44020332CF');
   const timeout = () => ({ transaction: { writeState: 'written', txRecordId: 2, status: 'timeout' }, tx: { hex: '00' } });
   const unknown = fakeLease(timeout); const missing = await runReadbackCase(unknown, step, 2);
   assert.equal(missing.status, 'unverified'); assert.equal(missing.stopRun, true); assert.equal(unknown.calls.length, 2);
@@ -124,4 +128,9 @@ test('worker records each case in the result matrix and archives all attempted r
   assert.deepEqual(completed.rs232Cases.map(r => [r.index, r.status, r.actual]), [[1, 'fail', '50'], [2, 'fail', '50'], [3, 'unverified', null]]);
   const evidence = await fs.readFile(completed.artifact, 'utf8');
   assert.match(evidence, /FE09584248434D44020332CF/); assert.ok(evidence.includes('UNVERIFIED'));
+  const record = JSON.parse(await fs.readFile(done.runResultPath,'utf8'));
+  const frozen = require('../electron/lib/task-protocol-review.cjs').reviewRecord(record);
+  assert.equal(frozen.failures[0].stepId,step.id);
+  assert.deepEqual(frozen.transactions.filter(r=>r.role === 'readback').map(r=>[r.round,r.stepId,r.caseIndex,r.caseStatus,r.actual]),
+    [[1,step.id,1,'fail','50'],[1,step.id,2,'fail','50'],[1,step.id,3,'unverified',null]]);
 });

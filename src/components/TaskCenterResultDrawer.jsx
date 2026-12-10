@@ -10,8 +10,9 @@ import { findFirstTaskFailure, taskMatrixStepStatus } from '../shared/taskResult
 import { exportTaskResult } from '../shared/taskResultDelivery.js';
 import { taskTechnicalActions } from '../shared/resultActions.js';
 import ResultActionsMenu from './ResultActionsMenu';
+import TaskProtocolEvidence from './TaskProtocolEvidence';
 
-export default function TaskCenterResultDrawer({ task, theme, onClose, onCancel, onOpenPath, onRerun, onCompareParent, onOpenAnalysis }) {
+export default function TaskCenterResultDrawer({ task, savedRun = false, theme, onClose, onCancel, onOpenPath, onRerun, onCompareParent, onOpenAnalysis }) {
   useLocale();
   const dialogRef = useRef(null);
   const rerunRef = useRef(null);
@@ -85,6 +86,7 @@ export default function TaskCenterResultDrawer({ task, theme, onClose, onCancel,
             <p className={`mt-2 text-sm leading-6 ${muted}`}>{running ? tr('运行尚未结束，结果会继续更新。') : canRerun ? tr('优先处理失败步骤，再决定是否复跑。') : tr('本次运行已结束，可查看步骤证据或导出证据包。')}</p>
             {task.error && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-red-500">{tr(task.error)}</p>}
           </section>
+          {savedRun && !running && <TaskProtocolEvidence key={task.id} taskId={task.id} theme={theme} />}
           {task.analysisOrigin && <details className="rounded-lg border border-current/10 p-3 text-sm"><summary className="cursor-pointer font-medium">{tr('原分析上下文（不是已验证结论）：')}</summary><p className="mt-2 whitespace-pre-wrap break-words">{task.analysisOrigin.question}</p><p className="mt-2 whitespace-pre-wrap break-words opacity-70">{task.analysisOrigin.finding?.detail || task.analysisOrigin.summary}</p></details>}
           {rerunOpen && <div ref={rerunRef} tabIndex={-1}><TaskRerunPanel key={task.id} taskId={task.id} onStarted={onRerun} /></div>}
           {handoffError && <p role="alert" className="text-sm text-red-500">{handoffError}</p>}

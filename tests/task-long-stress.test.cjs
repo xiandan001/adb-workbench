@@ -35,7 +35,7 @@ test('full-round rate and earliest failure survive the 1000 round UI window; thr
   run.stressStoppedEarly = false; task.cancelled = true; assert.equal(cp.summary(task).passed, false);
 });
 
-function restartHistory(userData) {
+function restartHistory(userData, inspectApi) {
   const filename = require.resolve('../electron/lib/task-center.cjs'), actualRequire = createRequire(filename), handlers = new Map();
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, console, process, Buffer, JSON, AbortController, setTimeout, clearTimeout,
@@ -47,6 +47,7 @@ function restartHistory(userData) {
       return actualRequire(name);
     } }, { filename });
   module.exports.register({ handle: (name, fn) => handlers.set(name, fn) });
+  inspectApi?.(module.exports);
   return handlers;
 }
 
@@ -121,6 +122,55 @@ test('recovery never follows an unapproved artifact root or a substituted direct
     const [record] = cp.recover(root, new Set(), id, [allowed]);
     assert.equal(record.artifactDir, path.join(root, id)); assert.equal(fs.existsSync(path.join(work, 'run-result.json')), false);
   }
+});
+
+test('offline Agent review reads no path or device, restores fsynced protocol evidence once, and revokes after history clear', async t => {
+  const base = directory(t), root = path.join(base,cp.ROOT), id = 'task-9314-abc';
+  const run = {deviceId:'offline-fixture',completedRounds:0,failedRounds:0};
+  const task = { id, deviceRuns:[run], script:{mode:'stress',loop:{count:5},acceptance:{minSuccessRate:95}} };
+  const capture = require('../electron/lib/task-protocol-review.cjs');
+  cp.save(root,task); const stateFile = path.join(root,id,'checkpoint.json'), initial = fs.readFileSync(stateFile);
+  const step = { id:'ask',type:'ipControlQuery',roundIndex:1,label:'ask',status:'failed',error:'mismatch' };
+  const frame = capture.capture({commandId:'fixture',hex:'AA03'}, {tx:{hex:'AA03'},rx:{hex:'AB02'},
+    transaction:{writeState:'written',status:'result',replyCheck:{kind:'exact',expectedHex:'AB01'}}}, 'fail');
+  capture.retain(task,run,step,{transactions:[frame]}); run.failedRounds++;
+  cp.recordRound(root,task,run,{index:1,status:'failed',steps:[step],warnings:[]});
+  fs.writeFileSync(stateFile,initial); // Crash between journal fsync and checkpoint rename.
+  let api;
+  const h = restartHistory(base,value=>{api=value;});
+  assert.equal(api.loadAgentRunReview(id),null, 'Agent cannot trigger recovery or prime history by guessing a task ID');
+  assert.equal(fs.existsSync(path.join(base,'task-center-history.json')),false);
+  assert.equal((await h.get('task-center:history')()).history[0].protocolReview,undefined);
+  assert.equal((await h.get('task-center:state')()).history[0].protocolReview,undefined);
+  assert.equal(api.loadAgentRunReview(path.join(root,id)),null);
+  const snap = api.loadAgentRunReview(id);
+  assert.equal(snap.isCurrent(),true); assert.equal(snap.interrupted,true);
+  assert.equal(snap.plannedRounds,5); assert.equal(snap.summary.totalRounds,1); assert.equal(snap.summary.failedRounds,1);
+  assert.deepEqual(snap.transactions.map(e=>[e.stepId,e.targetIndex,e.round,e.medium,e.tx,e.expected,e.rx]),[['ask',0,1,'ip-control','AA03','AB01','AB02']]);
+  assert.equal(snap.failures[0].stepId,'ask');
+  snap.transactions[0].rx='mutated test projection';
+  assert.equal(api.loadAgentRunReview(id).transactions[0].rx,'AB02');
+  await h.get('task-center:history:clear')();
+  assert.equal(snap.isCurrent(),false); assert.equal(api.loadAgentRunReview(id),null);
+});
+
+test('a cold Agent read selects only terminal saved history without starting recovery or opening artifacts',async t=>{
+  const root=directory(t),file=path.join(root,'task-center-history.json');
+  const records=['running','cancelled','failed'].map((status,i)=>({id:'task-321-'+i,mode:'stress',status,
+    artifactDir:'never-read-this-path',deviceRuns:[],stressSummary:{totalRounds:i,failedRounds:i}}));
+  cp.atomicJson(file,{version:1,history:records});
+  const initial=fs.readFileSync(file);let api;
+  const ipc=restartHistory(root,value=>{api=value;});
+  const first=api.loadAgentRunReview(), older=api.loadAgentRunReview(records[2].id);
+  assert.equal(first.id,records[1].id);assert.equal(older.summary.failedRounds,2);
+  assert.equal(api.loadAgentRunReview(records[0].id),null);
+  assert.equal(api.loadAgentRunReview(file),null);
+  assert.deepEqual(fs.readFileSync(file),initial);
+  assert.deepEqual(fs.readdirSync(root),['task-center-history.json']);
+  await ipc.get('task-center:history')();
+  assert.equal(first.isCurrent(),true);
+  await ipc.get('task-center:history:clear')();
+  assert.equal(first.isCurrent(),false);assert.equal(api.loadAgentRunReview(),null);
 });
 
 test('normal completion ships the full journal with the final report and keeps it after retiring the recovery copy', { timeout: 10000 }, async t => {

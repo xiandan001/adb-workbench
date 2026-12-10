@@ -11,6 +11,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity } = require('./task-run-manifest.cjs');
 const stressCheckpoint = require('./task-stress-checkpoint.cjs');
+const protocolReview = require('./task-protocol-review.cjs');
 const { taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell } = require('./task-step-evidence.cjs');
 const { AI_BRIDGE_TOTAL_MS, normalizeSummary } = require('./task-ai-summary-bridge.cjs');
 const { isHarmonyDevice, deviceTarget } = require('./device-platform.cjs');
@@ -249,6 +250,7 @@ async function runDevice(task, run) {
       stepRun.artifact = result.artifact || '';
       if (result.rs232Outcome) stepRun.rs232Outcome = result.rs232Outcome;
       if (result.rs232Cases) stepRun.rs232Cases = result.rs232Cases;
+      protocolReview.retain(task, run, stepRun, result);
       if (result.imageCompare?.currentPath) stepRun.screenshotArtifact = result.imageCompare.currentPath;
       stepRun.endedAt = new Date().toISOString();
       if (result.ok) {
@@ -446,13 +448,14 @@ async function executeRs232Query(task, step) {
   const artifact = path.join(artifactDir, `${medium}-${crypto.randomUUID()}.log`);
   const output = result.output || error;
   await fs.promises.writeFile(artifact, `${output}\n`, { encoding: 'utf8', flag: 'wx' });
-  return { ok: result.ok === true, error: result.ok ? '' : error, output, artifact, rs232Outcome: result.status || 'unverified' };
+  const transactions = result.transactions || [protocolReview.capture({ commandId:ip ? step.ipCommandId : step.rs232CommandId },null,result.status || 'unverified')];
+  return { ok: result.ok === true, error: result.ok ? '' : error, output, artifact, rs232Outcome: result.status || 'unverified', transactions };
 }
 
 async function executeReadbackCases(task, step) {
   const dir = await ensureTaskArtifactDir(task, 'rs232');
   const artifact = path.join(dir, `rs232-${crypto.randomUUID()}.log`);
-  const rows = [], notices = [];
+  const rows = [], notices = [], transactions = [];
   let status = 'pass', error = '';
   for (let caseIndex = 0; caseIndex < step.rs232Readback.rows.length; caseIndex++) {
     if (task.cancelled) { status = 'unverified'; error = tr('用户取消'); break; }
@@ -460,6 +463,7 @@ async function executeReadbackCases(task, step) {
     const result = reply.ok && reply.result;
     const observed = result?.observation;
     if (observed) rows.push(observed);
+    if (result?.transactions) transactions.push(...result.transactions);
     const message = result?.output || reply.error || tr('未确认设备返回最终结果。');
     await fs.promises.writeFile(artifact, message + '\n', { encoding: 'utf8', flag: caseIndex ? 'a' : 'wx' });
     notices.push(message.split('\n')[0]);
@@ -470,7 +474,7 @@ async function executeReadbackCases(task, step) {
       if (task.script.mode === 'stress' ? shouldStopStressOnFailure(task, step) : !step.continueOnError && !task.continueOnError) break;
     }
   }
-  return { ok: status === 'pass', error, artifact: notices.length ? artifact : '', rs232Cases: rows, rs232Outcome: status, output: notices.join('\n') };
+  return { ok: status === 'pass', error, artifact: notices.length ? artifact : '', rs232Cases: rows, rs232Outcome: status, transactions, output: notices.join('\n') };
 }
 
 async function executeStep(task, deviceId, step, logWindow) {
@@ -1720,7 +1724,7 @@ async function finishTask(task) {
     appendTaskLog(task, tr("产物目录整理失败：{0}", { 0: error.message }));
   }
   activeTasks.delete(task.id);
-  const record = publicTask(task);
+  const record = { ...publicTask(task), protocolReview: task.protocolReview || protocolReview.plan(task.script,task.deviceRuns.length) };
   try {
     writeRunManifest(record, { rerunSnapshot: task.rerunSnapshot });
   } catch (error) {
@@ -1930,6 +1934,7 @@ function appendStressStep(run, round, stepRun) {
 }
 
 function finishStressStep(task, run, stepRun, result) {
+  protocolReview.retain(task, run, stepRun, result);
   stepRun.status = result.ok ? 'success' : task.cancelled ? 'cancelled' : 'failed';
   stepRun.output = trimOutput(result.output || result.stdout || '');
   stepRun.error = result.error || '';

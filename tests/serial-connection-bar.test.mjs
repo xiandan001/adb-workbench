@@ -12,7 +12,7 @@ const button = (tree, name) => all(tree).find(node => node.type === 'button' && 
 
 function fixture(name, globals = {}) {
   const state = []; let cursor = 0, lazyCount = 0;
-  const symbols = ['AiContextButton', 'Cable', 'ChevronDown', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'SelectMenu', 'SerialConnectionSettings', 'SerialDataView', 'SerialSchemeControls', 'SerialSelfCheck', 'SerialSelfCheckButton', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
+  const symbols = ['AiContextButton', 'AlertTriangle', 'Cable', 'ChevronDown', 'Download', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'RotateCw', 'SelectMenu', 'ShieldCheck', 'SerialConnectionSettings', 'SerialDataView', 'SerialDriverCheck', 'SerialSchemeControls', 'SerialSelfCheck', 'SerialSelfCheckButton', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
   const runtime = {
     ...Object.fromEntries(symbols.map(symbol => [symbol, symbol])), Fragment: 'fragment',
     jsx: (type, props, ...children) => ({ type, props: props || {}, children }),
@@ -27,6 +27,32 @@ function fixture(name, globals = {}) {
   const render = vm.runInNewContext(`${compiled}\n${name}`, runtime);
   return props => { cursor = 0; return render({ theme, ...props }); };
 }
+
+test('driver panel runs read-only detection on demand, then offers install and reinstall with fresh ports', async () => {
+  const calls = [];
+  const installed = { success: true, state: 'ready', installed: true, canInstall: true, ports: ['COM6', 'COM7'] };
+  const render = fixture('SerialDriverCheck', { window: { electronAPI: {
+    async serialDriverStatus() { calls.push('status'); return { success: true, state: 'missing', installed: false, canInstall: true, problemCodes: [28] }; },
+    async serialDriverInstall() { calls.push('install'); return { success: true, status: installed }; },
+  } } });
+  const props = { onRefreshPorts: () => calls.push('refresh'), blocked: false };
+  let tree = render(props);
+  assert.deepEqual(calls, []);
+  all(tree).find(node => node.type === 'button' && node.props['aria-expanded'] === false).props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render({ ...props, blocked: true });
+  assert.equal(button(tree, '安装驱动').props.disabled, true);
+  assert.equal(button(tree, 'FTDI 官网'), undefined);
+  assert.deepEqual(calls, ['status']);
+  tree = render(props);
+  button(tree, '安装驱动').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render(props);
+  assert.ok(button(tree, '重新安装驱动'));
+  assert.equal(button(tree, 'FTDI 官网'), undefined);
+  assert.deepEqual(all(tree).filter(node => node.type === 'code').map(node => node.children[0]), ['COM6', 'COM7']);
+  assert.deepEqual(calls, ['status', 'install', 'refresh']);
+});
 
 test('visible work modes only update the view and preserve the opened RS232, terminal and IP Control panels', () => {
   const changes = [];

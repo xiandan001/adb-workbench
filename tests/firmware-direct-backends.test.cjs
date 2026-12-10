@@ -258,6 +258,23 @@ test('MTK reports write percentage only, requires a clean exit and rejects a con
   assert.equal(rejected.calls.length, 0);
 });
 
+test('approved headless MTK format rechecks dispatch and invokes the exact bound-port command once', async () => {
+  const progress = [];
+  const { instance, calls } = backend([
+    ['stdout', 'com port friendly name: MediaTek PreLoader USB VCOM (COM4)\r100% of flash has been formatted\r'],
+    ['stdout', '100% of image data has been sent\rAll command exec done!\r'], ['close', 0],
+  ], { elevatedMtk: () => assert.fail('the provisioned runner must not request per-job elevation') });
+  const tool = (await instance.inspect('mtk', root)).tool;
+  const req = { platform: 'mtk', tool, target: mtkTarget, firmware: mtkFirmware,
+    options: { mode: 'format-all-download', permitFormatAll: true, elevated: false } };
+  assert.equal((await instance.write(req, { beforeDispatch: async () => false })).code, 'flash-plan-changed');
+  assert.equal(calls.length, 0);
+  const result = await instance.write(req, { beforeDispatch: async () => true, onProgress: (percent, details) => progress.push([percent, details]) });
+  assert.equal(result.transferCompleted, true);
+  assert.deepEqual(calls.map(call => call.args), [['-c', 'format-download', '-f', mtkFirmware.path, '-p', 'COM4', '-t', 'auto', '-r']]);
+  assert.deepEqual(progress, [[null, { stage: 'formatting', stagePercent: 100 }], [100, { stage: 'writing' }]]);
+});
+
 test('a runtime process error does not turn into confirmed success or cause a write retry', async () => {
   const { result, calls } = await rkWrite([
     ['error', 'temporarily unreadable pipe'], ['stdout', 'Current Device Location ID:1a2\rUpgrade firmware ok.'], ['close', 0],

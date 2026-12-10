@@ -1,7 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { button, changeTarget, copy, flush, modeOptions, mount, nodes, readyFile, text } from './helpers/firmware-direct-ui-harness.mjs';
+import { button, copy, flush, modeOptions, mount, nodes, readyFile, text } from './helpers/firmware-direct-ui-harness.mjs';
+
+for (const platform of ['rk', 'mtk']) test(`${platform} only prepares a new power-on event, regardless of a device-card hint or saved target`, async () => {
+  const mode = platform === 'rk' ? 'upgrade' : 'download-only';
+  const calls = [];
+  const app = mount({
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: [mode], job: null,
+      savedTarget: { label: 'Earlier board', port: 'COM99' } }),
+    firmwareDirectArm: async (vendor, payload) => { calls.push([vendor, copy(payload)]); return { ok: true }; },
+    firmwareDirectRegisterTarget: () => assert.fail('registration is not a power-on action'),
+    firmwareDirectEnterLoader: () => assert.fail('must not reboot an ADB device'),
+  }, { platform, targetHint: 'other-board' });
+  await flush();
+  const tree = app.render().tree;
+  assert.deepEqual(calls, []);
+  assert.doesNotMatch(text(tree), /更换目标|登记当前 USB 目标|Earlier board|COM99|进入刷机模式|当前 USB 设备/);
+  const prepare = button(tree, '准备上电自动刷机');
+  assert.ok(prepare && !prepare.props.disabled);
+  prepare.props.onClick(); await flush();
+  assert.deepEqual(calls, [[platform, { firmwareId: readyFile.firmwareId, mode, coldStart: true }]]);
+});
 
 test('unverified profiles offer only the vendor fallback and no start action', async () => {
   const calls = [];
@@ -26,14 +46,14 @@ test('pre-write firmware rejections say the flash did not start, not that a writ
   for (const [code, detail] of cases) {
     const calls = [];
     const app = mount({
-      firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job: null }),
+      firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: null }),
       firmwareDirectArm: async () => {
         calls.push('arm');
         return { ok: false, job: { id: 'job', firmwareId: readyFile.firmwareId, phase: 'failed', coldStart: true, code } };
       },
     }, { targetHint: null });
     await flush();
-    button(app.render().tree, '等待设备上电').props.onClick();
+    button(app.render().tree, '准备上电自动刷机').props.onClick();
     await flush();
     const tree = app.render().tree;
     assert.match(text(tree), /未开始刷机：固件校验未通过/);
@@ -44,7 +64,7 @@ test('pre-write firmware rejections say the flash did not start, not that a writ
 
   const failedWrite = mount({
     firmwareDirectState: async () => ({
-      ok: true, enabled: true, modes: modeOptions,
+      ok: true, enabled: true, powerOnOnly: true, modes: modeOptions,
       job: { id: 'job', firmwareId: readyFile.firmwareId, phase: 'failed', code: 'flash-completion-unconfirmed' },
     }),
   });
@@ -58,7 +78,7 @@ test('a new ticket suppresses the old job while revalidation blocks starting unt
   const calls = [];
   const app = mount({
     firmwareDirectState: async () => ({
-      ok: true, enabled: true, modes: modeOptions,
+      ok: true, enabled: true, powerOnOnly: true, modes: modeOptions,
       job: { id: 'job', firmwareId: readyFile.firmwareId, phase: 'failed', code: 'flash-platform-mismatch' },
     }),
     firmwareDirectArm: async (platform, payload) => { calls.push([platform, copy(payload)]); return { ok: true }; },
@@ -71,39 +91,39 @@ test('a new ticket suppresses the old job while revalidation blocks starting unt
   const checking = app.render(replacement({ phase: 'checking' })).tree;
   assert.doesNotMatch(text(checking), /当前选择与固件或设备的刷机平台不匹配/);
   assert.match(text(widget(checking, 'checking')), /正在重新校验整包固件，尚未写入设备/);
-  assert.equal(button(checking, '开始刷机').props.disabled, true);
-  button(checking, '开始刷机').props.onClick();
+  assert.equal(button(checking, '准备上电自动刷机').props.disabled, true);
+  button(checking, '准备上电自动刷机').props.onClick();
 
   const failed = app.render(replacement({ phase: 'failed', code: 'flash-firmware-content-unverified' })).tree;
   assert.match(text(widget(failed, 'failed')), /整包内容与已验收的直刷版本不一致/);
-  assert.equal(button(failed, '开始刷机').props.disabled, true);
-  button(failed, '开始刷机').props.onClick();
+  assert.equal(button(failed, '准备上电自动刷机').props.disabled, true);
+  button(failed, '准备上电自动刷机').props.onClick();
   assert.deepEqual(calls, []);
 
   const verified = replacement({ phase: 'passed', modes: ['firmware-upgrade'] });
   const invalidMode = app.render(verified).tree;
   assert.match(text(widget(invalidMode, 'passed')), /该固件不支持当前选择的直刷模式/);
-  assert.equal(button(invalidMode, '开始刷机').props.disabled, true);
+  assert.equal(button(invalidMode, '准备上电自动刷机').props.disabled, true);
   nodes(invalidMode).find(node => node.props.ariaLabel === '刷机模式').props.onChange('firmware-upgrade');
   const approvedMode = app.render(verified).tree;
-  assert.equal(button(approvedMode, '开始刷机').props.disabled, false);
+  assert.equal(button(approvedMode, '准备上电自动刷机').props.disabled, false);
   assert.deepEqual(calls, []);
-  button(approvedMode, '开始刷机').props.onClick();
+  button(approvedMode, '准备上电自动刷机').props.onClick();
   await flush();
-  assert.deepEqual(calls, [['mtk', { firmwareId: 'replacement-receipt', mode: 'firmware-upgrade', targetHint: 'usb1' }]]);
+  assert.deepEqual(calls, [['mtk', { firmwareId: 'replacement-receipt', mode: 'firmware-upgrade', coldStart: true }]]);
 });
 
 test('MTK requires an explicit review of the current file and mode before a separate arm click', async () => {
   const calls = [];
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job: null, sessionReviewRequired: true }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: null, sessionReviewRequired: true }),
     firmwareDirectArm: async (platform, payload) => { calls.push(['arm', platform, copy(payload)]); return { ok: true }; },
   }, { targetHint: null, onReviewFirmware: (mode, options) => calls.push(['review', mode, copy(options)]) });
   await flush();
   const restored = app.render().tree;
   assert.equal(button(restored, '核对本次固件').props.disabled, false);
-  assert.equal(button(restored, '等待设备上电').props.disabled, true);
-  button(restored, '等待设备上电').props.onClick();
+  assert.equal(button(restored, '准备上电自动刷机').props.disabled, true);
+  button(restored, '准备上电自动刷机').props.onClick();
   assert.deepEqual(calls, []);
 
   const verification = { phase: 'review-required', modes: modeOptions, board: 'IFPD-G520', fingerprint: 'a'.repeat(64) };
@@ -116,18 +136,18 @@ test('MTK requires an explicit review of the current file and mode before a sepa
   const approved = { ...readyFile, verification: { ...verification, approvedMode: 'download-only' } };
   const ready = app.render(approved).tree;
   assert.match(text(ready), /已确认本次固件及刷机模式/);
-  assert.equal(button(ready, '等待设备上电').props.disabled, false);
+  assert.equal(button(ready, '准备上电自动刷机').props.disabled, false);
   nodes(ready).find(node => node.props.ariaLabel === '刷机模式').props.onChange('format-all-download');
   const switched = app.render(approved).tree;
   assert.match(text(switched), /格式化后下载会先清除存储/);
-  assert.equal(button(switched, '等待设备上电').props.disabled, true);
-  button(switched, '等待设备上电').props.onClick();
+  assert.equal(button(switched, '准备上电自动刷机').props.disabled, true);
+  button(switched, '准备上电自动刷机').props.onClick();
   assert.deepEqual(calls, [['review', 'download-only', { refresh: false }]]);
   nodes(switched).find(node => node.props.ariaLabel === '刷机模式').props.onChange('download-only');
 
   const replacement = app.render({ ...readyFile, firmwareId: 'new-file-receipt', verification }).tree;
-  assert.equal(button(replacement, '等待设备上电').props.disabled, true);
-  button(app.render(approved).tree, '等待设备上电').props.onClick();
+  assert.equal(button(replacement, '准备上电自动刷机').props.disabled, true);
+  button(app.render(approved).tree, '准备上电自动刷机').props.onClick();
   await flush();
   assert.deepEqual(calls[1], ['arm', 'mtk', { firmwareId: readyFile.firmwareId, mode: 'download-only', coldStart: true }]);
 });
@@ -136,25 +156,25 @@ test('stale MTK job evidence prompts rechecking and cannot block the new review 
   const calls = [];
   const job = { id: 'stale-job', phase: 'failed', firmwareId: readyFile.firmwareId, code: 'flash-firmware-changed' };
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job, sessionReviewRequired: true }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job, sessionReviewRequired: true }),
   }, { targetHint: null, onReviewFirmware: (mode, options) => calls.push([mode, copy(options)]) });
   await flush();
   const verification = { phase: 'review-required', modes: modeOptions, board: 'IFPD-G520', fingerprint: 'a'.repeat(64), approvedMode: 'download-only' };
   const stale = app.render({ ...readyFile, verification }).tree;
   assert.match(text(stale), /本次核对已失效/);
-  assert.equal(button(stale, '等待设备上电').props.disabled, true);
+  assert.equal(button(stale, '准备上电自动刷机').props.disabled, true);
   button(stale, '核对本次固件').props.onClick();
   assert.deepEqual(calls, [['download-only', { refresh: true, jobId: job.id }]]);
   const renewed = app.render({ ...readyFile, verification: { ...verification, reviewedJobId: job.id } }).tree;
   assert.doesNotMatch(text(renewed), /本次核对已失效|刷机未完成/);
-  assert.equal(button(renewed, '等待设备上电').props.disabled, false);
+  assert.equal(button(renewed, '准备上电自动刷机').props.disabled, false);
 });
 
 test('MTK quick check permits an explicit one-step arm without a separate approval click or fingerprint', async () => {
   const calls = [];
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job: null,
-      sessionReviewRequired: true, mtkAutoPowerOn: true, mtkFastReview: true }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: null,
+      sessionReviewRequired: true, mtkFastReview: true }),
     firmwareDirectArm: async (platform, payload) => {
       calls.push(['arm', platform, copy(payload)]);
       return { ok: true, job: { id: 'stale-quick', phase: 'failed', firmwareId: payload.firmwareId, code: 'flash-firmware-changed' } };
@@ -201,7 +221,7 @@ test('RK quickly checks the new selection, verifies bytes after explicit start, 
   const calls = [];
   let job = null;
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['upgrade'], rkFastReview: true, job }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: ['upgrade'], rkFastReview: true, job }),
     firmwareDirectArm: async (platform, input) => {
       calls.push(['arm', platform, copy(input)]);
       job = { id: 'rk-job', firmwareId: input.firmwareId, phase: 'preparing', preparation: 'staging-firmware', preparationPercent: 37 };
@@ -210,21 +230,21 @@ test('RK quickly checks the new selection, verifies bytes after explicit start, 
   }, { platform: 'rk', onReviewFirmware: (mode, options) => calls.push(['check', mode, copy(options)]) });
   await flush();
   assert.equal(app.render().direct.rkFastReview, true);
-  assert.equal(button(app.render().tree, '开始刷机').props.disabled, true);
+  assert.equal(button(app.render().tree, '准备上电自动刷机').props.disabled, true);
   const checking = app.render({ ...readyFile, verification: { phase: 'checking' } }).tree;
   assert.match(text(checking), /正在检查固件结构/);
-  assert.equal(button(checking, '开始刷机').props.disabled, true);
+  assert.equal(button(checking, '准备上电自动刷机').props.disabled, true);
   const file = { ...readyFile, verification: { phase: 'review-required', modes: ['upgrade'], quickReview: true, board: 'RK3576' } };
   const checked = app.render(file).tree;
   assert.match(text(checked), /复制时校验一次整包/);
   assert.equal(button(checked, '核对本次固件'), undefined);
   assert.equal(button(checked, '检查固件'), undefined);
-  assert.equal(button(checked, '开始刷机').props.disabled, false);
+  assert.equal(button(checked, '准备上电自动刷机').props.disabled, false);
   assert.deepEqual(calls, []);
-  button(checked, '开始刷机').props.onClick();
+  button(checked, '准备上电自动刷机').props.onClick();
   app.render(file);
   await flush();
-  assert.deepEqual(calls, [['arm', 'rk', { firmwareId: file.firmwareId, mode: 'upgrade', targetHint: 'usb1' }]]);
+  assert.deepEqual(calls, [['arm', 'rk', { firmwareId: file.firmwareId, mode: 'upgrade', coldStart: true }]]);
   const staging = app.render(file).tree;
   assert.match(text(staging), /正在复制固件并计算 SHA-256，尚未写入设备/);
   assert.equal(nodes(staging).find(node => node.type === 'progress').props.value, 37);
@@ -233,11 +253,11 @@ test('RK quickly checks the new selection, verifies bytes after explicit start, 
   app.tick();
   await flush();
   const expired = app.render(file).tree;
-  assert.equal(button(expired, '开始刷机').props.disabled, true);
+  assert.equal(button(expired, '准备上电自动刷机').props.disabled, true);
   button(expired, '重新检查固件').props.onClick();
   assert.deepEqual(calls[1], ['check', 'upgrade', { refresh: true, jobId: job.id, checkOnly: true }]);
   const next = app.render({ ...file, firmwareId: 'different-image' }).tree;
-  assert.equal(button(next, '开始刷机').props.disabled, false);
+  assert.equal(button(next, '准备上电自动刷机').props.disabled, false);
   assert.doesNotMatch(text(next), /固件检查已失效/);
 });
 
@@ -247,7 +267,7 @@ test('MTK cold automation needs neither a port nor a device after the waiting jo
   const reviewed = { ...readyFile, verification: { ...verification, approvedMode: 'download-only' } };
   let job = null;
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job, sessionReviewRequired: true, mtkAutoPowerOn: true }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job, sessionReviewRequired: true }),
     firmwareDirectArm: async (platform, payload) => {
       calls.push(['arm', platform, copy(payload)]);
       job = { id: 'auto', firmwareId: readyFile.firmwareId, phase: 'preparing', autoPowerOn: true, coldStart: true };
@@ -275,7 +295,7 @@ test('MTK cold automation needs neither a port nor a device after the waiting jo
     app.tick();
     await flush();
     const { tree, direct } = app.render(reviewed);
-    assert.equal(direct.mtkAutoPowerOn, true);
+    assert.equal(direct.powerOnOnly, true);
     assert.match(text(tree), /请保持目标设备断电.*刷机工具提示就绪/);
     assert.doesNotMatch(text(tree), /现在给设备上电/);
   }
@@ -299,7 +319,7 @@ test('MTK cold automation needs neither a port nor a device after the waiting jo
 
 test('MTK rejects already connected flash targets before claiming it is ready to power on', async () => {
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['download-only'], mtkAutoPowerOn: true, job: null }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: ['download-only'], job: null }),
     firmwareDirectArm: async () => ({ ok: false, code: 'flash-mtk-auto-target-present' }),
   }, { targetHint: null });
   await flush();
@@ -313,20 +333,20 @@ test('MTK rejects already connected flash targets before claiming it is ready to
 test('RK whole-package upgrade also needs session review before starting', async () => {
   const calls = [];
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['upgrade'], job: null, sessionReviewRequired: true }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: ['upgrade'], job: null, sessionReviewRequired: true }),
     firmwareDirectArm: async (platform, payload) => { calls.push(['arm', platform, copy(payload)]); return { ok: true }; },
   }, { platform: 'rk', targetHint: null, onReviewFirmware: (mode, options) => calls.push(['review', mode, copy(options)]) });
   await flush();
   const verification = { phase: 'review-required', modes: ['upgrade'], board: 'RK board', fingerprint: 'e'.repeat(64) };
   const unreviewed = app.render({ ...readyFile, verification }).tree;
   assert.match(text(unreviewed), /整包升级/);
-  assert.equal(button(unreviewed, '等待设备上电').props.disabled, true);
+  assert.equal(button(unreviewed, '准备上电自动刷机').props.disabled, true);
   button(unreviewed, '核对本次固件').props.onClick();
   assert.deepEqual(calls, [['review', 'upgrade', { refresh: false }]]);
   const ready = app.render({ ...readyFile, verification: { ...verification, approvedMode: 'upgrade' } }).tree;
-  assert.equal(button(ready, '等待设备上电').props.disabled, false);
+  assert.equal(button(ready, '准备上电自动刷机').props.disabled, false);
   assert.equal(button(ready, '核对本次固件'), undefined);
-  button(ready, '等待设备上电').props.onClick();
+  button(ready, '准备上电自动刷机').props.onClick();
   await flush();
   assert.deepEqual(calls[1], ['arm', 'rk', { firmwareId: readyFile.firmwareId, mode: 'upgrade', coldStart: true }]);
 });
@@ -336,7 +356,7 @@ test('unverified content shows only current-file handoff actions; every action i
   const mismatch = 'flash-firmware-content-unverified';
   const previous = { id: 'job', firmwareId: 'previous-receipt', phase: 'failed', code: mismatch };
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job: previous }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: previous }),
     firmwareDirectArm: async () => { calls.push('arm'); return { ok: true }; },
   }, {
     onCopyFirmwarePath: () => calls.push('path'),
@@ -359,7 +379,7 @@ test('unverified content shows only current-file handoff actions; every action i
   assert.doesNotMatch(text(shown), new RegExp(fingerprint));
   assert.match(text(shown), /打开工具不会开始刷机/);
   assert.match(text(shown), /Fixture handoff feedback/);
-  assert.equal(button(tree, '开始刷机').props.disabled, true);
+  assert.equal(button(tree, '准备上电自动刷机').props.disabled, true);
   assert.deepEqual(calls, [], 'rendering a rejection does not launch, copy or arm');
   for (const label of ['复制固件路径', '复制完整指纹', '打开厂商工具']) button(shown, label).props.onClick();
   assert.deepEqual(calls, ['path', 'fingerprint', 'vendor']);
@@ -375,48 +395,34 @@ test('unverified content shows only current-file handoff actions; every action i
   const terminal = app.render({ ...file, firmwareId: previous.firmwareId }).tree;
   assert.ok(button(actions(terminal), '打开厂商工具'));
   assert.equal(button(actions(terminal), '复制完整指纹'), undefined);
-  assert.equal(button(terminal, '开始刷机').props.disabled, true);
+  assert.equal(button(terminal, '准备上电自动刷机').props.disabled, true);
 });
 
-test('only a click arms the selected firmware, explicit mode and optional USB hint', async () => {
+test('switching MTK write strategy requires explicit preparation and keeps the risk warning attached', async () => {
   const calls = [];
-  const options = { targetHint: 'usb1' };
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job: null, savedTarget: { label: 'Older registration' } }),
-    firmwareDirectArm: async (platform, input) => {
-      calls.push([platform, copy(input)]);
-      return { ok: true, job: { id: 'job', phase: 'waiting' } };
-    },
-  }, options);
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: null }),
+    firmwareDirectArm: async (platform, input) => { calls.push([platform, copy(input)]); return { ok: true }; },
+  });
   await flush();
-  assert.equal(button(app.render({ ok: true }).tree, '开始刷机').props.disabled, true);
-  const select = nodes(app.render().tree).find(node => node.type === 'selection');
+  assert.equal(button(app.render({ ok: true }).tree, '准备上电自动刷机').props.disabled, true);
+  const select = nodes(app.render().tree).find(node => node.props.ariaLabel === '刷机模式');
   assert.equal(select.props.value, 'download-only');
-  assert.match(text(app.render().tree), /当前 USB 设备/);
-  assert.doesNotMatch(text(app.render().tree), /Older registration/);
-  changeTarget(app, 'saved');
-  assert.match(text(app.render().tree), /Older registration/);
-  options.targetHint = 'usb2';
-  assert.match(text(app.render().tree), /当前 USB 设备/);
-  assert.doesNotMatch(text(app.render().tree), /先备份|清除存储/);
+  assert.deepEqual(Array.from(select.props.options, row => row.value), modeOptions);
   select.props.onChange('firmware-upgrade');
-  const upgrade = app.render().tree;
-  const arm = button(upgrade, '开始刷机');
-  const note = nodes(upgrade).find(node => node.props.id === arm.props['aria-describedby']);
+  const tree = app.render().tree, arm = button(tree, '准备上电自动刷机');
+  const note = nodes(tree).find(node => node.props.id === arm.props['aria-describedby']);
   assert.match(text(note), /固件升级可能改写分区并清除数据，请先备份/);
-  assert.equal(arm.props.disabled, false);
-  assert.deepEqual(calls, []);
-  arm.props.onClick();
-  await flush();
-  assert.deepEqual(calls, [['mtk', { firmwareId: 'private-receipt', mode: 'firmware-upgrade', targetHint: 'usb2' }]]);
-  assert.match(text(app.render().tree), /请手动让目标设备进入刷机模式/);
+  assert.equal(arm.props.disabled, false); assert.deepEqual(calls, []);
+  arm.props.onClick(); await flush();
+  assert.deepEqual(calls, [['mtk', { firmwareId: readyFile.firmwareId, mode: 'firmware-upgrade', coldStart: true }]]);
 });
 
 for (const platform of ['rk', 'mtk']) test(`${platform} tool setup is explicit and never starts a write`, async () => {
   let toolReady = false;
   const calls = [];
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: [platform === 'rk' ? 'upgrade' : 'download-only'], toolReady }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: [platform === 'rk' ? 'upgrade' : 'download-only'], toolReady }),
     firmwareDirectPrepareTool: async (...args) => {
       calls.push(['setup', ...copy(args)]);
       if (calls.length === 1) return { ok: false, cancelled: true };
@@ -427,7 +433,7 @@ for (const platform of ['rk', 'mtk']) test(`${platform} tool setup is explicit a
   }, { platform });
   await flush();
   const primary = platform === 'rk' ? '下载 RK 直刷工具' : '准备刷机工具';
-  assert.equal(button(app.render().tree, '开始刷机'), undefined);
+  assert.equal(button(app.render().tree, '准备上电自动刷机'), undefined);
   assert.deepEqual(calls, []);
   button(app.render().tree, primary).props.onClick();
   await flush();
@@ -437,13 +443,13 @@ for (const platform of ['rk', 'mtk']) test(`${platform} tool setup is explicit a
   await flush();
   assert.deepEqual(calls[1], ['setup', platform, ...(platform === 'rk' ? [{ local: true }] : [])]);
   assert.equal(calls.length, 2);
-  button(app.render().tree, '开始刷机').props.onClick();
+  button(app.render().tree, '准备上电自动刷机').props.onClick();
   await flush();
   assert.deepEqual(calls.at(-1), ['arm']);
 });
 
 test('successful MTK and RK writes show success without claiming boot verification', async () => {
-  const state = phase => async () => ({ ok: true, enabled: true, modes: modeOptions, job: { id: 'job', firmwareId: readyFile.firmwareId, phase, percent: 100 } });
+  const state = phase => async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: { id: 'job', firmwareId: readyFile.firmwareId, phase, percent: 100 } });
   const mtk = mount({ firmwareDirectState: state('written') });
   const rk = mount({ firmwareDirectState: state('written') }, { platform: 'rk' });
   await flush();
@@ -458,7 +464,7 @@ test('successful MTK and RK writes show success without claiming boot verificati
 test('a restricted destructive mode is opt-in and stays blocked during other actions', async () => {
   const calls = [];
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['format-all-download'], job: null }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: ['format-all-download'], job: null }),
     firmwareDirectArm: async (platform, input) => {
       calls.push([platform, copy(input)]);
       return { ok: true, job: { id: 'job', firmwareId: readyFile.firmwareId, phase: 'failed', code: 'flash-mode-mismatch' } };
@@ -468,12 +474,12 @@ test('a restricted destructive mode is opt-in and stays blocked during other act
   const initial = app.render().tree;
   const select = nodes(initial).find(node => node.type === 'selection');
   assert.equal(select.props.value, undefined);
-  assert.equal(button(initial, '开始刷机').props.disabled, true);
-  button(initial, '开始刷机').props.onClick();
+  assert.equal(button(initial, '准备上电自动刷机').props.disabled, true);
+  button(initial, '准备上电自动刷机').props.onClick();
   select.props.onChange('format-all-download');
 
   const blocked = app.render(readyFile, true).tree;
-  const blockedStart = button(blocked, '开始刷机');
+  const blockedStart = button(blocked, '准备上电自动刷机');
   assert.equal(blockedStart.props.disabled, true);
   assert.equal(nodes(blocked).find(node => node.type === 'selection').props.disabled, true);
   const note = nodes(blocked).find(node => node.props.id === blockedStart.props['aria-describedby']);
@@ -481,120 +487,53 @@ test('a restricted destructive mode is opt-in and stays blocked during other act
   blockedStart.props.onClick();
   assert.deepEqual(calls, []);
 
-  button(app.render().tree, '开始刷机').props.onClick();
+  button(app.render().tree, '准备上电自动刷机').props.onClick();
   await flush();
-  assert.deepEqual(calls, [['mtk', { firmwareId: 'private-receipt', mode: 'format-all-download', targetHint: 'usb1' }]]);
+  assert.deepEqual(calls, [['mtk', { firmwareId: 'private-receipt', mode: 'format-all-download', coldStart: true }]]);
   assert.match(text(app.render().tree), /刷机工具执行模式与所选模式不一致，未确认刷写结果/);
 });
 
-test('a saved MTK target is ready without extra setup when no explicit device is selected', async () => {
-  const calls = [];
+for (const platform of ['rk', 'mtk']) test(`${platform} requires an explicit main-process power-on capability`, async () => {
   const app = mount({
-    firmwareDirectState: async () => ({
-      ok: true, enabled: true, modes: modeOptions, job: null, savedTarget: { label: 'Recorded G520', port: 'COM4' },
-    }),
-    firmwareDirectArm: async (platform, input) => {
-      calls.push([platform, copy(input)]);
-      return { ok: true, job: { id: 'job', phase: 'authorizing' } };
-    },
-  }, { targetHint: null });
+    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['upgrade', ...modeOptions],
+      powerOnOnly: false, mtkAutoPowerOn: true, savedTarget: { label: 'Earlier board' } }),
+    firmwareDirectArm: () => assert.fail('no legacy fallback'),
+  }, { platform, targetHint: 'some-board' });
   await flush();
-  const { tree } = app.render();
-  assert.match(text(tree), /Recorded G520\s*·\s*COM4/);
-  assert.equal(button(tree, '更换目标').props['aria-expanded'], false);
-  assert.ok(button(tree, '改为等待上电'));
-  assert.deepEqual(calls, []);
-  button(app.render().tree, '开始刷机').props.onClick();
-  await flush();
-  assert.deepEqual(calls, [['mtk', { firmwareId: 'private-receipt', mode: 'download-only', useSavedTarget: true }]]);
-  assert.equal(button(app.render().tree, '更换目标'), undefined);
+  const tree = app.render().tree;
+  assert.match(text(tree), /尚未开放直刷/);
+  assert.equal(button(tree, '准备上电自动刷机'), undefined);
+  assert.equal(button(tree, '开始刷机'), undefined);
+  assert.equal(button(tree, '更换目标'), undefined);
 });
 
-test('a failed attempt to register does not switch a device card to a previous target', async () => {
-  const calls = [];
-  const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, savedTarget: { label: 'Old target' } }),
-    firmwareDirectRegisterTarget: async () => ({ ok: false, code: 'flash-anchor-required' }),
-    firmwareDirectArm: async (_platform, input) => { calls.push(copy(input)); return { ok: true }; },
-  }, { targetHint: 'current-board' });
+test('RK only announces power-on once a real automatic job reaches waiting, never on approval or after a rejected baseline', async () => {
+  let job = { id:'rk-job', coldStart:true, autoPowerOn:true, firmwareId:readyFile.firmwareId, phase:'preparing' };
+  const app = mount({ firmwareDirectState: async () => ({ ok:true, enabled:true, powerOnOnly:true, modes:['upgrade'], job }),
+    firmwareDirectChoose:()=>assert.fail('not a manual selection'), firmwareDirectEnterLoader:()=>assert.fail('no ADB reboot') }, { platform:'rk' });
   await flush();
-  button(app.render().tree, '更换目标').props.onClick();
-  button(app.render().tree, '登记当前 USB 目标').props.onClick();
-  await flush();
-  button(app.render().tree, '开始刷机').props.onClick();
-  await flush();
-  assert.deepEqual(calls, [{ firmwareId: 'private-receipt', mode: 'download-only', targetHint: 'current-board' }]);
-});
-
-for (const platform of ['rk', 'mtk']) test(`${platform} defaults to cold with no USB hint or registration and requires explicit selection`, async () => {
-  const rk = platform === 'rk';
-  const mode = rk ? 'upgrade' : 'download-only';
-  const calls = [];
-  let job = null;
-  const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: [mode], job }),
-    firmwareDirectArm: async (platform, input) => {
-      calls.push(['arm', platform, copy(input)]);
-      job = { id: 'job', phase: 'preparing', coldStart: true };
-      return { ok: true, job };
-    },
-    firmwareDirectChoose: async (platform, input) => {
-      calls.push(['choose', platform, copy(input)]);
-      return { ok: true, job };
-    },
-    firmwareDirectEnterLoader: async () => assert.fail('Cold flow must never offer ADB reboot'),
-  }, { platform, targetHint: null });
-  await flush();
-  assert.match(text(app.render().tree), /等待设备上电（无需 ADB 或登记）/);
-  assert.deepEqual(calls, []);
-  button(app.render().tree, '等待设备上电').props.onClick();
-  app.render();
-  await flush();
-  assert.deepEqual(calls, [['arm', platform, { firmwareId: 'private-receipt', mode, coldStart: true }]]);
-  assert.match(text(app.render().tree), /等到界面提示等待刷机设备后，再给断电的设备上电/);
-  await flush();
-  job = { ...job, phase: 'waiting' };
-  app.tick();
-  await flush();
-  assert.match(text(app.render().tree), rk ? /断电上电或长按电源键进入 Loader \/ Maskrom/ : /连接 Touch 线.*上电进入 Download/);
-  job = { ...job, phase: 'choice-required', candidates: [{ id: 'usb-port', label: 'Detected board' }] };
-  app.tick();
-  await flush();
-  const choice = app.render().tree;
-  assert.match(text(choice), /选定目标并确认前不会写入/);
-  assert.equal(calls.length, 1);
-  button(choice, 'Detected board').props.onClick();
-  await flush();
-  assert.deepEqual(calls[1], ['choose', platform, { jobId: 'job', targetId: 'usb-port' }]);
-  if (!rk) {
-    job = { ...job, phase: 'armed', entryAvailable: true };
-    app.tick();
-    await flush();
-    assert.match(text(app.render().tree), /下载端口已消失.*同一台设备.*USB 口.*重新上电/);
-    assert.equal(button(app.render().tree, '进入刷机模式'), undefined);
+  for (const phase of ['preparing','confirming','waiting']) {
+    job = { ...job, phase }; app.tick(); await flush();
+    const tree = app.render().tree;
+    if (phase === 'waiting') {
+      assert.match(text(tree), /现在给目标设备上电.*Loader \/ Maskrom.*自动/);
+      assert.ok(button(tree, '取消'));
+    } else {
+      assert.match(text(tree), /请保持目标设备断电/);
+      assert.doesNotMatch(text(tree), /现在给目标设备上电/);
+    }
   }
-});
-
-test('the cold shortcut is visible with a device-card hint but only changes the selection', async () => {
-  const calls = [];
-  const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['download-only'], job: null, savedTarget: { label: 'Saved' } }),
-    firmwareDirectArm: async (_platform, input) => { calls.push(copy(input)); return { ok: true }; },
-  }, { targetHint: 'usb1' });
-  await flush();
-  assert.ok(button(app.render().tree, '开始刷机'));
-  button(app.render().tree, '改为等待上电').props.onClick();
-  assert.deepEqual(calls, []);
-  assert.match(text(app.render().tree), /等待设备上电（无需 ADB 或登记）/);
-  button(app.render().tree, '等待设备上电').props.onClick();
-  await flush();
-  assert.deepEqual(calls, [{ firmwareId: 'private-receipt', mode: 'download-only', coldStart: true }]);
+  job = { ...job, phase:'waiting', code:'flash-usb-unavailable' }; app.tick(); await flush();
+  assert.doesNotMatch(text(app.render().tree), /现在给目标设备上电/);
+  job = { ...job, phase:'failed', code:'flash-rk-auto-target-unconfirmed' }; app.tick(); await flush();
+  assert.match(text(app.render().tree), /只保留一台目标设备，断电后重新准备/);
+  assert.doesNotMatch(text(app.render().tree), /现在给目标设备上电/);
 });
 
 test('cold MTK port failure shows same-port retry instead of demanding registration', async () => {
   const app = mount({
     firmwareDirectState: async () => ({
-      ok: true, enabled: true, modes: ['download-only'],
+      ok: true, enabled: true, powerOnOnly: true, modes: ['download-only'],
       job: { id: 'job', firmwareId: readyFile.firmwareId, phase: 'failed', coldStart: true, code: 'flash-mtk-port-unknown' },
     }),
   });
@@ -604,62 +543,11 @@ test('cold MTK port failure shows same-port retry instead of demanding registrat
   assert.doesNotMatch(output, /回到 Android/);
 });
 
-for (const platform of ['mtk', 'rk']) test(`registering a ${platform} target needs no firmware and does not arm until explicitly selected`, async () => {
-  const calls = [];
-  const rk = platform === 'rk';
-  const mode = rk ? 'upgrade' : 'download-only';
-  let savedTarget = null;
-  let finishRegistration;
-  const registration = new Promise(resolve => { finishRegistration = resolve; });
-  const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: [mode], job: null, savedTarget }),
-    firmwareDirectRegisterTarget: async (...args) => {
-      calls.push(['register', ...args]);
-      return registration;
-    },
-    firmwareDirectArm: async (platform, input) => {
-      calls.push(['arm', platform, copy(input)]);
-      return { ok: true, job: { id: 'job', phase: rk ? 'waiting' : 'authorizing' } };
-    },
-  }, { platform, targetHint: null });
-  await flush();
-  const initial = app.render({ ok: false }).tree;
-  assert.deepEqual(calls, []);
-  assert.equal(button(initial, '等待设备上电').props.disabled, true);
-  assert.doesNotMatch(text(initial), /使用已保存的 USB 目标/);
-  assert.match(text(initial), /先通过 USB 调试连接目标设备，再登记/);
-  const register = button(initial, '登记当前 USB 目标');
-  assert.equal(register.props.disabled, false);
-  register.props.onClick();
-  register.props.onClick();
-  const pending = app.render({ ok: false }).tree;
-  assert.equal(button(pending, '登记当前 USB 目标').props['aria-busy'], true);
-  assert.doesNotMatch(text(pending), /正在核对刷机固件/);
 
-  savedTarget = rk ? { label: 'Verified G520' } : { label: 'Verified G520', port: 'COM5' };
-  finishRegistration({ ok: true, savedTarget });
-  await flush();
-  const ready = app.render().tree;
-  assert.match(text(ready), rk ? /Verified G520/ : /Verified G520\s*·\s*COM5/);
-  assert.deepEqual(calls, [['register', platform]]);
-  if (rk) {
-    changeTarget(app, 'cold');
-    changeTarget(app, 'saved');
-  }
-  button(app.render().tree, '开始刷机').props.onClick();
-  await flush();
-  assert.deepEqual(calls, [['register', platform], ['arm', platform, { firmwareId: 'private-receipt', mode, useSavedTarget: true }]]);
-  const waiting = app.render().tree;
-  assert.equal(button(waiting, '登记当前 USB 目标'), undefined);
-  if (rk) {
-    assert.match(text(waiting), /保持同一 USB 口.*进入 Loader \/ Maskrom/);
-    assert.doesNotMatch(text(waiting), /识别后选定目标/);
-  }
-});
 
 test('environment checks and firmware staging are distinct from device write progress', async () => {
-  let job = { id: 'job', phase: 'preparing', preparation: 'checking-environment' };
-  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job }) });
+  let job = { id: 'job', autoPowerOn:true, phase: 'preparing', preparation: 'checking-environment' };
+  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job }) });
   await flush();
   const checking = app.render().tree;
   assert.match(text(checking), /正在检查工具、USB 和磁盘空间/);
@@ -672,7 +560,7 @@ test('environment checks and firmware staging are distinct from device write pro
   assert.equal(progress.props['aria-label'], '固件准备进度');
   assert.equal(progress.props.value, 48);
   assert.match(text(staging), /正在准备文件，尚未写入设备/);
-  assert.match(text(staging), /工具就绪前请保持 USB 连接和供电，不要重启或断电/);
+  assert.match(text(staging), /请保持目标设备断电.*工具提示就绪后再上电/);
   job = { ...job, phase: 'writing', percent: 10 };
   app.tick();
   await flush();
@@ -683,13 +571,13 @@ test('environment checks and firmware staging are distinct from device write pro
 
 test('a cross-platform rejection shows one no-write alert and no write progress', async () => {
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: ['upgrade'], job: null }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: ['upgrade'], job: null }),
     firmwareDirectArm: async () => ({
       ok: false, code: 'flash-platform-mismatch', job: { id: 'job', firmwareId: readyFile.firmwareId, phase: 'failed', code: 'flash-platform-mismatch' },
     }),
   }, { platform: 'rk' });
   await flush();
-  button(app.render().tree, '开始刷机').props.onClick();
+  button(app.render().tree, '准备上电自动刷机').props.onClick();
   await flush();
   const failed = app.render().tree;
   const notices = nodes(failed).filter(node => node.props.role === 'alert');
@@ -698,39 +586,26 @@ test('a cross-platform rejection shows one no-write alert and no write progress'
   assert.equal(nodes(failed).find(node => node.type === 'progress'), undefined);
 });
 
-test('one waiting job can be polled and chosen without another arm or automatic selection', async () => {
+test('an unexpected legacy choice state can be cancelled but cannot start a manual flash', async () => {
   const calls = [];
-  let state = { id: 'job', phase: 'waiting' };
+  const job = { id:'job', phase:'choice-required', candidates:[{ id:'a', label:'USB A' },{ id:'b', label:'USB B' }] };
   const app = mount({
-    firmwareDirectState: async platform => {
-      calls.push(['state', platform]);
-      return { ok: true, enabled: true, modes: modeOptions, job: state };
-    },
-    firmwareDirectChoose: async (platform, input) => {
-      calls.push(['choose', platform, copy(input)]);
-      state = { ...state, phase: 'checking' };
-      return { ok: true, job: state };
-    },
+    firmwareDirectState: async () => ({ ok:true, enabled:true, powerOnOnly:true, modes:modeOptions, job }),
+    firmwareDirectChoose: () => assert.fail('must not offer manual selection'),
+    firmwareDirectCancel: async (platform,id) => { calls.push([platform,id]); return { ok:true, job:null }; },
   });
   await flush();
-  assert.ok(button(app.render().tree, '取消'));
-  assert.equal(button(app.render().tree, '开始刷机'), undefined);
-  state = { id: 'job', phase: 'choice-required', candidates: [{ id: 'a', label: 'USB A' }, { id: 'b', label: 'USB B' }] };
-  app.tick();
-  await flush();
-  const choiceView = app.render().tree;
-  assert.equal(button(choiceView, 'USB A').type, 'button');
-  assert.deepEqual(calls.map(entry => entry[0]), ['state', 'state']);
-  button(choiceView, 'USB B').props.onClick();
-  await flush();
-  assert.ok(calls.some(entry => entry[0] === 'choose' && entry[2].targetId === 'b'));
-  assert.equal(button(app.render().tree, '取消'), undefined);
+  const tree = app.render().tree;
+  assert.match(text(tree), /无法确定唯一刷机目标/);
+  assert.equal(button(tree,'USB A'),undefined); assert.equal(button(tree,'USB B'),undefined);
+  button(tree,'取消').props.onClick(); await flush();
+  assert.deepEqual(calls,[['mtk','job']]);
 });
 
 test('cancelling while waiting addresses only the visible job', async () => {
   const calls = [];
   const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job: { id: 'job', phase: 'waiting' } }),
+    firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: { id: 'job', phase: 'waiting' } }),
     firmwareDirectCancel: async (platform, id) => {
       calls.push([platform, id]);
       return { ok: true, job: { id, firmwareId: readyFile.firmwareId, phase: 'cancelled' } };
@@ -743,47 +618,16 @@ test('cancelling while waiting addresses only the visible job', async () => {
   assert.match(text(app.render().tree), /等待已取消/);
 });
 
-test('the target must stay powered until armed, then entering flashing mode is an explicit action', async () => {
-  const calls = [];
-  let job = { id: 'job', phase: 'preparing', entryAvailable: true };
-  const app = mount({
-    firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job }),
-    firmwareDirectEnterLoader: async (platform, id) => {
-      calls.push([platform, id]);
-      job = { ...job, entryRequested: true };
-      return { ok: true, job };
-    },
-  });
+test('MTK waiting is not permission to power on or reboot; only an armed automatic vendor job is ready', async () => {
+  let job = {id:'job', phase:'waiting', entryAvailable:true, coldStart:true, autoPowerOn:true};
+  const app = mount({ firmwareDirectState: async () => ({ ok:true, enabled:true, powerOnOnly:true, modes:modeOptions, job }),
+    firmwareDirectEnterLoader: () => assert.fail('never send ADB reboot') });
   await flush();
-  for (const phase of ['preparing', 'confirming', 'authorizing']) {
-    job = { ...job, phase };
-    app.tick();
-    await flush();
-    const { tree } = app.render();
-    assert.match(text(tree), /工具就绪前请保持 USB 连接和供电，不要重启或断电/);
-    assert.equal(button(tree, '进入刷机模式'), undefined);
-  }
-
-  job = { ...job, phase: 'armed', entryAvailable: false };
-  app.tick();
-  await flush();
-  assert.match(text(app.render().tree), /工具就绪后，将 Touch 线接到已登记的电脑 USB 口，再给目标设备断电上电/);
-  assert.equal(button(app.render().tree, '进入刷机模式'), undefined);
-
-  job = { ...job, entryAvailable: true };
-  app.tick();
-  await flush();
-  const armed = app.render().tree;
-  assert.match(text(armed), /无需手动重启设备/);
-  assert.deepEqual(calls, []);
-  button(armed, '进入刷机模式').props.onClick();
-  await flush();
-  const requested = app.render().tree;
-  assert.match(text(requested), /已请求进入刷机模式，正在等待设备出现/);
-  assert.doesNotMatch(text(requested), /断电上电/);
-  assert.equal(button(requested, '进入刷机模式').props.disabled, true);
-  button(requested, '进入刷机模式').props.onClick();
-  assert.deepEqual(calls, [['mtk', 'job']]);
+  assert.match(text(app.render().tree), /请保持目标设备断电/);
+  assert.doesNotMatch(text(app.render().tree), /现在给设备上电/);
+  job = {...job,phase:'armed'}; app.tick(); await flush();
+  const armed=app.render().tree;
+  assert.match(text(armed), /现在给设备上电/); assert.equal(button(armed,'进入刷机模式'),undefined);
 });
 
 test('writing has progress, no cancel action, and no reads while the workspace is hidden', async () => {
@@ -791,7 +635,7 @@ test('writing has progress, no cancel action, and no reads while the workspace i
   const app = mount({
     firmwareDirectState: async () => {
       reads++;
-      return { ok: true, enabled: true, modes: modeOptions, job: { id: 'job', phase: 'writing', percent: 35 } };
+      return { ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job: { id: 'job', phase: 'writing', percent: 35 } };
     },
   });
   await flush();
@@ -810,7 +654,7 @@ test('writing has progress, no cancel action, and no reads while the workspace i
 
 test('MTK formatting without a reported percentage keeps the spinner but omits the progress bar', async () => {
   let job = { id: 'job', phase: 'writing', progressStage: 'formatting' };
-  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job }) });
+  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job }) });
   const meter = tree => nodes(tree).find(node => node.props.className === 'firmware-write-meter');
   const progress = tree => nodes(tree).find(node => node.type === 'progress');
   await flush();
@@ -846,7 +690,7 @@ test('MTK formatting without a reported percentage keeps the spinner but omits t
 
 test('MTK reports local progress honestly and keeps a full write bar while verifying', async () => {
   let job = { id: 'job', phase: 'writing', progressStage: 'formatting', stagePercent: 62.7 };
-  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, modes: modeOptions, job }) });
+  const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job }) });
   const progress = tree => nodes(tree).find(node => node.type === 'progress').props.value;
   await flush();
   const formatting = app.render().tree;

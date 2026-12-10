@@ -256,10 +256,18 @@ function createSerialTransactions({ now = () => performance.now(), setTimer = se
       ack: record(row.ackRecord), completion: record(row.completionRecord) };
   }
   const metadata = () => ({ firstTransactionId: rows[0]?.id || 0, lastTransactionId: rows.at(-1)?.id || 0 });
+  function reviewEvidence(limit, id, session) {
+    const selected = [];
+    for (let i = rows.length - 1; i >= 0 && selected.length < limit; i--) {
+      const row = rows[i];
+      if ((!session || row.sessionId === session) && (id === undefined || row.id === id)) selected.push(evidence(row.id));
+    }
+    return selected;
+  }
   const snapshot = () => rows.map(project);
   const drainChanges = (reset = false) => { const output = reset ? snapshot() : [...dirty.values()].sort((a, b) => a.id - b.id).map(project); dirty.clear(); return output; };
   const clear = () => { for (const row of rows) { if (pending(row)) uncertain.add(row.matchKey); stopTimer(row); } rows.length = 0; dirty.clear(); observingRaw.clear(); revision++; };
-  return { begin, receive, rawReceived, written, endSession, metadata, snapshot, drainChanges, canBeginChecked, quarantineUnverifiedWrite, evidence, getRevision: () => revision,
+  return { begin, receive, rawReceived, written, endSession, metadata, snapshot, drainChanges, canBeginChecked, quarantineUnverifiedWrite, evidence, reviewEvidence, getRevision: () => revision,
     isCheckedKeyQuarantined: command => uncertain.has(checkedMatchKey(command)),
     hasPending: () => rows.some(pending), clear, dispose() { disposed = true; clear(); uncertain.clear(); } };
 }

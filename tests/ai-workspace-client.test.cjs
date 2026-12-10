@@ -190,6 +190,51 @@ test('socket failures and synchronous failures return private safe errors once',
   assert.equal(h.sockets[0].req.destroyed, true);
 });
 
+test('local preview and native configuration errors are never mistaken for a network failure', async () => {
+  for (const [platformCode, expected, help] of [
+    ['AI_SEND_TIMEOUT', 'AI_SEND_PREVIEW_TIMEOUT', /未发送/],
+    ['AI_SEND_LIMIT', 'invalid_input', /大小限制/],
+    ['AI_SEND_WORKER', 'AI_SEND_WORKER', /预览处理器/],
+    ['AI_SEND_QUEUE', 'AI_SEND_QUEUE', /待处理/],
+    ['AI_SEND_ENDPOINT', 'AI_SEND_ENDPOINT', /未发送/],
+    ['AI_BUILTIN_UNAVAILABLE', 'unavailable', /内置 AI/],
+    ['AI_BUILTIN_INVALID', 'unavailable', /内置 AI/],
+    ['AI_SEND_RESPONSE_LIMIT', 'output_limit', /大小限制/],
+  ]) {
+    let calls = 0;
+    const client = createBuiltinClient({ getConfig: () => config, deferTimeoutUntilAuthorized: true,
+      request: () => {
+        calls++;
+        const req = new EventEmitter();
+        req.destroy = () => {};
+        req.end = () => queueMicrotask(() => req.emit('error', Object.assign(new Error('private URL or content'), { code: platformCode })));
+        return req;
+      },
+    });
+    const result = await client(input);
+    assert.equal(calls, 1);
+    assert.equal(result.code, expected, platformCode);
+    assert.match(result.error, help);
+    assert.doesNotMatch(JSON.stringify(result), /private URL/);
+  }
+});
+
+test('network codes explain DNS, certificate and timeout failures without exposing socket details', async () => {
+  for (const [platformCode, expected, help] of [
+    ['ENOTFOUND', 'network_dns', /DNS/],
+    ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'network_tls', /证书/],
+    ['ETIMEDOUT', 'timeout', /超时/],
+    ['ECONNRESET', 'network_interrupted', /中断/],
+  ]) {
+    const f = harness({ action: ({ req }) => req.emit('error', Object.assign(new Error('private socket detail'), { code: platformCode })) });
+    const result = await f.client(input);
+    assert.equal(result.code, expected, platformCode);
+    assert.match(result.error, help);
+    assert.doesNotMatch(JSON.stringify(result), /private socket/);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
 test('local send-preview expiry stays distinct from networking and never exposes its raw exception', async () => {
   const h = harness({ action: ({ req }) => req.emit('error', Object.assign(new Error('private-preview-exception'), { code: 'AI_SEND_EXPIRED' })) });
   const result = await h.client(input);

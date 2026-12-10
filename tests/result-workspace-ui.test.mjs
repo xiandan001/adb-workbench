@@ -89,7 +89,18 @@ test('activity dialog presentation follows light/dark/custom themes and preserve
   assert.equal(activityPresentation(undefined, false).panel, 'border-slate-200 bg-white');
   const source = read('components/WorkbenchActivity.jsx');
   assert.match(source, /SidebarConnectionStatus isDark=\{colors.dark\}/);
-  assert.match(source, /bg-white\/5 px-3 py-2.5 text-left text-xs text-slate-200/);
+  let triggerClasses;
+  traverse(parse(source, { sourceType: 'module', plugins: ['jsx'] }), { JSXOpeningElement({ node }) {
+    if (node.name.name === 'WorkbenchSidebarButton') triggerClasses = node.attributes.find(attr => attr.name?.name === 'className')?.value;
+  } });
+  assert.ok(triggerClasses?.expression, 'activity trigger has layout classes');
+  const expression = source.slice(triggerClasses.expression.start, triggerClasses.expression.end);
+  for (const rail of [false, true]) {
+    const classes = new Set(runInNewContext(expression, { rail }).split(/\s+/));
+    for (const token of ['text-left', 'text-xs', 'text-slate-200']) assert.ok(classes.has(token), token);
+    for (const token of ['bg-white/5', 'px-3', 'py-2.5']) assert.equal(classes.has(token), !rail, token);
+    assert.equal(classes.has('justify-center'), rail, 'only the icon rail centers its trigger');
+  }
 });
 test('results keep primary actions while technical and destructive actions use the shared menu', () => {
   const artifact = read('components/ArtifactCenter.jsx'), drawer = read('components/TaskCenterResultDrawer.jsx');

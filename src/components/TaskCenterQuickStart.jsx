@@ -6,7 +6,7 @@ import { getTaskStatusLabel } from '../shared/taskCenterWorkspace';
 
 export default function TaskCenterQuickStart({
   theme, navigation, targetPicker, scripts, readiness, devices, targetIds, history, draft, templates,
-  onRecord, recordingGuide, onImport, onCreate, onTemplate, onOpenScript, onRunScript, onResume, running
+  onRecord, recordingGuide, onImport, onPreparedDraft, onCreate, onTemplate, onOpenScript, onRunScript, onResume, running
 }) {
   const locale = useLocale();
   const [query, setQuery] = useState('');
@@ -41,6 +41,7 @@ export default function TaskCenterQuickStart({
     [Smartphone, tr('录制操作'), onRecord],
     [Layers3, tr('从模板新建'), () => setTemplatesOpen(open => !open)],
     [Upload, tr('导入脚本'), onImport],
+    [FilePenLine, tr('载入最近的 Agent 草案'), onPreparedDraft],
     [FilePlus, tr('空白任务'), onCreate]
   ];
   return <div className="space-y-4">

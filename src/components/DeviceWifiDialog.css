@@ -39,7 +39,7 @@
 .device-wifi-dialog[data-dark="true"][data-accent="orange"] { --wifi-accent: #fdba74; }
 .device-wifi-dialog[data-dark="true"][data-accent="cyan"] { --wifi-accent: #a5f3fc; }
 .device-wifi-dialog[open] { display: flex; flex-direction: column; }
-.device-wifi-dialog::backdrop { background: #070d17aa; backdrop-filter: blur(3px); }
+.device-wifi-dialog::backdrop { background: #0b0b0bbf; }
 .device-wifi-dialog button:focus-visible, .device-wifi-dialog input:focus-visible { outline: 2px solid var(--wifi-accent); outline-offset: 2px; }
 .device-wifi-dialog button:enabled { cursor: pointer; }
 .device-wifi-dialog button:disabled { cursor: not-allowed; opacity: .56; }

@@ -101,10 +101,13 @@ function mcpFixture(initial) {
         return server;
       } };
       if (name === './vip.cjs') return { getStatusAsync: async () => status };
-      if (name === './localization.cjs') return { tr: value => value };
       if (name === './ai-analyze.cjs') return { aiKeys: {} };
       if (name === './version.cjs') return { getAppVersion: () => 'fixture' };
-      if (name === './membership-entitlements.cjs' || !name.startsWith('.')) return requireModule(name);
+      if (name === './mcp-task-review.cjs') return {createRunReader: () => ({tools:[]})};
+      if (name === './mcp-firmware.cjs') return {createFirmwareReader: () => ({tools:[]})};
+      if (name === './mcp-firmware-prepare.cjs') return {createFirmwarePreparation: () => ({tools:[]})};
+      if (['./mcp-evidence-review.cjs','./mcp-task-draft.cjs','./mcp-protocol-panel.cjs'].includes(name)) return {tools:[]};
+      if (['./localization.cjs', './mcp-guidance.cjs', './membership-entitlements.cjs'].includes(name) || !name.startsWith('.')) return requireModule(name);
       return {};
     },
   }, { filename: filename.pathname });

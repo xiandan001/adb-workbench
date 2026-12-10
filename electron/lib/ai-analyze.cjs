@@ -10,6 +10,7 @@ const { analysisMessages } = require('./analysis-language.cjs');
 const { dialog } = require('electron');
 const https = require('./ai-outbound-transport.cjs');
 const { StringDecoder } = require('string_decoder');
+const { classifyBuiltinTransportError, createBuiltinFailure } = require('./ai-workspace-client.cjs');
 
 const aiKeys = require('./ai-keys.cjs');
 const ctx = require('./app-context.cjs');
@@ -29,7 +30,6 @@ const {
   AI_COMPRESSED_MSG_MAX_BYTES,
   AI_MODEL_MAX_CONTEXT_TOKENS,
   getCurrentKeySlot,
-  getNextKeySlot,
 } = aiKeys;
 
 // AI 上下文状态（模块级，CommonJS 模块缓存保证单例）
@@ -180,46 +180,13 @@ function compressConversationContext(messages, maxBytes) {
   return compressed;
 }
 
-/**
- * 截断 userContent，确保 systemPrompt + history + userContent 的总字节数不超过安全阈值。
- * 安全阈值取模型 token 上限的 80%，并使用更保守的字节/token 比例（2.5）来确保截断后不超限。
- *
- * @param {string} userContent - 原始用户消息
- * @param {number} systemBytes - system prompt 字节数
- * @param {number} historyBytes - 历史上下文字节数
- * @param {string} [reason] - 截断原因（用于日志标记）
- * @param {number} [safetyRatio] - 安全比例，默认 0.8（即只用 80% 模型上限）
- * @returns {string} 截断后的 userContent
- */
-function truncateUserContentToFit(userContent, systemBytes, historyBytes, reason, safetyRatio) {
-  // 安全阈值：模型 token 上限的指定比例，使用 2.5 bytes/token（比估算用的 3 更保守）
-  const ratio = safetyRatio || 0.8;
-  const SAFE_BYTES_PER_TOKEN = 2.5;
-  const maxBytes = Math.floor(AI_MODEL_MAX_CONTEXT_TOKENS * SAFE_BYTES_PER_TOKEN * ratio);
-  const availableBytes = maxBytes - systemBytes - historyBytes;
-  if (availableBytes <= 0) {
-    // 历史上下文已占满，只保留最近的内容
-    return userContent.slice(-2000);
-  }
-
-  const userBytes = Buffer.byteLength(userContent || '', 'utf8');
-  if (userBytes <= availableBytes) return userContent;
-
-  // 截断到 availableBytes 以内
-  const buf = Buffer.from(userContent, 'utf8');
-  if (buf.length <= availableBytes) return userContent;
-
-  const reasonText = reason
-    ? tr("\n\n[... 已自动截断：{0}，原始内容过长已省略尾部 ...]", { 0: reason })
-    : tr("\n\n[... 已自动截断：原始内容过长已省略尾部 ...]");
-
-  // 确保截断标记本身不会导致超限
-  const reasonBytes = Buffer.byteLength(reasonText, 'utf8');
-  const cut = Math.max(0, availableBytes - reasonBytes);
-  const cutBuf = buf.subarray(0, cut);
-  let truncatedStr = cutBuf.toString('utf8');
-
-  return truncatedStr + reasonText;
+function builtinHttpFailure(statusCode) {
+  const code = [401, 403].includes(statusCode) ? 'auth'
+    : statusCode === 429 ? 'rate_limit'
+      : statusCode === 413 ? 'invalid_input'
+        : [408, 504].includes(statusCode) ? 'timeout'
+          : statusCode >= 500 ? 'unavailable' : 'response';
+  return createBuiltinFailure(code);
 }
 
 /**
@@ -357,261 +324,103 @@ function register(rawIpcMain) {
         aiAbortController.abort();
       }
 
-      let requestBody = JSON.stringify({
+      const requestBody = JSON.stringify({
         model: AGNES_MODEL,
         messages,
         stream: true,
         stream_options: { include_usage: true },
         temperature: 0.3,
         ...(plannedMaxTokens ? { max_tokens: plannedMaxTokens } : {}),
-        // 思考模式仅在 thinkingMode 为 true 时启用
         ...(thinkingMode ? { chat_template_kwargs: { enable_thinking: true } } : {})
       });
+      const url = new URL(AGNES_API_URL);
+      const controller = new AbortController();
+      aiAbortController = controller;
+      let fullResponse = '', authorized = false;
+      const current = () => aiAbortController === controller;
+      const emit = (channel, payload) => { if (!sender.isDestroyed()) sender.send(channel, payload); };
+      const failStream = failure => {
+        if (!current()) return;
+        aiAbortController = null;
+        // Cancellation is already reported by the outbound gate or Stop. Do not
+        // commit a partial reply as a completed conversation turn.
+        if (failure.code !== 'cancelled') emit('ai:streamError', { code: failure.code, error: failure.error });
+      };
+      const onError = error => failStream(classifyBuiltinTransportError(error, controller.signal, authorized));
+      const finish = () => {
+        if (!current() || controller.signal.aborted) return;
+        aiAbortController = null;
+        if (fullResponse) {
+          pushAiMessages(userContent, fullResponse);
+          aiLastResult = fullResponse;
+        }
+        emit('ai:streamEnd', {});
+      };
 
-      const urlObj = new URL(AGNES_API_URL);
-
-      // 累积完整回复
-      let fullResponse = '';
-      const AI_MAX_RETRIES = 0; // Retrying or changing an authorized payload requires a new explicit preview.
-      let retryCount = 0;
-
-      function doRequest(builtinKeySlot) {
-        aiAbortController = new AbortController();
-
-        const options = {
-          hostname: urlObj.hostname,
-          port: 443,
-          path: urlObj.pathname,
+      try {
+        const request = https.request({
+          hostname: url.hostname,
+          port: Number(url.port || 443),
+          path: url.pathname + url.search,
           method: 'POST',
-          builtinKeySlot,
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'text/event-stream'
-          },
-          signal: aiAbortController.signal
-        };
-
-        const req = https.request(options, (res) => {
-          if (res.statusCode !== 200) {
-            let errBody = '';
-            res.on('data', (chunk) => { errBody += chunk; });
-            res.on('end', () => {
-              // 用户主动停止不重试
-              if (aiAbortController === null) return;
-
-              // 500/429/502/503 等服务端错误且还有重试次数：切换 Key 重试
-              if (retryCount < AI_MAX_RETRIES && (res.statusCode === 429 || res.statusCode >= 500)) {
-                retryCount++;
-                console.log(`[AI] API Key 出错(${res.statusCode})，第 ${retryCount} 次重试`);
-                doRequest(getNextKeySlot());
-                return;
-              }
-
-              // 400 ContextWindowExceededError：压缩历史上下文 + 截断 userContent 并重试
-              // 每次重试使用更小的安全比例（0.8 → 0.6 → 0.4），确保截断后不超限
-              if (res.statusCode === 400 && errBody.includes('ContextWindowExceededError') && retryCount < AI_MAX_RETRIES) {
-                retryCount++;
-                const safetyRatios = [0.8, 0.6, 0.4];
-                const safetyRatio = safetyRatios[retryCount - 1] || 0.4;
-                console.log(`[AI] ContextWindowExceededError，压缩上下文后重试（第 ${retryCount} 次，安全比例 ${safetyRatio}）`);
-
-                if (!sender.isDestroyed()) {
-                  sender.send('ai:mapReduceProgress', { phase: 'compress', current: 0, total: 0 });
-                }
-
-                // Step 1: 压缩历史对话上下文（强制压缩到安全阈值以下）
-                if (aiConversationMessages.length > 0) {
-                  // 400 重试时使用更激进的压缩阈值：模型上限 × 2.5 bytes/token × safetyRatio
-                  const compressThreshold = Math.floor(AI_MODEL_MAX_CONTEXT_TOKENS * 2.5 * safetyRatio);
-                  const compressedHistory = compressConversationContext(aiConversationMessages, compressThreshold);
-                  if (compressedHistory !== aiConversationMessages) {
-                    aiConversationMessages = compressedHistory;
-                    aiConversationBytes = aiConversationMessages.reduce(
-                      (sum, m) => sum + Buffer.byteLength(m.content || '', 'utf8'), 0
-                    );
-                  }
-                }
-
-                // Step 2: 截断 userContent 到安全范围
-                const systemBytes = Buffer.byteLength(systemPrompt || '', 'utf8');
-                const historyBytes = aiConversationMessages.reduce(
-                  (sum, m) => sum + Buffer.byteLength(m.content || '', 'utf8'), 0
-                );
-                userContent = truncateUserContentToFit(userContent, systemBytes, historyBytes, tr("上下文超限自动截断"), safetyRatio);
-
-                // Step 3: 重建 messages（用压缩后的历史 + 截断后的 userContent）
-                if (aiConversationMessages.length === 0) {
-                  messages = analysisMessages(systemPrompt, [], userContent);
-                } else {
-                  messages = analysisMessages(systemPrompt, aiConversationMessages, userContent);
-                }
-
-                aiPendingUserContentBytes = Buffer.byteLength(userContent || '', 'utf8');
-                // 重新构建 requestBody 并重试
-                requestBody = JSON.stringify({
-                  model: AGNES_MODEL,
-                  messages,
-                  stream: true,
-                  stream_options: { include_usage: true },
-                  temperature: 0.3,
-                  ...(thinkingMode ? { chat_template_kwargs: { enable_thinking: true } } : {})
-                });
-                doRequest(builtinKeySlot);
-                return;
-              }
-
-              // 重试耗尽或非服务端错误（如 401），直接报错
-              if (!sender.isDestroyed()) {
-                sender.send('ai:streamError', { error: tr("API返回 {0}: {1}", { 0: res.statusCode, 1: errBody.slice(0, 500) }) });
-              }
-              aiAbortController = null;
-            });
+          builtinKeySlot: getCurrentKeySlot(),
+          headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+          signal: controller.signal
+        }, response => {
+          if (response.statusCode !== 200) {
+            // The provider body can echo evidence or contain private endpoint
+            // details. Report only a localized category derived from status.
+            response.once('end', () => failStream(builtinHttpFailure(response.statusCode)));
+            response.resume?.();
             return;
           }
 
           let buffer = '';
           const decoder = new StringDecoder('utf8');
-          res.on('data', (chunk) => {
-            // 使用 StringDecoder 正确处理跨 chunk 的多字节 UTF-8 字符（如中文）
+          const readLine = line => {
+            if (!current() || controller.signal.aborted) return;
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) return;
+            const data = trimmed.slice(5).trim();
+            if (data === '[DONE]') { finish(); return; }
+            let parsed;
+            try { parsed = JSON.parse(data); } catch { return; }
+            if (parsed?.error) { failStream(createBuiltinFailure('response')); return; }
+            if (Number.isSafeInteger(parsed?.usage?.prompt_tokens) && parsed.usage.prompt_tokens >= 0) {
+              aiActualPromptTokens = parsed.usage.prompt_tokens;
+            }
+            const delta = parsed?.choices?.[0]?.delta;
+            if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
+              emit('ai:streamChunk', { text: filterSensitiveInfo(delta.reasoning_content), type: 'reasoning' });
+            }
+            if (typeof delta?.content === 'string' && delta.content) {
+              fullResponse += delta.content;
+              emit('ai:streamChunk', { text: delta.content, type: 'content' });
+            }
+          };
+          response.on('data', chunk => {
+            if (!current()) return;
             buffer += decoder.write(chunk);
-            const linesArr = buffer.split('\n');
-            buffer = linesArr.pop();
-
-            for (const line of linesArr) {
-              const trimmed = line.trim();
-              if (!trimmed || !trimmed.startsWith('data: ')) continue;
-
-              const data = trimmed.slice(6);
-              if (data === '[DONE]') {
-                // 保存对话上下文（限制长度）
-                pushAiMessages(userContent, fullResponse);
-                aiLastResult = fullResponse;
-
-                if (!sender.isDestroyed()) {
-                  sender.send('ai:streamEnd', {});
-                }
-                aiAbortController = null;
-                return;
-              }
-
-              try {
-                const json = JSON.parse(data);
-                // 提取 usage（stream_options.include_usage 时最后一个 chunk 会携带）
-                if (json.usage?.prompt_tokens != null) {
-                  aiActualPromptTokens = json.usage.prompt_tokens;
-                }
-                const delta = json.choices?.[0]?.delta;
-                if (delta) {
-                  // 思考内容（reasoning_content）：过滤敏感信息后发送到前端思考面板
-                  const reasoning = delta.reasoning_content;
-                  if (reasoning && !sender.isDestroyed()) {
-                    const filteredReasoning = filterSensitiveInfo(reasoning);
-                    if (filteredReasoning) {
-                      sender.send('ai:streamChunk', { text: filteredReasoning, type: 'reasoning' });
-                    }
-                  }
-                  // 正式回答内容（content）
-                  const content = delta.content;
-                  if (content && !sender.isDestroyed()) {
-                    fullResponse += content;
-                    sender.send('ai:streamChunk', { text: content, type: 'content' });
-                  }
-                }
-              } catch {
-                // 忽略解析错误的行
-              }
-            }
+            const completeLines = buffer.split('\n');
+            buffer = completeLines.pop();
+            completeLines.forEach(readLine);
           });
-
-          res.on('end', () => {
-            // flush StringDecoder 中可能残留的不完整字节
-            const tail = decoder.end();
-            if (tail) buffer += tail;
-            // 处理缓冲区中剩余的数据
-            if (buffer.trim()) {
-              const trimmed = buffer.trim();
-              if (trimmed.startsWith('data: ') && trimmed.slice(6) !== '[DONE]') {
-                try {
-                  const json = JSON.parse(trimmed.slice(6));
-                  const delta = json.choices?.[0]?.delta;
-                  if (delta && !sender.isDestroyed()) {
-                    if (delta.reasoning_content) {
-                      const filteredReasoning = filterSensitiveInfo(delta.reasoning_content);
-                      if (filteredReasoning) {
-                        sender.send('ai:streamChunk', { text: filteredReasoning, type: 'reasoning' });
-                      }
-                    }
-                    if (delta.content) {
-                      fullResponse += delta.content;
-                      sender.send('ai:streamChunk', { text: delta.content, type: 'content' });
-                    }
-                  }
-                } catch {}
-              }
-            }
-            // 如果是由于 abort 导致的结束，不保存上下文
-            if (aiAbortController && !sender.isDestroyed()) {
-              // 正常结束但没收到 [DONE]
-              if (fullResponse) {
-                pushAiMessages(userContent, fullResponse);
-                aiLastResult = fullResponse;
-              }
-              sender.send('ai:streamEnd', {});
-              aiAbortController = null;
-            }
+          response.once('end', () => {
+            readLine(buffer + decoder.end());
+            finish();
           });
-
-          res.on('error', (e) => {
-            // 用户主动停止（abort）时不报错，保留已输出的内容
-            if (e.name === 'AbortError' || aiAbortController === null) return;
-
-            // 流式传输中的网络错误，如果还没输出内容且有重试次数
-            if (retryCount < AI_MAX_RETRIES && !fullResponse) {
-              retryCount++;
-              console.log(`[AI] 流式网络错误，第 ${retryCount} 次重试`);
-              doRequest(getNextKeySlot());
-              return;
-            }
-            if (!sender.isDestroyed()) {
-              sender.send('ai:streamError', { error: e.message });
-            }
-            aiAbortController = null;
-          });
+          // Keep one terminal state even when both the response and guarded
+          // request surface the same interruption.
+          response.on('error', onError);
         });
-
-        req.on('error', (e) => {
-          // 用户主动停止：不发错误，正常结束流并保留已有内容
-          if (e.name === 'AbortError') {
-            if (fullResponse) {
-              pushAiMessages(userContent, fullResponse);
-              aiLastResult = fullResponse;
-            }
-            if (!sender.isDestroyed()) {
-              sender.send('ai:streamEnd', {});
-            }
-            aiAbortController = null;
-            return;
-          }
-
-          // 连接错误，如果还没输出内容且有重试次数
-          if (retryCount < AI_MAX_RETRIES && !fullResponse) {
-            retryCount++;
-            console.log(`[AI] 连接错误(${e.message})，第 ${retryCount} 次重试`);
-            doRequest(getNextKeySlot());
-            return;
-          }
-          if (!sender.isDestroyed()) {
-            sender.send('ai:streamError', { error: e.message });
-          }
-          aiAbortController = null;
-        });
-
-        req.write(requestBody);
-        req.end();
+        request.once('ai:authorized', () => { authorized = true; });
+        request.on('error', onError);
+        request.end(requestBody);
+      } catch (error) {
+        const failure = classifyBuiltinTransportError(error, controller.signal, authorized);
+        if (current()) aiAbortController = null;
+        return { ...failure, ...(failure.code === 'cancelled' ? { cancelled: true } : {}) };
       }
-
-      // 首次请求使用当前 Key
-      doRequest(getCurrentKeySlot());
 
       return { ok: true, totalLines: lines.length, truncated, analyzedLines: truncated ? AI_MAX_LOG_LINES : lines.length };
     } catch (error) {
@@ -767,8 +576,6 @@ function generateAiSummary({ systemPrompt, userContent, timeoutMs = 60000, tempe
       temperature,
       ...(maxTokens ? { max_tokens: maxTokens } : {})
     });
-    const maxRetries = 0;
-    let retryCount = 0;
     let settled = false;
 
     const finish = (result) => {
@@ -781,11 +588,17 @@ function generateAiSummary({ systemPrompt, userContent, timeoutMs = 60000, tempe
     const doRequest = (builtinKeySlot) => {
       let req = null;
       let timer;
+      let authorized = false;
+      const onError = error => {
+        clearTimeout(timer);
+        const failure = classifyBuiltinTransportError(error, signal, authorized);
+        finish({ ...failure, cancelled: failure.code === 'cancelled' });
+      };
 
       try { req = https.request({
         hostname: urlObj.hostname,
-        port: 443,
-        path: urlObj.pathname,
+        port: Number(urlObj.port || 443),
+        path: urlObj.pathname + urlObj.search,
         method: 'POST',
         builtinKeySlot,
         signal,
@@ -793,55 +606,42 @@ function generateAiSummary({ systemPrompt, userContent, timeoutMs = 60000, tempe
           'Content-Type': 'application/json'
         }
       }, (res) => {
+        if (res.statusCode !== 200) {
+          res.once('end', () => { clearTimeout(timer); finish(builtinHttpFailure(res.statusCode)); });
+          res.resume?.();
+          return;
+        }
         let body = '';
         res.on('data', chunk => { body += chunk; });
         res.on('end', () => {
           clearTimeout(timer);
           if (settled) return;
-          if (res.statusCode !== 200) {
-            if (retryCount < maxRetries && (res.statusCode === 429 || res.statusCode >= 500)) {
-              retryCount += 1;
-              doRequest(getNextKeySlot());
-              return;
-            }
-            finish({ ok: false, error: tr("API返回 {0}: {1}", { 0: res.statusCode, 1: body.slice(0, 300) }) });
-            return;
-          }
           try {
             const json = JSON.parse(body);
             const summary = json.choices?.[0]?.message?.content || '';
             finish(summary ? { ok: true, summary, usage: json.usage || null } : { ok: false, error: tr("AI 总结为空") });
-          } catch (error) {
-            finish({ ok: false, error: tr("解析 AI 响应失败: {0}", { 0: error.message }) });
+          } catch {
+            finish(createBuiltinFailure('response'));
           }
         });
       });
 
       } catch (error) {
-        finish({ ok: false, code: error.code, cancelled: error.name === 'AbortError', error: error.message });
+        onError(error);
         return;
       }
-      req.on('error', (error) => {
-        clearTimeout(timer);
-        if (settled) return;
-        if (retryCount < maxRetries) {
-          retryCount += 1;
-          doRequest(getNextKeySlot());
-          return;
-        }
-        finish({ ok: false, code: error.code, cancelled: error.name === 'AbortError' || error.code === 'AI_SEND_CANCELLED', error: error.message });
-      });
+      req.on('error', onError);
 
       // Preview reading time is not network time. Start the existing deadline only after consent.
       req.once('ai:authorized', () => {
+        authorized = true;
         timer = setTimeout(() => {
           finish({ ok: false, code: 'AI_SEND_TIMEOUT', error: tr("AI 总结超时（{0}ms）", { 0: timeoutMs }) });
           req.destroy(Object.assign(new Error(tr("AI 总结超时（{0}ms）", { 0: timeoutMs })), { code: 'AI_SEND_TIMEOUT' }));
         }, timeoutMs);
       });
 
-      req.write(requestBody);
-      req.end();
+      req.end(requestBody);
     };
 
     doRequest(getCurrentKeySlot());

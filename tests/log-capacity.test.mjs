@@ -53,7 +53,13 @@ test('ordinary and incremental log views share the same 50k append boundary', ()
   const source = readFileSync(new URL('../src/components/LogAnalyzer.jsx', import.meta.url), 'utf8');
   assert.match(source, /setSmartSearchIncremental\(prev => appendLogWindow\(prev, payload\.entries\)\)/);
   assert.doesNotMatch(source, /merged\.length > 5000/);
-  assert.match(readFileSync(new URL('../src/components/SerialTerminal.jsx', import.meta.url), 'utf8'), /scrollback: SERIAL_VIEW_LIMIT/);
+});
+
+test('terminal scrollback allows 50,000 display lines without changing the 10,000 RS232 record limit', () => {
+  const source = readFileSync(new URL('../src/components/SerialTerminal.jsx', import.meta.url), 'utf8');
+  assert.match(source, /const SERIAL_TERMINAL_SCROLLBACK = 50_000;/);
+  assert.match(source, /scrollback: SERIAL_TERMINAL_SCROLLBACK/);
+  assert.equal(SERIAL_VIEW_LIMIT, 10_000);
 });
 
 test('terminal replay storage is lazy even after connecting, and reset never exposes previous session bytes', () => {

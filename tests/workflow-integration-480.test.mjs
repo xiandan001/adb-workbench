@@ -42,10 +42,10 @@ test('connection result DTO and existing feedback survive without selecting a ta
     connectWirelessDevice: async (address, options) => { calls.push({ address, history: options.historyEntry }); return result; },
     fetchDevices() {}, setConnectionHistory() {}, showToast: value => toasts.push(value), setDeviceQuery() {}, chooseDevice: id => selected.push(id), setActiveTab: value => navigation.push(value), setConnectionFormOpen: value => navigation.push(value),
   });
-  assert.equal(await connect(' 192.0.2.1 '), false);
+  assert.equal((await connect(' 192.0.2.1 ')).success, false);
   assert.equal(results['192.0.2.1'].status, 'error'); assert.equal(results['192.0.2.1'].code, 'ETIMEDOUT'); assert.equal(results['192.0.2.1'].address, '192.0.2.1');
   result = { success: true, message: 'connected', deviceId: '192.0.2.2:5555' };
-  assert.equal(await connect('192.0.2.2', history), true); assert.deepEqual(selected, []);
+  assert.equal((await connect('192.0.2.2', history)).success, true); assert.deepEqual(selected, []);
   assert.equal(results[history.deviceId].deviceId, result.deviceId); assert.equal(calls.length, 2);
   assert.deepEqual(toasts, ['fixture timeout', 'connected']); assert.deepEqual(navigation, []);
 });
@@ -62,40 +62,27 @@ test('mirror retry uses its explicit device/options and profile actions send onl
   assert.equal(JSON.stringify(calls[1][1]), JSON.stringify({ deviceId: 'A', sessionId: 'session-A' })); assert.equal(Object.keys(calls[2][1]).length, 2);
 });
 
-test('IPv4 ADB opens one result dialog per completed attempt and restores the originating button on dismissal', async () => {
-  const address = '192.0.2.114:5555';
-  const dialogs = [];
-  const frames = [];
-  let started, settle, dismiss;
-  const opener = { isConnected: true, disabled: false, focus: options => frames.push(options.preventScroll) };
-  const connect = vm.runInNewContext('(' + functions.get('connectFromWifiDetails') + ')', {
-    tr, connectDevice: (target, history, { adbOnly }) => {
-      assert.equal(target, address);
-      assert.equal(history, undefined);
-      assert.equal(adbOnly, true);
-      return new Promise((resolve, reject) => { started = true; settle = { resolve, reject }; });
+test('Wi-Fi details deliver the connection result to the caller without a modal, focus restore or search reset', async () => {
+  const address = '192.0.2.114:5555', calls = [];
+  let settle;
+  const sandbox = { tr, window: { electronAPI: {} }, connectingAddressesRef: { current:new Set() },
+    connectWirelessDevice: (target, options) => {
+      assert.equal(target,address); assert.equal(options.adbOnly,true);
+      calls.push(target); return new Promise(resolve => { settle=resolve; });
     },
-    showAppMessage: options => { dialogs.push(options); return new Promise(resolve => { dismiss = resolve; }); },
-    requestAnimationFrame: callback => callback()
-  });
-  for (const [state, title, type] of [[true, '网络 ADB 连接成功', 'info'], [false, '网络 ADB 连接失败', 'error'], ['throw', '网络 ADB 连接失败', 'error']]) {
-    const previous = dialogs.length;
-    const work = connect(address, opener);
-    assert.equal(started, true);
-    assert.equal(dialogs.length, previous);
-    if (state === 'throw') settle.reject(new Error('fixture network error'));
-    else settle.resolve(state);
-    await work;
-    assert.equal(dialogs.length, previous + 1);
-    assert.equal(dialogs.at(-1).title, title);
-    assert.equal(dialogs.at(-1).type, type);
-    assert.equal(dialogs.at(-1).autoDismissMs, state === true ? 2000 : undefined);
-    assert.equal(dialogs.at(-1).detail, `目标地址：${address}`);
-    assert.equal(frames.length, previous);
-    dismiss();
-    await Promise.resolve();
-    assert.equal(frames.at(-1), true);
+    fetchDevices() {}, setConnectionResults() {}, showToast:()=>assert.fail('global toast'),
+    setDeviceQuery:()=>assert.fail('search reset'), showAppMessage:()=>assert.fail('modal'), requestAnimationFrame:()=>assert.fail('focus restore')
+  };
+  sandbox.connectDevice = vm.runInNewContext('(' + functions.get('connectDevice') + ')',sandbox);
+  const connect = vm.runInNewContext('(' + functions.get('connectFromWifiDetails') + ')',sandbox);
+  for (const success of [false,true]) {
+    const result = {success, message:success ? '已连接 ' + address : 'Fixture: check the device port'};
+    const work = connect(address);
+    settle(result);
+    const display = await work;
+    assert.equal(display.success,success); assert.equal(display.message,result.message);
   }
+  assert.deepEqual(calls,[address,address]);
 });
 
 test('main and preload integration keep state reads and budget subscriptions separate from execution', () => {

@@ -10,6 +10,7 @@ const { createOutboundTransport } = require('../electron/lib/ai-outbound-transpo
 const { prepareBatch } = require('../electron/lib/ai-outbound-policy.cjs');
 const { prepareOutbound } = require('../electron/lib/ai-outbound-processor.cjs');
 const { computeWorkspaceJob } = require('../electron/lib/ai-workspace-compute.cjs');
+const { createEvidenceAdapter } = require('../electron/lib/ai-workspace-evidence.cjs');
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) { for (let index = 0; index < 100; index++) { if (predicate()) return; await tick(); } assert.fail('Workspace consent fixture did not settle'); }
@@ -21,8 +22,9 @@ const responses = {
 
 // Load the actual production register/factory. Only environment/configuration,
 // devices, storage, processor scheduling and the final network socket are faked.
-function fixture({ method = 'plan', holdResponse = false } = {}) {
+function fixture({ method = 'plan', holdResponse = false, serialRows } = {}) {
   const calls = [], handlers = new Map(), config = { url: 'https://workspace.fixture/v1/chat', model: 'fixture', slot: 0 };
+  let nextErrorCode;
   const owner = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false, send() {} });
   const window = { webContents: owner, isDestroyed: () => false }, membership = async () => ({ activated: true, scope: 'vip' });
   const transport = createOutboundTransport({ getOwner: () => owner, trustedOwner: () => owner, getEndpoint: () => config.url,
@@ -34,6 +36,7 @@ function fixture({ method = 'plan', holdResponse = false } = {}) {
         call.body = body;
         if (holdResponse) return;
         queueMicrotask(() => {
+          if (nextErrorCode) { req.emit('error', Object.assign(new Error('private fixture socket detail'), { code: nextErrorCode })); return; }
           const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, complete: false, destroy() { this.destroyed = true; } });
           callback(res);
           res.emit('data', Buffer.from(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(responses[method]) } }],
@@ -50,7 +53,9 @@ function fixture({ method = 'plan', holdResponse = false } = {}) {
     './ai-workspace-client.cjs': { createBuiltinClient: options => createBuiltinClient({ ...options, getConfig: () => config }),
       createBuiltinBatchClient: options => createBuiltinBatchClient({ ...options, getConfig: () => config }) },
     './ai-workspace-processor.cjs': { runWorkspaceJob: computeWorkspaceJob, cleanupWorkspaceProcessor() {}, createWorkerReportStore: () => ({}) },
-    './ai-workspace-evidence.cjs': { createEvidenceAdapter: () => ({ list: () => [], collect: ({ text }) => computeWorkspaceJob('freeze', { sources: [{ kind: 'text', label: 'Synthetic selected evidence', text }] }) }) },
+    './ai-workspace-evidence.cjs': { createEvidenceAdapter: () => serialRows
+      ? createEvidenceAdapter({ processor: computeWorkspaceJob, getSerial: () => ({ terminal: { sessionId: 'synthetic-session', path: 'COM-FIXTURE', entries: serialRows } }) })
+      : { list: () => [], collect: ({ text }) => computeWorkspaceJob('freeze', { sources: [{ kind: 'text', label: 'Synthetic selected evidence', text }] }) } },
     electron: { app: { getPath: () => path.join(__dirname, 'never-created-fixture-profile') }, dialog: {} },
   };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, require: id => Object.hasOwn(overrides, id) ? overrides[id]
@@ -67,7 +72,8 @@ function fixture({ method = 'plan', holdResponse = false } = {}) {
     assert.equal((await transport.gate.decide(owner, { previewId: preview.id, decision: 'send' })).ok, true);
     return full;
   }
-  return { owner, transport, calls, call, pending, approve, cleanup: () => { module.exports.cleanup(); transport.cleanup(); } };
+  return { owner, transport, calls, call, pending, approve, setErrorCode: value => { nextErrorCode = value; },
+    cleanup: () => { module.exports.cleanup(); transport.cleanup(); } };
 }
 
 for (const method of ['plan', 'analyze', 'generateTask']) {
@@ -161,6 +167,51 @@ test('refreshing a retained local preview requires a new complete outbound revie
   assert.equal(answer.ok, true); assert.equal(f.calls.length, 1);
   assert.deepEqual(JSON.parse(f.calls[0].body).messages, final.selectedRequest.messages);
   assert.deepEqual(answer.turn.preview.entries, collected.preview.entries);
+});
+
+test('a synthetic 525 KiB serial snapshot is planned in full and can be re-reviewed after a DNS failure', async t => {
+  const hex = '41'.repeat(1024);
+  const serialRows = Array.from({ length: 130 }, (_, index) => ({ sessionId: 'synthetic-session', direction: 'RX',
+    time: new Date(index * 10).toISOString(), bytes: 1024, hex }));
+  const f = fixture({ method: 'analyze', serialRows }); t.after(f.cleanup);
+  const caseId = randomUUID(), [source] = (await f.call('sources', {})).sources;
+  const collected = await f.call('collect', { caseId, mode: 'analysis', question: 'Review the synthetic serial boot sequence', sourceIds: [source.id] });
+  assert.equal(collected.ok, true, collected.error);
+  const [evidence] = collected.preview.entries;
+  assert.equal(evidence.source, 'serial');
+  assert.equal(evidence.lineCount, serialRows.length);
+  assert.ok(Buffer.byteLength(evidence.text) > 512 * 1024 && Buffer.byteLength(evidence.text) < 540 * 1024);
+
+  const analyze = previewId => f.call('analyze', { caseId, previewId, consent: true });
+  const approveAll = async preview => {
+    const pages = Array.from({ length: preview.requestCount }, (_, index) => f.transport.gate.get(f.owner, { previewId: preview.id, index }));
+    assert.equal((await f.transport.gate.decide(f.owner, { previewId: preview.id, decision: 'send' })).ok, true);
+    return pages;
+  };
+  f.setErrorCode('ENOTFOUND');
+  const failed = analyze(collected.preview.id), firstReview = await f.pending();
+  assert.ok(firstReview.requestCount > 1 && f.calls.length === 0);
+  const reviewed = await approveAll(firstReview);
+  assert.equal(reviewed.map(page => JSON.parse(page.selectedRequest.messages[1].content).evidence[0].text).join('\n'), evidence.text);
+  const result = await failed;
+  assert.equal(result.code, 'network_dns');
+  assert.doesNotMatch(JSON.stringify(result), /private fixture/);
+  await tick();
+  assert.equal(f.calls.length, firstReview.requestCount, 'no automatic retry of any chunk');
+
+  const renewed = await f.call('refreshPreview', { caseId, previewId: collected.preview.id });
+  assert.equal(renewed.ok, true, renewed.error);
+  assert.deepEqual(renewed.preview.entries, collected.preview.entries);
+  assert.equal(f.calls.length, firstReview.requestCount);
+  f.setErrorCode(undefined);
+  const retry = analyze(renewed.preview.id), retriedReview = await f.pending();
+  assert.notEqual(retriedReview.id, firstReview.id);
+  assert.equal(f.calls.length, firstReview.requestCount);
+  await approveAll(retriedReview);
+  const summary = await f.pending();
+  assert.equal(summary.requestCount, 1);
+  await approveAll(summary);
+  assert.equal((await retry).ok, true);
 });
 
 test('workspace source cancellation and owner navigation revoke pending approval and forbid late sends', async t => {

@@ -4,6 +4,7 @@ let analysisSource;
 function readAnalysisSnapshot(sessionId) { return analysisSource?.()?.snapshotForAnalysis(sessionId) ?? null; }
 function isAnalysisSessionCurrent(sessionId) { return !!sessionId && analysisSource?.()?.currentSessionId() === sessionId; }
 function readStationConnectionStatus() { return analysisSource?.()?.connectionStatus() ?? null; }
+function readProtocolPanel(limit,id) { return analysisSource?.()?.readProtocolPanel(limit,id) ?? null; }
 function protocolTaskTarget() { return analysisSource?.()?.taskTarget() ?? null; }
 function reserveProtocolTask(target, commands) {
   const service = analysisSource?.();
@@ -121,4 +122,4 @@ function registerIpControl(ipc, { getOwner, appRoot, isDev, createService, histo
   }
   return () => { disposed = true; if (analysisSource === ownedService) analysisSource = undefined; release(); return history?.flush(); };
 }
-module.exports = { registerIpControl, readAnalysisSnapshot, isAnalysisSessionCurrent, readStationConnectionStatus, protocolTaskTarget, reserveProtocolTask };
+module.exports = { registerIpControl, readAnalysisSnapshot, isAnalysisSessionCurrent, readStationConnectionStatus, readProtocolPanel, protocolTaskTarget, reserveProtocolTask };

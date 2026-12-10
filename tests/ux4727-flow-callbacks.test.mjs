@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { prepareSavedTaskRun } from '../src/shared/taskQuickRun.js';
+import { isSerialOnlyTask, prepareSavedTaskRun } from '../src/shared/taskQuickRun.js';
 import { getTaskReadiness } from '../src/shared/taskLibrary.js';
 import { applyAndConnectSerialScheme } from '../src/shared/serialSchemeConnection.js';
 import { defaultSerialPreferences } from '../src/shared/serialSettings.js';
@@ -29,7 +29,7 @@ test('actual saved-card callback opens a detached preview and never starts a tas
   let request, calls = 0;
   const selected = ['A'], source = sample(), dirtyDraft = { name: 'unsaved', steps: [] };
   const preview = instantiate(task.previewSavedRun, { runInFlightRef: { current: false }, selectedDeviceIds: selected,
-    getTaskReadiness, devices: [{ id: 'A', status: 'device' }],
+    getTaskReadiness, isSerialOnlyTask, devices: [{ id: 'A', status: 'device' }],
     taskPlatformForDevice, adaptPristineBuiltin, cloneScript: value => JSON.parse(JSON.stringify(value)), setSavedRun: value => { request = value; },
     draft: dirtyDraft, window: { electronAPI: { taskRun: () => calls++ } } });
   preview(source); source.steps[0].durationMs = 999; selected.push('B');

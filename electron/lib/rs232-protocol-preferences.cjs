@@ -82,4 +82,4 @@ function normalizeProtocolPreferences(value) {
   if (Buffer.byteLength(JSON.stringify(next), 'utf8') > RS232_PROTOCOL_PREFS_LIMIT) oversized();
   return next;
 }
-module.exports = { RS232_PROTOCOL_PREFS_KEY, RS232_PROTOCOL_PREFS_LIMIT, defaultProtocolPreferences, normalizeProtocolPreferences, isTclProtocolId };
+module.exports = { RS232_PROTOCOL_PREFS_KEY, RS232_PROTOCOL_PREFS_LIMIT, defaultProtocolPreferences, normalizeProtocolPreferences, normalizeProtocolParameterOverrides, isTclProtocolId };

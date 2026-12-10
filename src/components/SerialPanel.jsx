@@ -2,6 +2,7 @@ import { tr, useLocale } from '../shared/i18n';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Cable, Network, TerminalSquare } from 'lucide-react';
 import SerialConnectionSettings from './SerialConnectionSettings';
+import SerialDriverCheck from './SerialDriverCheck';
 import SerialDataView from './SerialDataView';
 import SerialSendPanel from './SerialSendPanel';
 import SerialSelfCheck, { SerialSelfCheckButton } from './SerialSelfCheck.jsx';
@@ -394,6 +395,9 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
           running={currentPending === 'self-check'} onCheck={checkSerial} theme={theme} />} />
       {mode === 'rs232' && <SerialSelfCheck running={currentPending === 'self-check'}
         evidence={selfCheck?.sessionId === snapshot.sessionId ? selfCheck?.evidence : null} path={snapshot.path} theme={theme} onClose={() => setSelfCheck(null)} />}
+      <SerialDriverCheck theme={theme} isDark={isDark} blocked={Object.values(snapshots).some(item =>
+        item.revision < 0 || item.status !== 'disconnected' || item.protocolTaskBusy) || Object.values(pending).some(Boolean)}
+        onRefreshPorts={() => refreshRef.current?.(true)} />
       {schemeSelectionError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="break-words">{tr(schemeSelectionError)}</span><button type="button" onClick={retrySchemeSelection} className="underline">{tr('重试保存选择')}</button><button type="button" onClick={resetSchemeSelection} className="underline">{tr('重置连接方案选择')}</button></div>}
       {worksetNotice && <p role="status" className={`text-xs ${theme.textMuted}`}>{worksetNotice}</p>}
       {selectedOccupied && <p role="status" className="text-xs text-amber-500">{tr("{0} 正由{1}使用，请为当前界面选择另一个串口。", { 0: selectedPath, 1: WORKSPACE_LABELS()[otherMode] })}</p>}

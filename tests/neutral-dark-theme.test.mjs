@@ -79,6 +79,25 @@ test('main app and standalone log window both connect the same resolved-theme sc
   assert.match(app, /data-theme-preserve/); assert.doesNotMatch(app, /setCurrentTheme\(['"]graphite['"]\)/);
 });
 
+test('App management uses graphite page and panel colors with a muted divider', () => {
+  const source = name => fs.readFileSync(new URL('../src/components/' + name + '.jsx', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles/neutralDark.css', import.meta.url), 'utf8');
+  const rules = new Map();
+  require('postcss').parse(css).walkRules(rule => {
+    const values = Object.fromEntries(rule.nodes.filter(node => node.type === 'decl').map(node => [node.prop, node.value]));
+    rules.set(rule.selector, { scope: rule.parent.params, values });
+  });
+  const wrapper = rules.get('[data-package-manager]');
+  const panels = rules.get(':is([data-package-manager-surface], [data-device-file-browser])');
+  assert.match(wrapper?.scope, /^\(html\[data-workbench-theme="graphite"\]\)/);
+  assert.deepEqual(wrapper.values, { 'background-color': 'var(--graphite-page)', 'border-top-color': 'var(--graphite-border)' });
+  assert.equal(panels?.scope, wrapper.scope);
+  assert.deepEqual(panels.values, { 'background-color': 'var(--graphite-panel)', 'border-color': 'var(--graphite-border)' });
+  assert.match(source('PackageManagerPanel'), /<div data-package-manager\s/);
+  assert.equal((source('PackageManagerPanel').match(/<div data-package-manager-surface\s/g) || []).length, 2);
+  assert.match(source('DeviceFileBrowser'), /<section data-device-file-browser\s/);
+});
+
 test('actual log-window refresh follows storage/focus and the real custom-theme response envelope', async () => {
   const { applyThemeScope } = await scopeModule(), document = documentFixture(), listeners = new Map(), slots = [];
   const custom = { key: 'custom_fixture', card: 'bg-black', primary: 'pink', isCustom: true }, legacy = { ...custom, key: 'custom_legacy' };

@@ -88,6 +88,7 @@
     "electron/lib/task-center-worker.cjs",
     "electron/lib/task-acceptance-window.cjs",
     "electron/lib/task-stress-checkpoint.cjs",
+    "electron/lib/task-protocol-review.cjs",
     "electron/lib/task-rs232*.{cjs,json}",
     "electron/lib/rs232-*.{cjs,mjs,json}",
     "electron/lib/serial-tcl-transactions.cjs",

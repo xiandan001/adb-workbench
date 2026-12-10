@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, Info, LoaderCircle, Plug, RefreshCw, Router, X } from 'lucide-react';
+import { Check, Copy, Info, LoaderCircle, Plug, RefreshCw, Router, X } from 'lucide-react';
 import { tr } from '../shared/i18n';
 
 function formatFrequency(value) {
@@ -42,7 +42,7 @@ function AddressField({ label, addresses, onCopy, onConnect, pendingAddress }) {
         <button type="button" className="wifi-icon-button wifi-copy-address" data-wifi-detail-copy aria-label={tr('复制 IP 地址 {0}', { 0: address })}
           onClick={() => onCopy(address)}><Copy size={14} aria-hidden="true" /></button>
         {onConnect && <button type="button" className="wifi-utility-button wifi-detail-adb" data-wifi-detail-adb
-          title={tr('连接网络 ADB（端口 5555）')} disabled={!!pendingAddress} onClick={event => onConnect(address, event.currentTarget)}>
+          title={tr('连接网络 ADB（端口 5555）')} disabled={!!pendingAddress} onClick={() => onConnect(address)}>
           {pendingAddress === address ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Plug size={13} aria-hidden="true" />}
           {pendingAddress === address ? tr('正在连接…') : tr('连接 ADB')}
         </button>}
@@ -51,7 +51,7 @@ function AddressField({ label, addresses, onCopy, onConnect, pendingAddress }) {
   </div>;
 }
 
-function DetailFields({ details, onCopy, onConnect, pendingAddress }) {
+function DetailFields({ details, onCopy, onConnect, pendingAddress, feedback }) {
   const fields = [
     [tr('默认网关'), details.gateways], ['DNS', details.dns],
     [tr('信号强度'), Number.isFinite(details.rssi) ? `${details.rssi} dBm` : ''],
@@ -65,6 +65,10 @@ function DetailFields({ details, onCopy, onConnect, pendingAddress }) {
       <AddressField label={tr('IPv4 地址')} addresses={details.ipv4} onCopy={onCopy} onConnect={onConnect} pendingAddress={pendingAddress} />
       <AddressField label={tr('IPv6 地址')} addresses={details.ipv6} onCopy={onCopy} />
     </dl> : <p className="wifi-subtle wifi-detail-empty-ip">{tr('设备暂未报告 IP 地址。')}</p>}
+    {feedback && <p className="wifi-feedback" role="status" aria-atomic="true" data-wifi-adb-result data-tone={feedback.success ? 'success' : 'warning'}>
+      {feedback.success ? <Check size={15} aria-hidden="true" /> : <Info size={15} aria-hidden="true" />}
+      <span>{feedback.success ? tr('网络 ADB 连接成功') : tr('网络 ADB 连接失败')} · {feedback.message}</span>
+    </p>}
     {!!fields.length && <dl className="wifi-detail-fields">
       {fields.map(([label, rawValues]) => <div key={label}>
         <dt>{label}</dt>
@@ -76,12 +80,20 @@ function DetailFields({ details, onCopy, onConnect, pendingAddress }) {
 
 function DeviceWifiDetails({ id, deviceId, ssid, focusOnOpen, onClose, onConnectNetworkAdb }) {
   const sectionRef = useRef(null);
-  const connecting = useRef(false);
+  const connecting = useRef(null);
   const [sequence, setSequence] = useState(0);
   const [response, setResponse] = useState(null);
   const [copyState, setCopyState] = useState('');
   const [pendingAddress, setPendingAddress] = useState('');
+  const [feedback, setFeedback] = useState(null);
   const result = response?.sequence === sequence ? response.result : null;
+
+  useEffect(() => () => { connecting.current = null; }, [deviceId, ssid]);
+  useEffect(() => {
+    if (!feedback?.success) return;
+    const timer = setTimeout(() => setFeedback(null), 2000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
 
   useEffect(() => {
     let active = true;
@@ -108,26 +120,33 @@ function DeviceWifiDetails({ id, deviceId, ssid, focusOnOpen, onClose, onConnect
     catch { setCopyState('failed'); }
   }
 
-  async function connect(address, opener) {
+  async function connect(address) {
     if (connecting.current || !result?.details?.ipv4?.includes(address)) return;
-    connecting.current = true;
-    setPendingAddress(address);
-    try { await onConnectNetworkAdb(`${address}:5555`, opener); }
-    finally { connecting.current = false; setPendingAddress(''); }
+    const attempt = {}, target = `${address}:5555`;
+    connecting.current = attempt;
+    setFeedback(null); setPendingAddress(address);
+    let reply;
+    try { reply = await onConnectNetworkAdb(target); }
+    catch { reply = { success: false }; }
+    if (connecting.current !== attempt) return;
+    connecting.current = null; setPendingAddress('');
+    if (reply) setFeedback({ success: reply.success === true, message: reply.success
+      ? reply.message || tr('已连接 {0}', { 0: target })
+      : `${target} · ${reply.message || tr('连接未成功，请确认设备已开启网络 ADB，并允许当前电脑连接。')}` });
   }
 
   return <section ref={sectionRef} id={id} className="wifi-detail-card" data-wifi-details tabIndex={-1} aria-labelledby={`${id}-title`}>
     <header className="wifi-detail-header">
       <h3 id={`${id}-title`}><Router size={16} aria-hidden="true" />{tr('连接详情')}</h3>
       <button type="button" className="wifi-utility-button wifi-detail-refresh" data-wifi-details-refresh disabled={!result || !!pendingAddress}
-        onClick={() => { setCopyState(''); setSequence(value => value + 1); }}>
+        onClick={() => { setCopyState(''); setFeedback(null); setSequence(value => value + 1); }}>
         <RefreshCw size={13} aria-hidden="true" />{tr('刷新详情')}
       </button>
       <button type="button" className="wifi-icon-button" data-wifi-details-close onClick={onClose} aria-label={tr('关闭')}><X size={16} aria-hidden="true" /></button>
     </header>
     {!result ? <div className="wifi-detail-feedback wifi-subtle" role="status"><LoaderCircle size={15} className="animate-spin" aria-hidden="true" />{tr('正在读取连接详情…')}</div> :
       result.ok ? <DetailFields details={result.details} onCopy={copy} onConnect={onConnectNetworkAdb ? connect : undefined}
-        pendingAddress={pendingAddress} /> :
+        pendingAddress={pendingAddress} feedback={feedback} /> :
       <div className="wifi-detail-feedback wifi-subtle" role="status"><Info size={15} aria-hidden="true" />{detailError(result.code)}</div>}
     {copyState && <p className="wifi-detail-feedback wifi-subtle" role="status">{copyState === 'ok' ? tr('IP 地址已复制。') : tr('复制失败，请手动选择 IP 地址复制。')}</p>}
   </section>;

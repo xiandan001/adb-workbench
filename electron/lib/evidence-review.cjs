@@ -100,6 +100,7 @@ async function readPackageManifest(zip) {
 
   const timeline = await createEvidenceTimeline({ type: manifest.type, entries, info, videoName: reproduction?.videoName,
     readText: (name, limit) => readTimelineText(zip, name, limit) });
+  for (const event of timeline?.events || []) event.eventRef = 'ep-' + randomUUID();
   return { metadata: { id: randomUUID(), title: manifest.title, deviceId: manifest.deviceId, exportedAt: manifest.exportedAt,
     type: manifest.type, reproduction, ...(timeline ? { timeline } : {}),
     files: [...entries.values()].map(({ name, bytes, kind }) => ({ name, bytes, kind })) }, entries };
@@ -109,6 +110,7 @@ async function openEvidenceReview(filename) {
   const zip = await openEvidenceZip(filename);
   let closed = false;
   let inFlight = null;
+  let agentRead = null;
   let cached = null; // One CRC-verified, size-limited text member per open package; never shared across sessions.
   try {
     const { metadata, entries } = await readPackageManifest(zip);
@@ -117,6 +119,21 @@ async function openEvidenceReview(filename) {
       if (entry.line === undefined) continue;
       const lines = lineReferences.get(entry.name) || new Set();
       lines.add(entry.line); lineReferences.set(entry.name, lines);
+    }
+    async function context(name, line, signal) {
+      if (!lineReferences.get(name)?.has(line)) throw invalid();
+      let member = cached?.name === name ? cached : null;
+      if (member) {
+        try { await zip.verify(); } catch (error) { cached = null; throw error; }
+      } else {
+        const text = await readTimelineText(zip, name, TIMELINE_READ_LIMIT, signal);
+        signal.throwIfAborted();
+        cached = member = { name, text, offsets: indexContextLines(text) };
+      }
+      signal.throwIfAborted();
+      const selected = readContextLines(member.text, line, member.offsets);
+      if (!selected) throw invalid();
+      return { kind: 'text', ...selected, highlightedLine: line, truncated: false };
     }
     const read = async (name, line) => {
       const file = entries.get(name);
@@ -128,20 +145,7 @@ async function openEvidenceReview(filename) {
       const operation = (async () => {
         await last?.operation.catch(() => {});
         controller.signal.throwIfAborted();
-        if (line !== undefined) {
-          if (cached?.name === name) {
-            try { await zip.verify(); } catch (error) { cached = null; throw error; }
-          } else {
-            cached = null;
-            const text = await readTimelineText(zip, name, TIMELINE_READ_LIMIT, controller.signal);
-            controller.signal.throwIfAborted();
-            cached = { name, text, offsets: indexContextLines(text) };
-          }
-          controller.signal.throwIfAborted();
-          const selected = readContextLines(cached.text, line, cached.offsets);
-          if (!selected) throw invalid();
-          return { kind: 'text', ...selected, highlightedLine: line, truncated: false };
-        }
+        if (line !== undefined) return context(name, line, controller.signal);
         const limit = file.kind === 'text' ? TEXT_LIMIT : file.bytes;
         const bytes = await readPrefix(zip, name, limit, controller.signal);
         if (file.kind === 'text') return { kind: 'text', text: bytes.toString('utf8'), truncated: file.bytes > limit };
@@ -152,12 +156,32 @@ async function openEvidenceReview(filename) {
       inFlight = current;
       try { return await operation; } finally { if (inFlight === current) inFlight = null; }
     };
-    return { metadata, read, close: async () => {
+    // Agent and desktop reads have independent cancellation. Neither opens an arbitrary member.
+    async function readEventSource(event, reference) {
+      if (closed || !metadata.timeline?.events.includes(event) || !event.references.includes(reference)) throw invalid();
+      if (agentRead) throw Object.assign(new Error('EVIDENCE_BUSY'), { code: 'EVIDENCE_BUSY' });
+      const file = entries.get(reference.name);
+      if (!file || file.kind !== 'text') return { unavailable: 'not_text' };
+      const controller = new AbortController();
+      const operation = (async () => {
+        if (reference.line !== undefined) return context(file.name, reference.line, controller.signal);
+        // A task step may reference the entire structured run manifest; never dump it as an excerpt.
+        if (!/\.(?:log|md|txt)$/i.test(file.name)) return { unavailable: 'no_anchored_text' };
+        if (file.bytes > TEXT_LIMIT) return { unavailable: 'size_limit' };
+        const bytes = await readPrefix(zip, file.name, 8192, controller.signal);
+        return { text: bytes.toString('utf8'), startLine: 1, truncated: file.bytes > bytes.length };
+      })();
+      agentRead = { controller, operation };
+      try { return await operation; } finally { agentRead = null; }
+    }
+    return { metadata, read, readEventSource, verify: async () => { if (closed) throw invalid(); await zip.verify(); }, close: async () => {
       if (closed) return;
       closed = true;
       cached = null;
       const current = inFlight;
       current?.controller.abort();
+      agentRead?.controller.abort();
+      await agentRead?.operation.catch(() => {});
       await current?.operation.catch(() => {});
       await zip.close();
     } };
@@ -166,6 +190,9 @@ async function openEvidenceReview(filename) {
     throw error;
   }
 }
+
+let activeForRead = () => null;
+function getActiveEvidenceReview() { return activeForRead(); }
 
 function registerEvidenceReview(ipcMain, { getMainWindow, dialog, openReview = openEvidenceReview }) {
   let current = null;
@@ -179,11 +206,17 @@ function registerEvidenceReview(ipcMain, { getMainWindow, dialog, openReview = o
     if (!target) return;
     if (current === target) current = null;
     target.sender.removeListener('destroyed', target.destroyed);
+    target.sender.removeListener('did-start-navigation', target.navigation);
     await target.review.close();
   };
   const ownerError = () => ({ ok: false, error: tr('仅允许在应用主窗口审阅证据包。') });
   const readError = () => ({ ok: false, error: tr('证据包读取失败，请重新选择卓控台导出的 ZIP。') });
   const answer = error => ({ ok: false, error: error?.code ? readError().error : error?.message || readError().error });
+  activeForRead = () => {
+    const owner = getMainWindow();
+    return current && owner === current.owner && !owner.isDestroyed() && owner.webContents.mainFrame === current.frame
+      ? current.review : null;
+  };
 
   ipcMain.handle('artifacts:openEvidencePackage', async event => {
     const owner = own(event);
@@ -202,8 +235,10 @@ function registerEvidenceReview(ipcMain, { getMainWindow, dialog, openReview = o
       await release(current);
       if (own(event) !== owner) return ownerError();
       const sender = owner.webContents;
-      const target = { owner, sender, review, destroyed: () => { void release(target).catch(() => {}); } };
+      const target = { owner, sender, review, frame: event.senderFrame, destroyed: () => { void release(target).catch(() => {}); } };
+      target.navigation = (_e, _url, sameDocument, mainFrame) => { if (mainFrame && !sameDocument) target.destroyed(); };
       sender.once('destroyed', target.destroyed);
+      sender.on('did-start-navigation', target.navigation);
       current = target;
       review = null;
       return { ok: true, review: target.review.metadata };
@@ -230,4 +265,4 @@ function registerEvidenceReview(ipcMain, { getMainWindow, dialog, openReview = o
   });
 }
 
-module.exports = { openEvidenceReview, registerEvidenceReview };
+module.exports = { openEvidenceReview, registerEvidenceReview, getActiveEvidenceReview };

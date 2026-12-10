@@ -13,6 +13,7 @@ const { resolveRs232ReplyCheck, resolveCustomRs232ReplyCheck } = require('./rs23
 const { tclRequestContract } = require('./serial-tcl-transactions.cjs');
 const { resolveBuiltinXbh, resolveBuiltinTcl } = require('./rs232-builtin-reply-rules.cjs');
 const { serialTimeoutKind } = require('./serial-response-observation.mjs');
+const protocolReview = require('./task-protocol-review.cjs');
 
 const COMMANDS = new Map([...xbh, ...tcl].map(item => [item.id, item]));
 const CUSTOM_ID = /^custom-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -244,29 +245,33 @@ function transitionUnverified(command, evidence) {
 async function runSerialQuery(lease, step, signal, observeFinal) {
   const command = compileTaskCommand(step);
   if (!command) throw taskSerialError('TASK_RS232_QUERY', tr('这条 RS232 命令不可用于自动任务，请重新选择并核对参数或回包规则。'));
-  if (signal?.aborted) return report(null, 'cancelled');
-  if (!lease.isCurrent()) return command.transition ? transitionUnverified(command) : report(null, 'session-ended');
+  const freeze = (result, evidence) => ({ ...result, transactions:[protocolReview.capture(command, evidence, result.status)] });
+  if (signal?.aborted) return freeze(report(null, 'cancelled'));
+  if (!lease.isCurrent()) return freeze(command.transition ? transitionUnverified(command) : report(null, 'session-ended'));
   let transactionId;
   try {
     const planned = { ...command, stepId: step?.id };
-    if (command.receiveOnly) return reportObserved(command, await lease.waitForReport(planned, signal));
+    if (command.receiveOnly) {
+      const observed = await lease.waitForReport(planned, signal);
+      return freeze(reportObserved(command, observed), observed);
+    }
     transactionId = await lease.send(planned, signal);
-    if (command.rawOnly) return command.transition && transactionId.status === 'session-ended'
-      ? transitionUnverified(command, transactionId) : reportObserved(command, transactionId);
+    if (command.rawOnly) return freeze(command.transition && transactionId.status === 'session-ended'
+      ? transitionUnverified(command, transactionId) : reportObserved(command, transactionId), transactionId);
   }
   catch (error) {
-    if (signal?.aborted) return report(null, 'cancelled');
-    if (error.code === 'SERIAL_REPLY_UNCERTAIN') return report(null, 'ambiguous');
-    if (command.transition && !lease.isCurrent()) return transitionUnverified(command);
-    return { ...report(null, lease.isCurrent() ? 'unverified' : 'session-ended'), error: error.message };
+    if (signal?.aborted) return freeze(report(null, 'cancelled'));
+    if (error.code === 'SERIAL_REPLY_UNCERTAIN') return freeze(report(null, 'ambiguous'));
+    if (command.transition && !lease.isCurrent()) return freeze(transitionUnverified(command));
+    return freeze({ ...report(null, lease.isCurrent() ? 'unverified' : 'session-ended'), error: error.message });
   }
   const last = await waitForSerialEvidence(lease, transactionId, signal);
-  if (signal?.aborted) return report(last, 'cancelled');
+  if (signal?.aborted) return freeze(report(last, 'cancelled'), last);
   let status = resultStatus(last, command);
   if (['pass', 'fail'].includes(status)) observeFinal?.(last);
   if (!lease.isCurrent() && (status === 'acknowledged' || ACTIVE_STATES.has(last?.transaction?.status))) status = 'session-ended';
-  if (command.transition && ['timeout', 'final-timeout', 'session-ended', 'unverified'].includes(status)) return transitionUnverified(command, last);
-  return singleOutcome(command, report(last, status));
+  if (command.transition && ['timeout', 'final-timeout', 'session-ended', 'unverified'].includes(status)) return freeze(transitionUnverified(command, last), last);
+  return freeze(singleOutcome(command, report(last, status)), last);
 }
 
 async function waitForSerialEvidence(lease, transactionId, signal) {

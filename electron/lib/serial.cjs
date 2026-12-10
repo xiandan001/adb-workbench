@@ -15,6 +15,7 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
   let statusStates = {};
   let saving = false;
   let migrationReserved = false;
+  let driverMaintenance = false;
   const watched = new WeakSet();
   const authorize = (event, mainFrameOnly = false) => {
     const owner = getOwner();
@@ -81,7 +82,19 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     try { subscriber.send('serial:changed', delta); } catch { subscribed = false; }
   }
   function needsQuitConfirmation() { return workspaces.needsQuitConfirmation(); }
+  function driverMaintenanceBlocked() {
+    if (migrationReserved) return true;
+    const states = workspaces.statusMetadata();
+    return WORKSPACES.some(workspace => workspaces.get(workspace).hasActiveConnection() ||
+      ['connecting', 'connected', 'disconnecting'].includes(states[workspace]?.status));
+  }
+  function reserveDriverMaintenance() {
+    if (driverMaintenance || driverMaintenanceBlocked()) return null;
+    driverMaintenance = true;
+    return () => { driverMaintenance = false; };
+  }
   function reserveForMigration() {
+    if (driverMaintenance) throw new Error(tr('正在安装驱动…'));
     if (needsQuitConfirmation()) throw new Error(tr("请先断开 RS232 和串口终端，并分别保存或清空记录，再导入数据"));
     migrationReserved = true;
     return () => { migrationReserved = false; };
@@ -119,6 +132,7 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
       return { status };
     }, { compact: true });
     handle('serial:connect', async (args, _event, workspace) => {
+      if (driverMaintenance) throw new Error(tr('正在安装驱动…'));
       if (migrationReserved) throw new Error(tr("数据导入已准备，请重启应用后再连接串口"));
       const service = workspaces.get(workspace);
       if (args?.taskTarget === true) {
@@ -159,7 +173,7 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     }, { requireWorkspace: true });
     handle('serial:save', (_args, _event, workspace) => saveCurrent(workspace), { requireWorkspace: true });
   }
-  return { register, publish, saveCurrent, saveAll, needsQuitConfirmation, reserveForMigration };
+  return { register, publish, saveCurrent, saveAll, needsQuitConfirmation, reserveForMigration, driverMaintenanceBlocked, reserveDriverMaintenance };
 }
 
 let workspaces;
@@ -194,7 +208,13 @@ function register(ipcMain, options = {}) {
 }
 function snapshot(workspace = 'rs232') { return workspaces?.snapshot(workspace) || { workspace, entries: [], status: 'disconnected', unsaved: false }; }
 function snapshots() { return Object.fromEntries(WORKSPACES.map(workspace => [workspace, snapshot(workspace)])); }
+function readProtocolPanel(limit, id) { return workspaces?.get('rs232')?.readProtocolPanel(limit,id) ?? null; }
 function listProtocolPorts() { return workspaces?.get('rs232')?.listPorts() ?? Promise.resolve([]); }
+function protocolDraftSnapshot(queries) {
+  const service = workspaces?.get('rs232');
+  return service ? { connection: { ...protocolTaskConnection(queries), config: service.metadata()?.config },
+    inventory: service.cachedPortInventory?.() ?? null } : null;
+}
 function protocolTaskConnection(queryIds) {
   const service = workspaces?.get('rs232');
   const connection = service?.protocolTaskConnection?.(queryIds) || { status: 'disconnected', sessionId: '', path: '', busy: false };
@@ -208,9 +228,11 @@ function reserveProtocolTask(sessionId, confirmedPlan) {
 }
 function needsQuitConfirmation() { return controller?.needsQuitConfirmation() || false; }
 function reserveForMigration() { return controller?.reserveForMigration() || (() => {}); }
+function driverMaintenanceBlocked() { return controller?.driverMaintenanceBlocked() ?? true; }
+function reserveDriverMaintenance() { return controller?.reserveDriverMaintenance() ?? null; }
 async function saveCurrent(workspace) { return controller?.saveCurrent(workspace); }
 async function saveAll() { return controller?.saveAll(); }
 async function cleanup() { await workspaces?.dispose(); }
 
-module.exports = { createSerialController, register, publish, snapshot, snapshots, listProtocolPorts, protocolTaskConnection, reserveProtocolTask,
-  needsQuitConfirmation, reserveForMigration, saveCurrent, saveAll, cleanup };
+module.exports = { createSerialController, register, publish, snapshot, snapshots, readProtocolPanel, listProtocolPorts, protocolTaskConnection, protocolDraftSnapshot, reserveProtocolTask,
+  needsQuitConfirmation, reserveForMigration, driverMaintenanceBlocked, reserveDriverMaintenance, saveCurrent, saveAll, cleanup };

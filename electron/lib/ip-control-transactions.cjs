@@ -65,7 +65,7 @@ function createIpControlTransactions({ sessionId, mode, timing }) {
   return {
     begin, receive, setPeer, quarantine,
     written(id, row, failed) { transactions.written(id, row && { id: row.id, time: row.at, hex: row.data.toString('hex').toUpperCase() }, failed); },
-    evidence: transactions.evidence, hasPending: transactions.hasPending, getRevision: transactions.getRevision,
+    evidence: transactions.evidence, reviewEvidence:transactions.reviewEvidence, hasPending: transactions.hasPending, getRevision: transactions.getRevision,
     canBegin(command) { return transactions.canBeginChecked({ sessionId:scope, protocolCommandId:command.commandId, bytes:Buffer.from(command.hex,'hex') }); },
     snapshot: () => transactions.snapshot().map(row => ({ ...row, sessionId })),
     clear: () => { transactions.clear(); resetStream(); },

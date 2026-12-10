@@ -205,7 +205,6 @@ export default function FirmwareWorkspace({ theme, active = true, entryDevice })
           <span className={`mt-0.5 block break-words text-xs leading-5 ${theme.textMuted}`}>{item.id === 'rk' ? tr('Rockusb 驱动与完整固件') : tr('下载端口驱动与 Download-XML')}</span>
         </button>)}
       </div>
-      {entryDevice?.name && <p className={`mt-3 break-words text-xs ${theme.textMuted}`}>{tr('来自设备卡片：{0}', { 0: entryDevice.name })}</p>}
     </div>
     <section className={`min-w-0 rounded-xl border p-4 sm:p-5 ${theme.card}`} aria-labelledby="firmware-workflow-title">
       <h3 id="firmware-workflow-title" className="mb-3 text-sm font-semibold">{tr('刷机操作')}</h3>
@@ -213,7 +212,6 @@ export default function FirmwareWorkspace({ theme, active = true, entryDevice })
         <PreflightPanel view={stepView} theme={theme}
           quickCheck={view.platform === 'mtk' && (direct.mtkFastReview === true || view.file?.verification?.quickReview === true)} />
         <FirmwareDirectPanel direct={direct} platform={view.platform} theme={theme} file={view.file}
-          targetHint={entryDevice?.platformHint && entryDevice.platformHint !== view.platform ? undefined : entryDevice?.targetHint}
           onCopyFirmwarePath={view.file?.filePath ? () => view.act('copy') : undefined}
           onCopyFirmwareFingerprint={() => view.act('copy-fingerprint')}
           onOpenVendor={() => view.act('vendor')}

@@ -13,7 +13,7 @@ export default function DeviceFileBrowser({ theme, isOnline, isHarmony, path, it
   const section = useRef(null);
   const requested = useRef('');
   const dark = isDarkTheme(theme);
-  const border = dark ? 'border-[#3e4145]' : 'border-slate-200';
+  const border = dark ? 'border-[#3E4145]' : 'border-slate-200';
   const button = `rounded-md border px-2 py-1.5 text-xs transition-colors disabled:opacity-50 ${theme.button.secondary}`;
   const iconButton = `inline-flex shrink-0 items-center gap-1 ${button}`;
 
@@ -53,7 +53,7 @@ export default function DeviceFileBrowser({ theme, isOnline, isHarmony, path, it
   const parts = path.split('/').filter(Boolean);
   const crumbs = [{ label: '/', path: '/' }, ...parts.map((label, index) => ({ label, path: '/' + parts.slice(0, index + 1).join('/') }))];
 
-  return <section ref={section} aria-label={tr('设备文件')} className={`min-w-0 space-y-3 rounded-lg border p-4 ${border} ${dark ? 'bg-[#202124]/70' : 'bg-white'}`}>
+  return <section data-device-file-browser ref={section} aria-label={tr('设备文件')} className={`min-w-0 space-y-3 rounded-lg border p-4 ${border} ${dark ? 'bg-[#202124]/70' : 'bg-white'}`}>
     <header className="flex items-center gap-2">
       <Folder size={16} className="text-purple-500" aria-hidden="true" />
       <h5 className={`text-sm font-semibold ${theme.text}`}>{tr('设备文件')}</h5>

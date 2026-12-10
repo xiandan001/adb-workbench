@@ -1,7 +1,7 @@
 // 瘦入口：app 生命周期 + createWindow + 注册所有领域模块
 // 各领域逻辑已拆分到 electron/lib/ 下的模块中
 
-const { app, BrowserWindow, ipcMain, dialog, screen, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -21,6 +21,7 @@ const settings = require('./lib/settings.cjs');
 const localization = require('./lib/localization.cjs');
 const { tr } = localization;
 const { installApplicationMenu } = require('./lib/application-menu.cjs');
+const { registerSerialTerminalShortcuts } = require('./lib/serial-terminal-shortcuts.cjs');
 const history = require('./lib/history.cjs');
 const logAnalyzer = require('./lib/log-analyzer.cjs');
 const logCloseGuard = require('./lib/log-window-close.cjs');
@@ -118,6 +119,8 @@ if (!gotTheLock) {
   });
 }
 
+let attachSerialTerminalShortcuts = () => {};
+
 // 主窗口创建（Log Analyzer 窗口的创建由 log-analyzer 模块负责）
 function createWindow() {
   const presentStartup = !startupPresented;
@@ -146,6 +149,7 @@ function createWindow() {
   mainWindow.once('closed', removeTitleListener);
   startupPresented = true;
   ctx.setMainWindow(mainWindow);
+  attachSerialTerminalShortcuts(mainWindow);
   mainTitleBar?.attachWindow(mainWindow);
   const presentation = presentStartup ? createStartupPresentation({ BrowserWindow, ipcMain, screen, mainWindow }) : null;
   startupPresentation = presentation;
@@ -200,6 +204,7 @@ app.whenReady().then(async () => {
     return;
   }
   installApplicationMenu({ Menu, getMainWindow: ctx.getMainWindow, getLogAnalyzerWindow: ctx.getLogAnalyzerWindow });
+  attachSerialTerminalShortcuts = registerSerialTerminalShortcuts({ ipcMain, getMainWindow: ctx.getMainWindow });
   if (process.platform === 'win32') {
     const { mainTitleBarColor } = await settings.readSettings().catch(() => ({}));
     const appRoot = app.getAppPath();
@@ -239,6 +244,12 @@ app.whenReady().then(async () => {
     getSourceIdentity: () => logAnalyzer.getSourceIdentity?.() || '',
     getPendingContent: () => Number(logAnalyzer.getLogStoreBytes()?.[logAnalyzer.getCurrentLogSource()]) > 0 });
   mcp.register(diagnosticIpc);
+  // Evidence excerpts can contain protocol bytes; do not route them through generic IPC diagnostics.
+  require('./lib/task-result-evidence-ipc.cjs').registerTaskResultEvidence(ipcMain, {
+    getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev,
+    loadRun: id => taskCenter.loadAgentRunReview(id),
+    readDraft: () => require('./lib/mcp-task-draft.cjs').readDesktopDraft(),
+  });
   autoDiagnose.register(diagnosticIpc);
   aiAnalyze.register(diagnosticIpc);
   smartSearch.register(diagnosticIpc);
@@ -254,6 +265,14 @@ app.whenReady().then(async () => {
   deviceMedia.register(diagnosticIpc);
   shortcutCapabilities.register(diagnosticIpc);
   serial.register(diagnosticIpc);
+  require('./lib/serial-driver-ipc.cjs').registerSerialDrivers(diagnosticIpc, {
+    getOwner: ctx.getMainWindow,
+    chooseDirectory: (owner, title) => dialog.showOpenDialog(owner, { title, defaultPath: app.getPath('downloads'), properties: ['openDirectory'] }),
+    openExternal: url => shell.openExternal(url),
+    isBusy: () => serial.driverMaintenanceBlocked() || quitCleanupRunning || quitCleanupFinished ||
+      updater.isQuitAndInstallInProgress() || dataMigration.isImporting() || directFirmware?.isActive(),
+    reserveInstall: serial.reserveDriverMaintenance,
+  });
   disposeIpControl = require('./lib/ip-control-ipc.cjs').registerIpControl(diagnosticIpc, {
     getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev,
     createService: require('./lib/ip-control-service.cjs').createIpControlService,
@@ -279,10 +298,12 @@ app.whenReady().then(async () => {
   reproduction.register(diagnosticIpc);
   environmentCheck.register(diagnosticIpc);
   const firmware = firmwareWorkspace.register(diagnosticIpc, {
+    automationStation: mcp.isFirmwareStationConfigured(),
     canStartDirect: () => !quitCleanupRunning && !quitCleanupFinished &&
       !updater.isQuitAndInstallInProgress() && !dataMigration.isImporting(),
   });
   directFirmware = firmware.direct;
+  mcp.setFirmwareSnapshot(firmware.mcpSnapshot);
   regressionReport.register(diagnosticIpc);
   acceptanceSuite.register(diagnosticIpc);
   deviceGuard.register(diagnosticIpc);

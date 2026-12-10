@@ -97,7 +97,12 @@ async function runReadbackCase(lease, step, index, signal) {
   const observation = { index: index + 1, format: table.format, actionHex: table.rows[index].action.hex, actionStatus: write.status,
     readStatus: read?.status || 'not-run', expected, actual, status };
   const summary = tr('第 {0} 行 · 期望 {1} · 实测 {2} · {3}', { 0: index + 1, 1: expected, 2: actual ?? '—', 3: status.toUpperCase() });
-  return { ok: status === 'pass', status, stopRun: Boolean(write.stopRun || read?.stopRun || status === 'unverified'),
+  const transactions = [
+    ...(write.transactions || []).map(t=>({...t, role:'action', caseIndex:index+1, caseStatus:status})),
+    ...(read?.transactions || [require('./task-protocol-review.cjs').capture(query,null,'not-run')])
+      .map(t=>({...t, role:'readback', caseIndex:index+1, caseStatus:status, format:table.format,expected,actual})),
+  ];
+  return { ok: status === 'pass', status, transactions, stopRun: Boolean(write.stopRun || read?.stopRun || status === 'unverified'),
     error: status === 'pass' ? '' : [summary, read?.error || write.error].filter(Boolean).join(' · '),
     output: [summary, write.output, read?.output].filter(Boolean).join('\n'), observation };
 }

@@ -417,11 +417,15 @@ test('failed operations release the shared flight and broadcast a sanitized comp
 
 test('preload exposes only a typed configure-auto method with the exact boolean payload', () => {
   let api; const calls = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8'), { require: () => ({
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8'), { process: { argv: [] }, require: () => ({
     contextBridge: { exposeInMainWorld: (_name, value) => { api = value; } }, ipcRenderer: { invoke: (...args) => calls.push(args) },
   }) });
-  api.configureAutoUpdates(true); assert.equal(calls[0][0], 'updater:configure-auto');
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0][1])), { enabled: true });
+  api.configureAutoUpdates(true);
+  api.configureAutoUpdates(false);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['updater:configure-auto', { enabled: true }],
+    ['updater:configure-auto', { enabled: false }],
+  ]);
 });
 
 test('install UI phases distinguish launch, acknowledged readiness and safe quitting without changing the handoff order', async () => {

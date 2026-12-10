@@ -6,6 +6,7 @@ const { registerFirmwareDirectWorkspace, verifyBoot } = require('../electron/lib
 const { MTK_VERSION } = require('../electron/lib/firmware-direct-mtk.cjs');
 const { acceptedFlashProfiles } = require('../electron/lib/firmware-direct-profiles.cjs');
 const { createFirmwareDirectFlow } = require('../electron/lib/firmware-direct-flow.cjs');
+const { reconcileRkTargets } = require('../electron/lib/firmware-direct-targets.cjs');
 
 const profile = {
   platform: 'mtk', mode: 'format-all-download', firmwareSha256: 'f'.repeat(64), chip: 'MT8189', toolVersion: MTK_VERSION,
@@ -95,6 +96,44 @@ function pickerValidationFixture(profiles = legacyProfiles, { askReview, revalid
   return { frame, otherFrame, owner, reads, arms, api, changeFrame: () => { current = otherFrame; },
     call: (action, payload, platform = 'mtk', senderFrame = frame) => handlers.get('firmware:direct:' + action)({ senderFrame }, platform, payload) };
 }
+
+test('MCP snapshot reports cached selection/check facts without touching files, tools, USB or arm', async () => {
+  const f = pickerValidationFixture();
+  assert.deepEqual(f.api.mcpSnapshot('mtk'), {
+    supported: true, powerOnOnly: false, modes: mtkModes, tool: 'unknown', selection: { state: 'none' },
+    busy: false, job: null, jobMatchesSelection: false,
+  });
+  const first = f.api.rememberFile('mtk', 'C:/private/flash.xml', f.frame);
+  assert.deepEqual(f.api.mcpSnapshot('mtk').selection, { state: 'selected' });
+  assert.equal(f.reads.length, 0);
+  const checking = f.call('validate-file', { firmwareId: first });
+  assert.deepEqual(f.api.mcpSnapshot('mtk').selection, { state: 'checking' });
+  assert.equal(f.reads.length, 1);
+  f.reads[0].resolve({ ok: false, code: 'missing-files' });
+  assert.equal((await checking).code, 'flash-firmware-missing-files');
+  assert.deepEqual(f.api.mcpSnapshot('mtk').selection, { state: 'failed', code: 'flash-firmware-missing-files' });
+  const second = f.api.rememberFile('mtk', 'C:/private/flash.xml', f.frame);
+  assert.deepEqual(f.api.mcpSnapshot('mtk').selection, { state: 'selected' });
+  const another = f.call('validate-file', { firmwareId: second });
+  f.changeFrame();
+  f.reads[1].resolve({ ok: false, code: 'missing-files' });
+  assert.deepEqual(await another, { ok: false, cancelled: true });
+  assert.deepEqual(f.api.mcpSnapshot('mtk').selection, { state: 'none' });
+  assert.deepEqual(f.arms, []);
+});
+
+test('MCP cannot trigger tool discovery and reflects only its already observed result', async () => {
+  const f = fixture({ hasTool: false, setupTool: async () => ({ ok: true }) });
+  assert.equal(f.api.mcpSnapshot('mtk').tool, 'unknown');
+  assert.deepEqual(f.setupCalls, []);
+  assert.equal((await f.call('state')).toolReady, false);
+  assert.equal(f.api.mcpSnapshot('mtk').tool, 'unavailable');
+  assert.equal((await f.call('prepare-tool')).toolReady, true);
+  assert.equal(f.api.mcpSnapshot('mtk').tool, 'ready');
+  assert.deepEqual(f.asks, []);
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(f.writes, []);
+});
 
 test('read-only picker validation returns only the same qualified firmware modes as explicit arm would accept', async () => {
   const f = pickerValidationFixture();
@@ -202,7 +241,7 @@ test('superseded validation, an invalid picker selection, and owner loss never p
 
 test('the enrolled board offers all three MTK modes without a host-specific target identity', async () => {
   assert.deepEqual(await fixture().call('state'), { ok: true, enabled: true, modes: mtkModes,
-    sessionReviewRequired: true, mtkAutoPowerOn: true, busy: false, job: null });
+    sessionReviewRequired: true, powerOnOnly: true, mtkAutoPowerOn: true, busy: false, job: null });
   assert.deepEqual(acceptedFlashProfiles.map(row => [row.product, row.mode]), [
     ...mtkModes.map(mode => ['IFPD-G520', mode]), ['IFPD3576_Pro', 'upgrade'],
   ]);
@@ -232,7 +271,7 @@ for (const platform of ['rk', 'mtk']) test(platform + ' new package review is ti
   const profile = sessionProfiles.find(row => row.platform === platform);
   assert.deepEqual(await validateSessionPackage(f, platform, firmwareId, path),
     { ok: true, reviewRequired: true, modes, fingerprint: newPackageHash, board: profile.board });
-  const arm = mode => f.call('arm', { firmwareId, mode }, platform);
+  const arm = mode => f.call('arm', { firmwareId, mode, coldStart: true }, platform);
   const review = mode => f.call('review-file', { firmwareId, mode }, platform);
   assert.deepEqual(await arm(modes[0]), { ok: false, code: 'flash-firmware-review-required' });
   assert.equal(prompts.length, 0);
@@ -270,18 +309,18 @@ test('changed source stamps or in-flight picker replacement revoke session revie
   await validateSessionPackage(f, 'mtk', first, path);
   const prompt = f.call('review-file', { firmwareId: first, mode });
   await flush();
-  assert.deepEqual(await f.call('arm', { firmwareId: first, mode }), { ok: false, code: 'flash-busy' });
+  assert.deepEqual(await f.call('arm', { firmwareId: first, mode, coldStart: true }), { ok: false, code: 'flash-busy' });
   const second = f.api.rememberFile('mtk', path, f.frame);
   await validateSessionPackage(f, 'mtk', second, path);
   complete({ response: 1, checkboxChecked: true });
   assert.deepEqual(await prompt, { ok: false, cancelled: true });
-  assert.deepEqual(await f.call('arm', { firmwareId: second, mode }), { ok: false, code: 'flash-firmware-review-required' });
+  assert.deepEqual(await f.call('arm', { firmwareId: second, mode, coldStart: true }), { ok: false, code: 'flash-firmware-review-required' });
   const secondPrompt = f.call('review-file', { firmwareId: second, mode });
   await flush();
   unchanged = false;
   complete({ response: 1, checkboxChecked: true });
   assert.deepEqual(await secondPrompt, { ok: false, code: 'flash-firmware-changed' });
-  assert.deepEqual(await f.call('arm', { firmwareId: second, mode }), { ok: false, code: 'flash-firmware-review-required' });
+  assert.deepEqual(await f.call('arm', { firmwareId: second, mode, coldStart: true }), { ok: false, code: 'flash-firmware-review-required' });
   assert.deepEqual(f.arms, []);
 });
 
@@ -561,6 +600,7 @@ test('MTK pins eligible XML quickly and requires just one real job confirmation 
   const check = await f.validateFile();
   assert.equal(check.quickReview, true);
   assert.equal(check.fingerprint, undefined);
+  assert.deepEqual(f.api.mcpSnapshot('mtk').selection, { state: 'review-required' });
   assert.equal((await f.reviewFile()).ok, false);
   assert.equal(f.confirmations.length, 0);
   assert.equal(f.usbReads(), 0);
@@ -578,6 +618,12 @@ test('MTK pins eligible XML quickly and requires just one real job confirmation 
   const vendor = f.vendor();
   vendor.onReady({ timeoutMs: 8000 });
   assert.equal((await f.call('state')).job.phase, 'armed');
+  const hardwareCalls = [f.usbReads(), f.quickStages(), f.confirmations.length, f.writes.length];
+  const snapshot = f.api.mcpSnapshot('mtk');
+  assert.equal(snapshot.powerOnOnly, true);
+  assert.equal(snapshot.job.phase, 'armed');
+  assert.equal(snapshot.jobMatchesSelection, true);
+  assert.deepEqual([f.usbReads(), f.quickStages(), f.confirmations.length, f.writes.length], hardwareCalls);
   vendor.settle({ transferCompleted: false, code: 'mtk-wait-expired' });
   await flush();
   assert.equal(f.releases(), 1);
@@ -629,7 +675,7 @@ test('MTK can prepare for the first power-on without ADB, reservation or choosin
   const f = coldMtkFixture({ mode, holdWriter: true, sessionReview: true, watchdog: false,
     checkedDigest: newPackageHash, stagedDigest: newPackageHash });
   const state = await f.call('state');
-  assert.equal(state.savedTarget, null);
+  assert.equal(Object.hasOwn(state, 'savedTarget'), false);
   assert.equal(state.mtkAutoPowerOn, true);
   assert.equal((await f.arm()).code, 'flash-firmware-review-required');
   assert.equal((await f.validateFile()).fingerprint, newPackageHash);
@@ -679,7 +725,7 @@ test('MTK can prepare for the first power-on without ADB, reservation or choosin
   const done = await f.call('state');
   assert.equal(done.job.phase, 'written');
   assert.equal(done.job.percent, 100);
-  assert.equal(done.savedTarget, null);
+  assert.equal(Object.hasOwn(done, 'savedTarget'), false);
   assert.equal(f.registrations(), 0);
 });
 
@@ -708,6 +754,26 @@ test('MTK automatic power-on never launches before explicit consent or with a do
     assert.deepEqual(f.writes, [], name);
     assert.equal(f.registrations(), 0, name);
   }
+});
+
+for (const mode of mtkModes) test('power-on MTK preserves the explicit writing strategy: ' + mode, async () => {
+  const f = coldMtkFixture({ mode, quick: true, sessionReview: true, watchdog: false, holdWriter: true });
+  assert.equal((await f.validateFile()).ok, true);
+  assert.equal((await f.arm()).ok, true);
+  await flush();
+  assert.equal(f.confirmations.length, 1);
+  assert.ok(f.confirmations[0].checkboxLabel);
+  assert.equal(f.writes.length, 1);
+  const [plan] = f.writes;
+  assert.equal(plan.target.stage, 'preloader-auto');
+  assert.equal(plan.options.mode, mode);
+  assert.equal(plan.options.permitFormatAll, mode === 'format-all-download');
+  f.vendor().onReady({ timeoutMs: 8000 });
+  const job = (await f.call('state')).job;
+  assert.equal(job.autoPowerOn, true);
+  assert.equal(job.phase, 'armed');
+  f.vendor().settle({ transferCompleted: true }); await flush();
+  assert.equal((await f.call('state')).job.phase, 'written');
 });
 
 test('MTK matching XML structure with a different complete staged digest is rejected before waiting or writing', async () => {
@@ -845,37 +911,42 @@ test('cold MTK never writes an unconfirmed, ambiguous, reassigned or cross-platf
 });
 
 function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = false, sessionReview = fastRk,
-  stagedDigest = 'c'.repeat(64), ask } = {}) {
+  stagedDigest = 'c'.repeat(64), ask, beforeChip, beforeWrite, writeOk = false } = {}) {
   const profiles = sessionReview ? sessionProfiles : legacyProfiles;
   const def = profiles.find(row => row.platform === 'rk');
   const handlers = new Map(), calls = [], prompts = [], frame = {}, owner = {};
-  let inventory = { ok: true, adb: [], rk: [], mtk: [] }, scan, saved, cliReady = true, sourceCurrent = true, sealCurrent = true;
+  let inventory = { ok: true, adb: [], rk: [], mtk: [] }, cliRows, scan, saved, cliReady = true, sourceCurrent = true, sealCurrent = true;
   const rk = { id: 'rk-device', location: 'PCIROOT(0)#USBROOT(0)#USB(2)', identity: 'rk-device', vid: '2207', pid: '350e',
-    mode: 'loader', locationId: '10', label: 'fixture RK' };
+    instanceId: 'USB\\VID_2207&PID_350E\\RKA', mode: 'loader', locationId: '10', label: 'fixture RK' };
   const fakeFlow = opts => createFirmwareDirectFlow({ ...opts, setTimer: next => { scan = next; return 1; }, clearTimer() {} });
   const api = registerFirmwareDirectWorkspace({ handle: (key, value) => handlers.set(key, value) }, {
     profiles,
     ownerFor: () => owner, getOwnerFrame: () => frame, isWindows: true, createFlow: fakeFlow,
     toolsIdle: async () => { calls.push('idle'); return true; }, toolRoot: async () => 'C:/tool', canStart: () => true,
     rkBindings: { read: async () => saved, remember: async value => { saved = value; return true; } },
-    runAdb: async args => ({ ok: true, stdout: args[0] === 'devices' ?
-      'List of devices attached\nrk-anchor device product:IFPD3576_Pro transport_id:3\n' : 'IFPD3576_Pro\nrk3576\n1\n' }),
+    runAdb: async args => {
+      if (sessionReview) assert.fail('Power-on RK does not use ADB');
+      return { ok: true, stdout: args[0] === 'devices' ?
+        'List of devices attached\nrk-anchor device product:IFPD3576_Pro transport_id:3\n' : 'IFPD3576_Pro\nrk3576\n1\n' };
+    },
     ask: async opts => { calls.push('confirm'); prompts.push(opts); return ask ? ask(opts) : { response: 1, checkboxChecked }; },
     backend: {
       inspect: async () => { calls.push('tool-verified'); return { ok: true, tool: { version: def.toolVersion } }; },
-      listRk: async () => { calls.push('vendor-list'); return cliReady ? { ok: true, devices: inventory.rk } : { ok: false }; },
+      listRk: async () => { calls.push('vendor-list'); return cliReady ? { ok: true, devices: cliRows ?? inventory.rk } : { ok: false }; },
       prepareRk: async ({ target, beforeRamBoot }) => {
-        if (sessionReview) assert.equal(await beforeRamBoot(), true);
+        beforeChip?.(target);
+        if (sessionReview && !await beforeRamBoot()) return { ok: false };
         calls.push('chip-checked'); return { ok: true, target };
       },
       write: async (_r, context) => {
-        assert.equal(await context.beforeDispatch(), true);
+        beforeWrite?.();
+        if (!await context.beforeDispatch()) return { transferCompleted: false, code: 'flash-plan-changed' };
         calls.push('write');
-        return { transferCompleted: false, code: 'flash-plan-changed' };
+        return writeOk ? { transferCompleted: true } : { transferCompleted: false, code: 'flash-plan-changed' };
       },
     },
     targetProvider: { queryDirectUsb: async () => { calls.push('usb-checked'); return inventory; },
-      reconcileRkTargets: rows => rows },
+      reconcileRkTargets: sessionReview ? reconcileRkTargets : rows => rows },
     firmware: {
       prepareDirectFirmware: async () => {
         assert.equal(fastRk, false, 'fast selection must not hash the whole image');
@@ -899,7 +970,7 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = fal
   });
   const call = (verb, payload) => handlers.get('firmware:direct:' + verb)({ senderFrame: frame }, 'rk', payload);
   const id = api.rememberFile('rk', 'C:/update.img', frame);
-  return { call, calls, prompts, select: name => api.rememberFile('rk', name, frame),
+  return { call, calls, prompts, rk, select: name => api.rememberFile('rk', name, frame),
     loseOwner: () => { owner.isDestroyed = () => true; },
     setIntact: (source, sealed) => { sourceCurrent = source; sealCurrent = sealed; },
     arm: extra => call('arm', { firmwareId: id, mode: 'upgrade', coldStart: true, ...extra }),
@@ -909,6 +980,7 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = fal
       adb: platform === 'adb' ? [{ location: rk.location, identity: 'c'.repeat(64), serial: 'rk-anchor', vid: rk.vid }] : [],
       mtk: platform === 'mtk' ? [{ identity: 'foreign', location: 'usb-other', vid: '0e8d' }] : [] }; },
     setCliReady: value => { cliReady = value; },
+    setRows: (native, vendor) => { inventory = { ...inventory, rk: native }; cliRows = vendor; },
     tick: async () => { scan?.(); await flush(); },
   };
 }
@@ -932,15 +1004,124 @@ test('RK fast selection is local only; A/B/A use independent tickets and wrong c
   assert.deepEqual(wrong.calls, ['quick-source']);
 });
 
-test('RK fast review seals once, prompts for the exact image SHA then separately confirms target on both start paths', async () => {
-  for (const coldStart of [true, false]) {
-    const f = coldRkFixture({ fastRk: true });
+for (const platform of ['mtk', 'rk']) test(platform + ' production IPC cannot arm a connected/saved target or request a loader switch', async () => {
+  const f = platform === 'mtk' ? coldMtkFixture({ quick: true, sessionReview: true, watchdog: false })
+    : coldRkFixture({ fastRk: true });
+  await f.validateFile();
+  for (const extra of [{ coldStart: false }, { coldStart: undefined }, { targetHint: 'device' }, { useSavedTarget: true }, { windowsPortId: 'COM7' }]) {
+    assert.equal((await f.arm(extra)).ok, false, JSON.stringify(extra));
+  }
+  assert.equal((await f.call('register-target')).ok, false);
+  assert.equal((await f.call('choose', { jobId: '1'.repeat(36), targetId: 'injected' })).ok, false);
+  assert.equal((await f.call('enter-loader', '1'.repeat(36))).ok, false);
+  const state = await f.call('state');
+  assert.equal(state.powerOnOnly, true);
+  assert.equal(Object.hasOwn(state, 'savedTarget'), false);
+  assert.equal(state.job, null);
+  assert.deepEqual(platform === 'mtk' ? f.confirmations : f.prompts, []);
+  assert.equal(platform === 'mtk' ? f.writes.length : f.calls.filter(v => v === 'write').length, 0);
+});
+
+test('RK never arms on a pre-existing Windows or vendor target, or a target powered on while confirming', async () => {
+  for (const when of ['before', 'vendor-only', 'during-confirmation']) {
+    const f = coldRkFixture({ fastRk: true, ask: options => {
+      if (when === 'during-confirmation' && options.title !== '核对本次固件') f.attach('rk');
+      return { response: 1, checkboxChecked: true };
+    } });
     await f.validateFile();
-    if (!coldStart) f.attach('adb');
-    await f.arm({ coldStart });
-    await flush();
+    if (when === 'before') f.attach('rk');
+    if (when === 'vendor-only') f.setRows([], [f.rk]);
+    await f.arm(); await flush();
+    assert.equal((await f.call('state')).job.phase, 'failed', when);
+    f.attach(null); await f.tick();
+    assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'), when);
+  }
+});
+
+test('ambiguous or incompatible RK arrivals fail closed rather than switching target or offering manual selection', async () => {
+  for (const scenario of ['multiple Windows', 'multiple tools', 'serial mismatch', 'wrong product ID', 'wrong platform']) {
+    const f = coldRkFixture({ fastRk: true });
+    await f.validateFile(); await f.arm(); await flush();
+    const other = { ...f.rk, identity: 'other', location: 'PCIROOT(0)#USBROOT(0)#USB(3)', locationId: '11' };
+    if (scenario === 'multiple Windows') f.setRows([f.rk, other], [f.rk]);
+    if (scenario === 'multiple tools') f.setRows([f.rk], [f.rk, other]);
+    if (scenario === 'serial mismatch') f.setRows([{ ...f.rk, serial: 'RKA' }], [{ ...f.rk, serial: 'RKB' }]);
+    if (scenario === 'wrong product ID') f.setRows([f.rk], [{ ...f.rk, pid: '9999' }]);
+    if (scenario === 'wrong platform') f.attach('mtk');
+    await f.tick();
+    const blocked = (await f.call('state')).job;
+    assert.equal(blocked.phase, 'failed', scenario);
+    f.setRows([f.rk], [f.rk]); await f.tick();
+    assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'), scenario);
+  }
+});
+
+test('RK permits a briefly delayed CLI listing only for the same newly powered physical device', async () => {
+  for (const scenario of ['settles', 'replaced', 'detached', 'never settles']) {
+    const f = coldRkFixture({ fastRk: true, writeOk: true });
+    await f.validateFile(); await f.arm(); await flush();
+    f.setRows([f.rk], []); await f.tick();
+    assert.equal((await f.call('state')).job.phase, 'waiting', scenario);
+    assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'), scenario);
+    const other = { ...f.rk, identity: 'other', location: 'PCIROOT(0)#USBROOT(0)#USB(3)' };
+    if (scenario === 'settles') f.setRows([f.rk], [f.rk]);
+    if (scenario === 'replaced') f.setRows([other], [f.rk]);
+    if (scenario === 'detached') f.setRows([], []);
+    await f.tick();
+    if (scenario === 'never settles') await f.tick();
+    const job = (await f.call('state')).job;
+    assert.equal(job.phase, scenario === 'settles' ? 'written' : 'failed', scenario);
+    assert.equal(f.calls.filter(x => x === 'write').length, Number(scenario === 'settles'), scenario);
+    if (scenario !== 'settles') assert.equal(job.code, 'flash-rk-auto-target-unconfirmed');
+  }
+});
+
+test('power-on RK refuses an ADB device that re-enumerates on its original USB port, but allows a new board on another port', async () => {
+  for (const samePort of [true, false]) {
+    const f = coldRkFixture({ fastRk: true, writeOk: true });
+    f.attach('adb');
+    await f.validateFile(); await f.arm(); await flush();
     assert.equal((await f.call('state')).job.phase, 'waiting');
-    assert.equal(f.prompts.length, coldStart ? 1 : 2);
+    if (samePort) f.attach('rk'); // ADB disappeared; the new Rockusb identity is at the remembered port.
+    else {
+      const newBoard = { ...f.rk, location: 'PCIROOT(0)#USBROOT(0)#USB(3)', identity: 'new-board', locationId: '11' };
+      f.setRows([newBoard], [newBoard]); // The unrelated ADB device remains at USB(2).
+    }
+    await f.tick(); await f.tick();
+    const job = (await f.call('state')).job;
+    assert.equal(job.phase, samePort ? 'failed' : 'written');
+    if (samePort) assert.equal(job.code, 'flash-rk-auto-target-unconfirmed');
+    assert.equal(f.calls.filter(x => x === 'chip-checked').length, Number(!samePort));
+    assert.equal(f.calls.filter(x => x === 'write').length, Number(!samePort));
+  }
+});
+
+test('RK cancellation and a physical-target swap at the RAM/write gates cannot be bypassed by later power-on', async () => {
+  for (const when of ['cancel', 'RAM', 'write']) {
+    function swap() { f.setRows([{ ...f.rk, location: 'PCIROOT(0)#USBROOT(0)#USB(3)', identity: 'other' }], [f.rk]); }
+    const f = coldRkFixture({ fastRk: true, beforeChip: when === 'RAM' ? swap : null, beforeWrite: when === 'write' ? swap : null });
+    await f.validateFile(); await f.arm(); await flush();
+    const armed = (await f.call('state')).job;
+    if (when === 'cancel') assert.equal((await f.call('cancel', armed.id)).ok, true);
+    f.attach('rk'); await f.tick(); await flush();
+    const final = (await f.call('state')).job;
+    assert.equal(final.phase, when === 'cancel' ? 'cancelled' : 'failed', when);
+    assert.equal(f.calls.includes('write'), false, when);
+    assert.equal(f.calls.filter(v => v === 'release').length, 1, when);
+  }
+});
+
+test('RK fast review seals once, confirms the exact image and pending power-on, then writes exactly once on arrival', async () => {
+  for (const mode of ['loader', 'maskrom']) {
+    const f = coldRkFixture({ fastRk: true, writeOk: true });
+    await f.validateFile();
+    await f.arm();
+    await flush();
+    const state = await f.call('state');
+    assert.equal(state.powerOnOnly, true);
+    assert.equal(state.job.phase, 'waiting');
+    assert.equal(state.job.autoPowerOn, true);
+    assert.equal(f.prompts.length, 2);
     assert.ok(f.prompts[0].checkboxLabel);
     assert.match(f.prompts[0].detail, /IFPD3576_Pro/);
     assert.match(f.prompts[0].detail, /update\.img/);
@@ -948,18 +1129,17 @@ test('RK fast review seals once, prompts for the exact image SHA then separately
     assert.doesNotMatch(f.prompts[0].detail, /c{64}/);
     assert.ok(f.calls.indexOf('one-pass-staging') < f.calls.indexOf('confirm'));
     assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'));
-    f.attach('rk');
-    await f.tick();
-    if (coldStart) {
-      const job = (await f.call('state')).job;
-      assert.equal(job.phase, 'choice-required');
-      await f.call('choose', { jobId: job.id, targetId: job.candidates[0].id });
-    }
-    await flush();
+    assert.ok(f.prompts[1].checkboxLabel);
+    assert.match(f.prompts[1].detail, /IFPD3576_Pro/);
+    assert.match(f.prompts[1].title, /上电自动刷机/);
+    f.setRows([f.rk], [{ ...f.rk, mode }]);
+    await f.tick(); await f.tick();
     assert.equal(f.calls.filter(v => v === 'one-pass-staging').length, 1);
     assert.equal(f.prompts.length, 2);
     assert.ok(f.calls.lastIndexOf('confirm') < f.calls.indexOf('chip-checked'));
     assert.ok(f.calls.indexOf('chip-checked') < f.calls.indexOf('write'));
+    assert.equal(f.calls.filter(v => v === 'write').length, 1);
+    assert.equal((await f.call('state')).job.phase, 'written');
     assert.equal(f.calls.filter(v => v === 'release').length, 1);
   }
 });
@@ -994,7 +1174,7 @@ test('RK changes or cancellation during sealed review never authorize hardware, 
   }
 });
 
-test('RK refuses a replaced source before staging and a changed sealed image after target selection', async () => {
+test('RK refuses a replaced source before staging and a changed sealed image while waiting for power', async () => {
   const f = coldRkFixture({ fastRk: true });
   await f.validateFile();
   f.setIntact(false, true);
@@ -1004,31 +1184,28 @@ test('RK refuses a replaced source before staging and a changed sealed image aft
   f.setIntact(true, true);
   await f.validateFile();
   await f.arm(); await flush();
-  f.attach('rk'); await f.tick();
-  const choice = (await f.call('state')).job;
   f.setIntact(true, false);
-  await f.call('choose', { jobId: choice.id, targetId: choice.candidates[0].id });
-  await flush();
+  f.attach('rk'); await f.tick();
   assert.equal((await f.call('state')).job.code, 'flash-plan-changed');
   assert.equal(f.calls.filter(v => v === 'release').length, 1);
   assert.ok(!f.calls.includes('chip-checked') && !f.calls.includes('write'));
 });
 
-test('declining RK target confirmation releases that seal; another start requires new trust', async () => {
+test('declining RK power-on confirmation releases that seal; another start requires new trust', async () => {
   let i = 0;
   const f = coldRkFixture({ fastRk: true, ask: () => ({ response: ++i === 2 ? 0 : 1, checkboxChecked: true }) });
   await f.validateFile();
   await f.arm(); await flush();
   f.attach('rk'); await f.tick();
-  const choice = (await f.call('state')).job;
-  await f.call('choose', { jobId: choice.id, targetId: choice.candidates[0].id }); await flush();
   assert.equal((await f.call('state')).job.phase, 'cancelled');
   assert.equal(f.calls.filter(v => v === 'release').length, 1);
   assert.equal(f.calls.includes('write'), false);
   f.attach(null);
   await f.arm(); await flush();
-  assert.equal(f.prompts.length, 3);
+  assert.equal(f.prompts.length, 4);
   assert.match(f.prompts[2].detail, /d{64}/);
+  assert.match(f.prompts[3].title, /上电自动刷机/);
+  assert.equal((await f.call('state')).job.phase, 'waiting');
   assert.equal(f.calls.filter(v => v === 'one-pass-staging').length, 2);
   await f.call('cancel', (await f.call('state')).job.id);
 });
@@ -1109,13 +1286,10 @@ test('a newly reviewed RK image requires the same sealed digest and still runs b
   await intact.arm();
   await flush();
   assert.equal((await intact.call('state')).job.phase, 'waiting');
+  assert.equal(intact.calls.filter(value => value === 'confirm').length, 2);
+  assert.equal(intact.calls.includes('write'), false);
   intact.attach('rk');
   await intact.tick();
-  const choice = (await intact.call('state')).job;
-  assert.equal(choice.phase, 'choice-required');
-  assert.equal(intact.calls.includes('write'), false);
-  await intact.call('choose', { jobId: choice.id, targetId: choice.candidates[0].id });
-  await flush();
   assert.equal(intact.calls.filter(value => value === 'confirm').length, 2);
   assert.ok(intact.calls.indexOf('chip-checked') >= 0);
   assert.ok(intact.calls.indexOf('chip-checked') < intact.calls.indexOf('write'));

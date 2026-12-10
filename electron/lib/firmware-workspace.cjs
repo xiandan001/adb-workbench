@@ -51,6 +51,7 @@ function register(ipcMain, options = {}) {
   const isWindows = (options.hostPlatform || process.platform) === 'win32';
   const configFile = path.join(app.getPath('userData'), 'firmware-tools.v1.json');
   const recentFiles = recentFirmwareFiles(app.getPath('userData'));
+  const driverObservations = new Map();
   const fileRevision = new Map();
   const choosingFiles = new Set();
   const mtkBindings = createMtkBindingStore(path.join(app.getPath('userData'), 'firmware-direct-mtk-binding.v1.json'));
@@ -146,19 +147,22 @@ function register(ipcMain, options = {}) {
 
   const workspaceStatus = async (platform, root, refresh = false) => {
     const driverDirectory = await driverRoot(platform);
-    return { ok: true, ...await tools.status(platform, root, { refresh, ...(driverDirectory ? { driverDirectory } : {}) }), toolRoot: root };
+    const report = await tools.status(platform, root, { refresh, ...(driverDirectory ? { driverDirectory } : {}) });
+    driverObservations.set(platform, { state: report.state, observedAt: Date.now() });
+    return { ok: true, ...report, toolRoot: root };
   };
   const operationResult = response => response.message && !response.error ? { ...response, error: response.message } : response;
   const direct = registerFirmwareDirectWorkspace(ipcMain, {
     mtkBindings,
     rkBindings,
     ownerFor, isWindows, getOwnerFrame: () => getMainWindow()?.webContents?.mainFrame,
-    canStart: () => !configuring && !installing && !openingVendor && options.canStartDirect?.() !== false,
+    canStart: () => !options.automationStation && !configuring && !installing && !openingVendor && options.canStartDirect?.() !== false,
     toolRoots: directRoots,
     prepareTool: prepareDirectTool,
     ...options.direct,
   });
   const flashBusy = () => failure(tr('设备正在刷机，请保持连接。'));
+  const automationStation = () => failure(tr('此工位已启用 MCP 刷机执行器，请勿同时使用桌面或厂商工具刷机。'));
 
   function handle(name, action) {
     ipcMain.handle(`firmware:${name}`, async (event, platform, refresh) => {
@@ -232,9 +236,11 @@ function register(ipcMain, options = {}) {
     return { ...checked, filePath, ...(checked.ok ? { firmwareId: direct.rememberFile(platform, filePath, event.senderFrame) } : {}) };
   });
   handle('installDriver', async (platform, owner, event) => {
+    if (options.automationStation) return automationStation();
     if (direct.isActive()) return flashBusy();
     if (installing || configuring) return failure(tr('正在处理另一个驱动或工具设置操作。'));
     installing = true;
+    driverObservations.delete(platform);
     try {
       const root = await toolRoot(platform);
       let driverDirectory = await driverRoot(platform);
@@ -264,6 +270,7 @@ function register(ipcMain, options = {}) {
     } finally { installing = false; }
   });
   handle('openTool', async (platform, owner, event) => {
+    if (options.automationStation) return automationStation();
     if (direct.isActive() || openingVendor) return flashBusy();
     openingVendor = true;
     try {
@@ -271,7 +278,12 @@ function register(ipcMain, options = {}) {
       return ownerFor(event) === owner ? operationResult(await tools.open(platform, root)) : cancelled();
     } finally { openingVendor = false; }
   });
-  return { warmup: () => isWindows ? tools.warmup() : undefined, direct };
+  return { warmup: () => isWindows ? tools.warmup() : undefined, direct,
+    mcpSnapshot(platform) {
+      const snapshot = direct.mcpSnapshot(platform);
+      return snapshot ? { ...snapshot, driver: driverObservations.get(platform) } : null;
+    },
+  };
 }
 
 module.exports = { register };

@@ -3,6 +3,19 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.15': {
+    title: 'v5.0.15',
+    date: '2026-12-10',
+    items: [
+      { type: 'feature', get text() { return tr('AI 日志助手中的 MCP 支持复核测试失败轮次和 RS232 / IP Control 回包、查看离线证据时间线，并准备测试草案与工位预检。'); } },
+      { type: 'feature', get text() { return tr('MCP 支持指定 RK 和 MTK 固件路径；预检通过后，可准备设备上电自动刷机。'); } },
+      { type: 'feature', get text() { return tr('串口支持检测 FTDI 驱动状态，并可安装或重新安装。'); } },
+      { type: 'improve', get text() { return tr('串口终端支持查找和匹配计数、Ctrl+A 全选，最多可回滚 50,000 行。'); } },
+      { type: 'improve', get text() { return tr('Wi-Fi 管理中的网络 ADB 连接结果改为页内提示，不再弹出确认窗口。'); } },
+      { type: 'improve', get text() { return tr('优化应用性能'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '5.0.14': {
     title: 'v5.0.14',
     date: '2026-12-07',

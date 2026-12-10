@@ -68,7 +68,7 @@ async function trial(old, base, sources, expectedB) {
   const api = registerFirmwareDirectWorkspace({ handle:(channel, fn) => handlers.set(channel, fn) }, {
     ownerFor: () => owner, getOwnerFrame: () => frame, canStart: () => true, isWindows: true,
     toolsIdle: async () => true, toolRoot: async () => 'fixture-tool', runAdb: forbid,
-    backend: { inspect: async () => ({ ok:true, tool:{ version:'2.46' } }), listRk: forbid, prepareRk: forbid, write: forbid },
+    backend: { inspect: async () => ({ ok:true, tool:{ version:'2.46' } }), listRk: async () => ({ok:true, devices:[]}), prepareRk: forbid, write: forbid },
     targetProvider: { queryDirectUsb: async () => ({ok:true, rk:[], mtk:[], adb:[]}) },
     ask: async dialog => {
       prompts.push(dialog);
@@ -88,15 +88,21 @@ async function trial(old, base, sources, expectedB) {
         const copy = plan.preparedCopy;
         try {
           assert.ok(copy && copy.firmware.path !== args.filePath);
-          const context = { owner:frame, signal:controller.signal }, target = { serial:syntheticTarget };
+          const context = { owner:frame, signal:controller.signal }, target = old ? { serial:syntheticTarget } : null;
           if (!old) {
             assert.equal(prompts.length, 0, 'do not solicit blind approval before sealing the image');
             assert.equal(await services.confirm(plan, target, context), false, 'reject unreviewed sealed image');
             assert.ok((await services.reviewSealedRk(plan, context)).ok);
           }
           assert.equal(prompts.length, 1, 'exactly one firmware trust review');
-          assert.equal(await services.confirm(plan, target, context), false, 'final target confirmation was declined');
-          assert.equal(prompts.length, 2); assert.ok(prompts[1].detail.includes(syntheticTarget));
+          assert.equal(await services.confirm(plan, target, context), false, 'operator declined before writing');
+          assert.equal(prompts.length, 2);
+          if (old) assert.ok(prompts[1].detail.includes(syntheticTarget));
+          else {
+            assert.equal(plan.autoPowerOn, true);
+            assert.ok(prompts[1].checkboxLabel && prompts[1].detail.includes(plan.profile.board));
+            assert.equal(prompts[1].cancelId, prompts[1].defaultId);
+          }
           stagedDigest = copy.firmware.sha256;
           stagedBytes = (await fs.stat(copy.firmware.path)).size;
           assert.equal(copy.firmware.contentSha256, expectedB);

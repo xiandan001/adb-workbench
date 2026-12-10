@@ -100,7 +100,9 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
       this.destroyed = true; this.parts = []; this.removeAbortListeners();
       if (error.name === 'AbortError' && !this.operation.controller.signal.aborted) gate.cancel(this.operation);
       else if (error.name !== 'AbortError') { this.operation.failed = true; this.operation.error = error.message; }
-      this.real?.destroy(error);
+      // Report on the guarded facade below. Passing the same error to the
+      // native request can emit it again after its once('error') handler ran.
+      this.real?.destroy();
       this.stop?.(error);
       queueMicrotask(() => this.emit('error', error));
       return this;
@@ -122,6 +124,11 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
           clearTimeout(timer); this.stop = null;
           if (error) { response?.destroy?.(); reject(error); } else resolve(result);
         };
+        const prematureClose = () => {
+          if (settled) return;
+          finish(signal.aborted ? cancelled() : fail('ECONNRESET',
+            tr('内置 AI 连接已中断。请检查网络或代理，连接恢复后可用原材料重新核对。')));
+        };
         this.stop = error => finish(error);
         const timer = setTimeout(() => this.destroy(fail('AI_SEND_TIMEOUT', tr('AI 请求超时，未自动重试。'))), 120000);
         try {
@@ -141,6 +148,8 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
               }
             });
             res.once('error', error => finish(error));
+            res.once('aborted', prematureClose);
+            res.once('close', prematureClose);
             res.once('end', () => {
               if (!streaming) { try { usage = readUsage(JSON.parse(text + decoder.end()).usage); } catch { /* Caller reports invalid JSON. */ } }
               finish(null, { ok: res.statusCode === 200, usage });
@@ -148,6 +157,7 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
             this.callback(res);
           });
           this.real.once('error', error => finish(error));
+          this.real.once('close', () => { if (!response) prematureClose(); });
           this.real.on('timeout', () => this.emit('timeout'));
           if (this.timeout) this.real.setTimeout(this.timeout);
           this.emit('ai:authorized');

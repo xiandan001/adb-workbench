@@ -63,6 +63,7 @@ const taskAiBridge = createTaskAiBridge({ generate: options => aiAnalyze.generat
 const bridgeInspectionTasks = new Map();
 let scriptsCache = null;
 let historyCache = null;
+let historyRecoveryChecked = false;
 let taskWorker = null;
 let taskWorkerFailed = false;
 let workerBroadcastTimer = null;
@@ -104,7 +105,7 @@ async function indexedTaskRun(taskId) {
   if (typeof taskId !== 'string' || !/^[\w.-]{1,180}$/.test(taskId)) throw new Error(tr('运行记录无效。'));
   const current = activeTasks.get(taskId);
   if (current) return publicTask(current);
-  const record = readHistory().find(item => item.id === taskId);
+  const record = desktopTaskRecord(readHistory().find(item => item.id === taskId));
   if (!record) throw new Error(tr('运行记录不存在或已移除。'));
   if (!record.runResultPath || !record.artifactDir || path.basename(record.runResultPath) !== 'run-result.json'
     || path.resolve(path.dirname(record.runResultPath)) !== path.resolve(record.artifactDir)) return { ...record, rerunSnapshot: undefined };
@@ -170,7 +171,7 @@ function register(ipcMain) {
     if (!ownsTaskWindow(event)) return denied();
     if (!validTaskStepReference(input)) return { ok: false, code: 'TASK_STEP_REFERENCE' };
     const current = activeTasks.get(input.taskId);
-    const record = current ? publicTask(current) : readHistory().find(task => task.id === input.taskId);
+    const record = current ? publicTask(current) : desktopTaskRecord(readHistory().find(task => task.id === input.taskId));
     const evidence = await readTaskStepEvidence(record, input);
     return ownsTaskWindow(event) ? { ok: true, ...evidence } : denied();
   });
@@ -311,7 +312,7 @@ function register(ipcMain) {
   });
 
   ipcMain.handle('task-center:history', async () => {
-    return { ok: true, history: readHistory() };
+    return { ok: true, history: readHistory().map(desktopTaskRecord) };
   });
 
   ipcMain.handle('task-center:history:clear', async () => {
@@ -613,9 +614,9 @@ function applyWorkerTaskUpdate(snapshot) {
 async function finishWorkerTask(snapshot) {
   const taskId = String(snapshot?.id || '').trim();
   if (!taskId) return;
-  const task = applyWorkerTaskUpdate(snapshot);
+  applyWorkerTaskUpdate(desktopTaskRecord(snapshot));
   const record = (snapshot.mode === 'stress' && !snapshot.runResultPath &&
-    recoverStress(new Set(), taskId)[0]) || sanitizePublicTask(task?.publicSnapshot || snapshot);
+    recoverStress(new Set(), taskId)[0]) || sanitizePublicTask(snapshot);
   releaseTaskSerial(taskId);
   ensureRunManifest(record);
   activeTasks.delete(taskId);
@@ -813,6 +814,14 @@ function toWorkerTask(task) {
 
 function sanitizePublicTask(task) {
   return JSON.parse(JSON.stringify(task || {}));
+}
+
+// Review-only wire bytes live in authoritative history; ordinary UI/AI consumers
+// keep their original DTO and never receive the additional evidence implicitly.
+function desktopTaskRecord(record) {
+  if (!record?.protocolReview) return record;
+  const { protocolReview: _review, ...display } = record;
+  return display;
 }
 
 function ensureRunManifest(record) {
@@ -2650,13 +2659,14 @@ function writeScripts(scripts) {
 }
 
 function readHistory() {
-  if (historyCache) return historyCache;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(getDataPath(HISTORY_FILE), 'utf8'));
-    historyCache = Array.isArray(parsed?.history) ? parsed.history.slice(0, MAX_HISTORY) : [];
-  } catch {
-    historyCache = [];
+  if (!historyCache) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(getDataPath(HISTORY_FILE), 'utf8'));
+      historyCache = Array.isArray(parsed?.history) ? parsed.history.slice(0, MAX_HISTORY) : [];
+    } catch { historyCache = []; }
   }
+  if (historyRecoveryChecked) return historyCache;
+  historyRecoveryChecked = true;
   const known = new Set([...activeTasks.keys(), ...historyCache.map(item => item.id)]);
   const interrupted = recoverStress(known);
   if (interrupted.length) {
@@ -2671,6 +2681,7 @@ function writeHistory(history) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   stressCheckpoint.atomicJson(file, { version: 1, history: next });
   historyCache = next;
+  historyRecoveryChecked = true;
 }
 
 function writeJson(filePath, data) {
@@ -2800,7 +2811,7 @@ function publishTaskState(change) {
 }
 
 function taskStateSnapshot() {
-  return { ok: true, revision: stateRevision, activeTasks: Array.from(activeTasks.values()).map(publicTask), history: readHistory() };
+  return { ok: true, revision: stateRevision, activeTasks: Array.from(activeTasks.values()).map(publicTask), history: readHistory().map(desktopTaskRecord) };
 }
 
 function broadcastTask(task) {
@@ -2810,9 +2821,9 @@ function broadcastTask(task) {
 
 function broadcastState(task) {
   publishTaskState({
-    ...(task ? { task } : {}),
+    ...(task ? { task: desktopTaskRecord(task) } : {}),
     activeTasks: Array.from(activeTasks.values()).map(publicTask),
-    history: readHistory()
+    history: readHistory().map(desktopTaskRecord)
   });
 }
 
@@ -2961,6 +2972,41 @@ function saveAiDraft(draft, { origin, targets = [], targetPlatform, deviceId = '
   return script;
 }
 
-module.exports = { register, cleanup, runInlineScript, saveAiDraft,
+// Never call readHistory() here: it also reconciles checkpoints and writes to disk.
+// A cold MCP read opens only our fixed, bounded history file, not a path supplied by an Agent.
+function loadColdAgentHistory() {
+  const file = getDataPath(HISTORY_FILE);
+  let fd;
+  try {
+    const before = fs.lstatSync(file, { bigint:true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > 64n * 1024n * 1024n) return;
+    fd = fs.openSync(file,'r');
+    const same = stat => stat.isFile() && stat.nlink === 1n && stat.dev === before.dev && stat.ino === before.ino &&
+      stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
+    if (!same(fs.fstatSync(fd,{bigint:true}))) return;
+    const data = Buffer.alloc(Number(before.size));
+    for (let at=0; at<data.length;) {
+      const got = fs.readSync(fd,data,at,data.length-at,at);
+      if (!got) return;
+      at += got;
+    }
+    if (!same(fs.fstatSync(fd,{bigint:true})) || !same(fs.lstatSync(file,{bigint:true}))) return;
+    const parsed = JSON.parse(data.toString('utf8'));
+    if (parsed?.version === 1 && Array.isArray(parsed.history)) historyCache = parsed.history.slice(0,MAX_HISTORY);
+  } catch { /* Missing, invalid or unavailable history is not a successful run. */ }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function loadAgentRunReview(taskId) {
+  if (taskId !== undefined && (typeof taskId !== 'string' || taskId.length > 128 || !/^task-\d+-[a-f\d]{1,32}$/i.test(taskId))) return null;
+  if (!historyCache) loadColdAgentHistory();
+  const record = historyCache?.find(item => item && typeof item.id === 'string' && item.id.length <= 128 &&
+    /^task-\d+-[a-f\d]{1,32}$/i.test(item.id) && ['success','failed','cancelled'].includes(item.status) &&
+    (taskId === undefined || item.id === taskId));
+  const review = require('./task-protocol-review.cjs').reviewRecord(record);
+  return review && { ...review, isCurrent: () => historyCache?.includes(record) === true };
+}
+
+module.exports = { register, cleanup, runInlineScript, saveAiDraft, loadAgentRunReview,
   resolveAiTaskTargets: (tokens, owner) => taskTargets.resolve(tokens, owner),
   getRunEvidence: async taskId => runEvidence(await indexedTaskRun(taskId)) };

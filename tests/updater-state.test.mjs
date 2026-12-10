@@ -84,23 +84,41 @@ test('manual check rejection resets the local gate without discarding a usable c
   assert.equal(state.checking, false); assert.equal(state.error, '检查失败'); assert.equal(state.downloaded, true); assert.equal(state.info.version, '4.7.23');
 });
 test('settings, sidebar and modal install controls share refresh busy guards, and stale confirmation is hidden', () => {
-  const { source, parse, traverse } = appUpdateFunctions(); const installs = [], others = []; let modal;
+  const { source, parse, traverse } = appUpdateFunctions(); const installs = [], checks = [], openers = []; let modal;
   traverse(parse(source, { sourceType: 'module', plugins: ['jsx'] }), {
-    JSXElement({ node }) {
-      if (node.openingElement.name.name !== 'button') return;
-      const attributes = node.openingElement.attributes, click = attributes.find(item => item.name?.name === 'onClick')?.value?.expression;
-      if (click?.name === 'handleInstallUpdate') installs.push(node);
-      if (click?.name === 'handleManualUpdateCheck' || (click && source.slice(click.start, click.end).includes('setUpdateInstallModal(true)'))) others.push(node);
+    JSXOpeningElement(path) {
+      const { node } = path;
+      if (!['button', 'WorkbenchSidebarButton'].includes(node.name.name)) return;
+      const onClick = path.get('attributes').find(attr => attr.node.name?.name === 'onClick');
+      if (!onClick) return;
+      const click = onClick.node.value.expression;
+      if (click.name === 'handleInstallUpdate') installs.push(node);
+      if (click.name === 'handleManualUpdateCheck') checks.push(node);
+      onClick.traverse({ CallExpression({ node: call }) {
+        if (call.callee.name === 'setUpdateInstallModal' && call.arguments[0]?.value === true) openers.push({ node, click });
+      } });
     },
     LogicalExpression({ node }) {
       if (node.right.type === 'JSXElement' && source.slice(node.right.start, node.right.end).includes('tr("安装更新并重启")')) modal = node.left;
     }
   });
-  assert.equal(installs.length, 2); assert.equal(others.length, 2);
-  for (const node of [...installs, ...others]) assert.equal(node.openingElement.attributes.find(item => item.name?.name === 'disabled')?.value?.expression?.name, 'updateActionBusy');
+  assert.equal(installs.length, 2, 'settings and modal install actions');
+  assert.equal(checks.length, 1, 'manual update check');
+  assert.equal(openers.length, 1, 'sidebar confirmation trigger');
+  const [opener] = openers;
+  for (const node of [...installs, ...checks, opener.node]) {
+    assert.equal(node.attributes.find(item => item.name?.name === 'disabled')?.value?.expression?.name, 'updateActionBusy');
+  }
+  const opens = [];
+  const sandbox = { updateActionBusy: true, manualUpdateCheckRef: { current: false }, setUpdateInstallModal: value => opens.push(value) };
+  const open = runInNewContext(`(${source.slice(opener.click.start, opener.click.end)})`, sandbox);
+  open(); sandbox.updateActionBusy = false; sandbox.manualUpdateCheckRef.current = true; open();
+  assert.deepEqual(opens, [], 'a busy update or in-flight refresh must not open the confirmation');
+  sandbox.manualUpdateCheckRef.current = false; open(); assert.deepEqual(opens, [true]);
   assert.ok(modal);
   const visible = state => runInNewContext(source.slice(modal.start, modal.end), { updateInstallModal: true, updaterState: { downloaded: false }, updateInstalling: false, ...state });
   assert.equal(visible({}), false); assert.equal(visible({ updaterState: { downloaded: true } }), true); assert.equal(visible({ updateInstalling: true }), true);
+  assert.equal(visible({ updateInstallModal: false, updaterState: { downloaded: true } }), false);
 });
 test('the user-facing cached-refresh release note is translated once in each core catalog', () => {
   const key = '已下载更新后仍可检查并自动下载更新版本。';

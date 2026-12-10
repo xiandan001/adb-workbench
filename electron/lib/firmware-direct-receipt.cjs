@@ -30,7 +30,7 @@ async function fileSnapshot(file) {
 
 const identity = async file => (await fileSnapshot(file)).identity;
 
-async function hashFile(file, expected, signal) {
+async function hashFile(file, expected, signal, onRead) {
   const opened = await fs.open(file, 'r');
   try {
     if (stamp(await opened.stat({ bigint: true })) !== expected || await identity(file) !== expected) throw error('firmware-changed');
@@ -38,7 +38,9 @@ async function hashFile(file, expected, signal) {
     for await (const bytes of opened.createReadStream({ autoClose: false })) {
       abort(signal);
       hash.update(bytes);
+      onRead?.(bytes.length);
     }
+    if (onRead) abort(signal);
     if (stamp(await opened.stat({ bigint: true })) !== expected || await identity(file) !== expected) throw error('firmware-changed');
     return hash.digest('hex');
   } finally { await opened.close(); }
@@ -51,11 +53,14 @@ function safeMember(root, name) {
   return file;
 }
 
-async function snapshotFirmware(platform, filePath, signal) {
+async function snapshotFirmware(platform, filePath, signal, expectedPreflight) {
   abort(signal);
-  const preflight = await preflightFirmware(platform, filePath);
+  const options = expectedPreflight ? { requireCanonical: true } : undefined;
+  const preflight = await preflightFirmware(platform, filePath, options);
   if (!preflight.ok) throw error(preflight.code || 'firmware-unavailable');
+  if (expectedPreflight && JSON.stringify(preflight) !== JSON.stringify(expectedPreflight)) throw error('firmware-changed');
   const file = await fs.realpath(filePath);
+  if (expectedPreflight && comparable(file) !== comparable(filePath)) throw error('firmware-changed');
   const root = packageRoot(platform, file);
   const dependencies = [file, ...preflight.files.map(item => safeMember(root, item.name))];
   // V6 resolves this sibling even if the manifest does not declare a schemaLocation.
@@ -70,7 +75,7 @@ async function snapshotFirmware(platform, filePath, signal) {
     }
   }));
   // A changed manifest must not invalidate the dependency snapshot.
-  const checkedAgain = await preflightFirmware(platform, file);
+  const checkedAgain = await preflightFirmware(platform, file, options);
   if (JSON.stringify(checkedAgain) !== JSON.stringify(preflight)) throw error('firmware-changed');
   abort(signal);
   return { preflight, file, root, before };
@@ -85,16 +90,34 @@ function receiptFor(platform, file, preflight, parts, files) {
   };
 }
 
+function createHashByteReporter(members, onBytes) {
+  if (typeof onBytes !== 'function') return undefined;
+  const totalBytes = Number(members.reduce((sum, member) => sum + member.size, 0n));
+  if (!Number.isSafeInteger(totalBytes)) return undefined;
+  let readBytes = 0, reported = 0, reportedAt = performance.now();
+  onBytes({ readBytes, totalBytes });
+  return count => {
+    readBytes += count;
+    const now = performance.now();
+    if (readBytes > totalBytes || (readBytes !== totalBytes &&
+        readBytes - reported < 64 * 1024 * 1024 && now - reportedAt < 100)) return;
+    reported = readBytes;
+    reportedAt = now;
+    onBytes({ readBytes, totalBytes });
+  };
+}
+
 /**
  * Build an internal evidence receipt from the main-window file picker.
  * It proves identity of the selected files, not compatibility with a device.
  */
-async function prepareDirectFirmware(platform, filePath, { signal, onProgress = () => {} } = {}) {
-  const { preflight, file, root, before } = await snapshotFirmware(platform, filePath, signal);
+async function prepareDirectFirmware(platform, filePath, { signal, onProgress = () => {}, onBytes, expectedPreflight } = {}) {
+  const { preflight, file, root, before } = await snapshotFirmware(platform, filePath, signal, expectedPreflight);
+  const reportBytes = createHashByteReporter(before, onBytes);
   const parts = [];
   for (const member of before) {
     abort(signal);
-    const digest = await hashFile(member.path, member.identity, signal);
+    const digest = await hashFile(member.path, member.identity, signal, reportBytes);
     parts.push([path.relative(root, member.path), digest]);
     onProgress({ checked: parts.length, total: before.length });
   }
