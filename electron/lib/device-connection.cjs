@@ -29,14 +29,19 @@ async function connectDevice(value, options = {}) {
     const unauthorized = result => /\bunauthorized\b|\bauthentication (?:failed|required)\b|\b(?:failed|unable) to authenticate\b/i.test([result.stdout, result.stderr, result.error].join(' '));
     const authorizationError = () => ({ ...rejected, error: tr('设备尚未授权调试。请在设备屏幕上允许这台电脑调试，再点「连接 ADB」。') });
     if (isHarmonyDevice(value) || isIP(address.split(':')[0]) !== 4) return rejected;
+    const verifier = require('./device-wifi-network-adb.cjs').wifiAdbVerifier(address, options, adb);
+    const stale = await verifier.checkAddress();
+    if (stale) return stale;
     const result = await adb(['connect', address], { queueGlobal: true, timeoutMs: 6000 });
     if (unauthorized(result)) return authorizationError();
-    if (!result.ok || !/^(?:already )?connected to /mi.test(result.stdout || '')) return rejected;
+    if (!result.ok || !String(result.stdout || '').split(/\r?\n/).some(line => line.replace(/^already /, '').trim() === `connected to ${address}`)) return rejected;
     const state = await adb(['-s', address, 'get-state'], { timeoutMs: 2400 });
     if (!state.ok || String(state.stdout || '').trim() !== 'device') {
       if (unauthorized(state)) return authorizationError();
       return { ...rejected, error: tr('网络已连接，但 ADB 尚未上线。请在设备上确认调试状态，再点「连接 ADB」。') };
     }
+    const identityError = await verifier.verify();
+    if (identityError) return identityError;
     return { success: true, deviceId: address, transport: 'adb' };
   }
   if (!isHarmonyDevice(value)) {

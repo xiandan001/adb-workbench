@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureLogMarker, filterLogSessions, logEntryIdentity } from '../src/shared/logMarkers.js';
+import { captureLogMarker, filterLogSessions, logEntryIdentity, markersForSnapshot } from '../src/shared/logMarkers.js';
+
+test('loaded snapshots preserve all markers; filtered snapshots match full identity only on marked ids', () => {
+  const A = { id: 'same', raw: 'first', ts: 10, source: 'log', deviceId: 'A' };
+  const B = { ...A, deviceId: 'B' };
+  const markers = [A, B, { ...A, raw: 'other' }, { ...A, ts: 100 }, { ...A, source: 'archive' }, A]
+    .map((entry, index) => ({ id: index, entry }));
+  const sentinel = { get id() { throw Error('No indexing needed'); } };
+  const unrelated = { id: 'unmarked', get raw() { throw Error('Unmarked full row should not be read'); } };
+  assert.equal(markersForSnapshot('loaded', markers, [sentinel], 'A'), markers);
+  assert.deepEqual(markersForSnapshot('filtered', [], [sentinel], 'A'), []);
+  assert.deepEqual(markersForSnapshot('issue', markers, [unrelated, { ...A, deviceId: undefined }], 'A'), [markers[0], markers[5]]);
+  assert.deepEqual(markersForSnapshot('filtered', markers, [B, unrelated, A], 'A'), [markers[0], markers[1], markers[5]]);
+});
 
 test('problem marker freezes raw/time/device and nearby context independently of filtering or reused IDs', () => {
   const entries = Array.from({ length: 20 }, (_, index) => ({ id: `line-${index}`, raw: `raw ${index}`, ts: index * 1000, source: 'realtime' }));

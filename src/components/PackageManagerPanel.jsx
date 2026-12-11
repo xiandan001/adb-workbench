@@ -29,6 +29,7 @@ import {
 import DangerConfirmModal from './DangerConfirmModal';
 import SelectMenu from './SelectMenu';
 import DeviceFileBrowser from './DeviceFileBrowser';
+import WindowedDeviceList from './WindowedDeviceList';
 import { acceptsPackagePath, harmonyPackages, launchEntryValue, selectedLaunchEntry } from '../shared/packagePlatform';
 import { isConfirmSuppressed, rememberConfirmSuppressed } from '../shared/confirmMemory';
 import { isDarkTheme } from '../shared/theme';
@@ -127,6 +128,7 @@ function PackageManagerPanel({
   const mountedRef = useRef(true);
   useLayoutEffect(() => {
     setPackages([]); setSelectedPackage(null); setDetail(null); setPermissions([]);
+    setSelectedPackageNames(new Set());
     setConfirmDialog(null); setDetailLoading(false); setLoadingPackages(false);
     return () => { targetEpoch.current++; listRequestRef.current++; detailRequestRef.current++; };
   }, [device.id, generation, isOnline]);
@@ -168,6 +170,13 @@ function PackageManagerPanel({
   };
   const visiblePackageNames = useMemo(() => { void locale; return filteredPackages.map(item => item.packageName); }, [filteredPackages, locale]);
   const selectedCount = selectedPackageNames.size;
+  const hiddenSelection = useMemo(() => {
+    const visible = new Set(visiblePackageNames);
+    return [...selectedPackageNames].filter(name => !visible.has(name));
+  }, [selectedPackageNames, visiblePackageNames]);
+  const selectionSummary = hiddenSelection.length
+    ? tr('已选 {0} 个应用，其中 {1} 个不在当前筛选结果中。', { 0: selectedCount, 1: hiddenSelection.length })
+    : tr('已选 {0} 个应用', { 0: selectedCount });
   const allVisibleSelected = visiblePackageNames.length > 0 && visiblePackageNames.every(name => selectedPackageNames.has(name));
 
   useEffect(() => {
@@ -437,11 +446,19 @@ function PackageManagerPanel({
         if (mountedRef.current) setBatchLoading('');
       }
     };
-    if (confirmOptions) {
-      confirmPackageAction(
-        typeof confirmOptions === 'string' ? { title: label, message: confirmOptions, confirmLabel: label } : confirmOptions,
-        execute
-      );
+    if (confirmOptions || hiddenSelection.length) {
+      const options = typeof confirmOptions === 'string' ? { title: label, message: confirmOptions, confirmLabel: label }
+        : confirmOptions || { title: label, confirmLabel: label, tone: 'warning' };
+      confirmPackageAction({
+        ...options,
+        // A new filter can hide previous selections. Require review even if a
+        // previous confirmation was suppressed, without changing that preference.
+        ...(hiddenSelection.length ? { rememberKey: undefined, message: selectionSummary } : {}),
+        detail: <><span>{options.detail}</span>
+          <span tabIndex={0} data-batch-targets="" className="mt-2 block max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-xs">
+            {selectedNames.join('\n')}
+          </span></>,
+      }, execute);
       return;
     }
     await execute();
@@ -692,7 +709,19 @@ function PackageManagerPanel({
             </div>
             {selectedCount > 0 && (
               <div className={`mt-3 rounded-lg border px-3 py-2 flex flex-wrap items-center gap-2 ${isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
-                <span className={`text-xs mr-auto ${isDark ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tr("已选 {0} 个应用", { 0: selectedCount })}</span>
+                <div className="mr-auto min-w-0 basis-full">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span role="status" className={hiddenSelection.length ? (isDark ? 'text-amber-300' : 'text-amber-800') : t.text}>{selectionSummary}</span>
+                    {hiddenSelection.length > 0 && <button type="button" disabled={!!batchLoading} className="underline underline-offset-2"
+                      onClick={() => setSelectedPackageNames(new Set(visiblePackageNames.filter(name => selectedPackageNames.has(name))))}>
+                      {tr('清除隐藏选择')}
+                    </button>}
+                  </div>
+                  <details className="mt-1 text-xs">
+                    <summary className="w-fit cursor-pointer underline underline-offset-2">{tr('查看全部已选')}</summary>
+                    <div tabIndex={0} className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all select-text font-mono">{[...selectedPackageNames].join('\n')}</div>
+                  </details>
+                </div>
                 <button type="button" onClick={() => runBatchAction('forceStop', tr("批量停止"))} disabled={!isOnline || !!batchLoading || !!actionLoading || !actionCapability('forceStop').supported} className={`px-2.5 py-1.5 rounded border text-xs flex items-center gap-1 disabled:opacity-50 ${t.button.secondary}`}>{batchLoading === 'forceStop' ? <RefreshCw size={12} className="animate-spin" /> : <Power size={12} />}{tr("停止")}</button>
                 <button type="button" onClick={() => runBatchAction('clearData', tr("批量清数据"), {
                   title: tr("批量清除应用数据"),
@@ -722,15 +751,17 @@ function PackageManagerPanel({
           </div>
 
           <div className="grid min-h-[420px] max-h-[720px] grid-cols-1">
-            <div className={`max-h-[320px] overflow-y-auto border-b ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}>
-              {loadingPackages ? (
+            <WindowedDeviceList key={JSON.stringify([query, showSystem, onlyFavorites])}
+              className={`max-h-[320px] overflow-y-auto border-b ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}
+              items={loadingPackages ? [] : filteredPackages} itemHeight={60} itemKey={pkg => pkg.packageName}
+              empty={loadingPackages ? (
                 <div className="h-full flex items-center justify-center text-sm text-[#9AA0A6]">
                   <RefreshCw size={16} className="animate-spin mr-2" />{tr("加载中...")}</div>
-              ) : filteredPackages.length === 0 ? (
+              ) : (
                 <div className="min-h-24 flex items-center justify-center px-4 text-center text-sm text-[#9AA0A6]">{onlyFavorites ? tr("暂无匹配的收藏应用；点击应用右侧的星标即可收藏") : tr("暂无应用")}</div>
-              ) : filteredPackages.map(pkg => (
+              )}>
+              {pkg => (
                 <div
-                  key={pkg.packageName}
                   role="button"
                   tabIndex={0}
                   onClick={() => selectPackage(pkg)}
@@ -741,11 +772,12 @@ function PackageManagerPanel({
                       selectPackage(pkg);
                     }
                   }}
-                  className={`w-full text-left px-3 py-2.5 border-b transition-colors cursor-pointer ${selectedPackage?.packageName === pkg.packageName ? 'bg-emerald-500/10' : isDark ? 'hover:bg-[#2D2F33]' : 'hover:bg-slate-50'} ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}
+                  className={`h-full w-full text-left px-3 py-2.5 border-b transition-colors cursor-pointer ${selectedPackage?.packageName === pkg.packageName ? 'bg-emerald-500/10' : isDark ? 'hover:bg-[#2D2F33]' : 'hover:bg-slate-50'} ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <input
                       type="checkbox"
+                      aria-label={pkg.packageName}
                       checked={selectedPackageNames.has(pkg.packageName)}
                       onClick={(e) => e.stopPropagation()}
                       onChange={() => togglePackageSelection(pkg.packageName)}
@@ -767,8 +799,8 @@ function PackageManagerPanel({
                     ><Star size={16} fill={favoritePackages.includes(pkg.packageName) ? 'currentColor' : 'none'} /></button>
                   </div>
                 </div>
-              ))}
-            </div>
+              )}
+            </WindowedDeviceList>
 
             <div className="p-4 overflow-y-auto">
               {!selectedPackage ? (

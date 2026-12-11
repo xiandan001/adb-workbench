@@ -12,13 +12,19 @@ function register(ipcMain) {
   const { app, dialog } = require('electron');
   const path = require('node:path');
   const outbound = require('./ai-outbound-transport.cjs');
-  const client = createBuiltinClient({ request: outbound.request, deferTimeoutUntilAuthorized: true,
-    serializeBody: (payload, options) => runWorkspaceJob('transportBody', { payload }, options) });
-  const plannedClient = createBuiltinBatchClient({ request: outbound.request, deferTimeoutUntilAuthorized: true,
-    serializeBody: (payload, options) => runWorkspaceJob('transportBody', { payload }, options) });
-  const factory = sender => createAiWorkspaceService({ client: args => outbound.withOperation({ title: tr('AI 工作区'), kind: 'summary', contentFormat: 'workspace-json', signal: args.signal }, () => client(args), sender), processor: runWorkspaceJob,
+  const clientOptions = { request: outbound.request, deferTimeoutUntilAuthorized: true, requireBuiltinSlot: false,
+    serializeBody: (payload, options) => runWorkspaceJob('transportBody', { payload }, options) };
+  const client = createBuiltinClient(clientOptions);
+  const plannedClient = createBuiltinBatchClient(clientOptions);
+  const operation = (signal, expectedExternalModel) => ({
+    title: tr('AI 工作区'), kind: 'summary', contentFormat: 'workspace-json', signal, allowChatGpt: true, expectedExternalModel,
+  });
+  const factory = sender => createAiWorkspaceService({
+    client: ({ externalModel, ...args }) => outbound.withOperation(operation(args.signal, externalModel), () => client(args), sender),
+    processor: runWorkspaceJob,
+    getExternalModelSelection: () => require('./ai-tools.cjs').getExternalModelSelection(),
     onMaterialBudget: value => { if (ctx.getMainWindow()?.webContents === sender && !sender.isDestroyed()) sender.send('ai-workspace:materialBudget', value); },
-    batchClient: (requests, { signal }) => outbound.withOperation({ title: tr('AI 工作区'), kind: 'summary', contentFormat: 'workspace-json', signal },
+    batchClient: (requests, { signal, externalModel }) => outbound.withOperation(operation(signal, externalModel),
       () => plannedClient(requests, { signal, run: action => outbound.withBatch(tr('AI 工作区'), action, 1) }), sender),
     evidence: createEvidenceAdapter({ getLogs: require('./log-analyzer.cjs').getAnalysisSnapshots,
       getSerial: require('./serial.cjs').snapshots, getSsh: ssh.getAnalysisSources, readSsh: ssh.readAnalysisTerminal,

@@ -15,7 +15,7 @@ test('device history Connect returns home immediately, before the clicked target
   traverseModule.default(parse(app, { sourceType:'module', plugins:['jsx'] }), {
     JSXAttribute(path) {
       const attr = path.node;
-      if (attr.name?.name !== 'onClick') return;
+      if (attr.name?.name !== 'onConnect' || path.parent.name.name !== 'ConnectionHistoryPage') return;
       const expr = attr.value?.expression;
       if (expr?.type === 'ArrowFunctionExpression' && app.slice(expr.start,expr.end).includes('connectDevice(address, item)')) handler = app.slice(expr.start,expr.end);
     }
@@ -24,7 +24,8 @@ test('device history Connect returns home immediately, before the clicked target
   const trace = [], item = { transport:'hdc', deviceId:'hdc:example' }, address = '192.0.2.5:8710';
   const run = vm.runInNewContext('(' + handler + ')', { setActiveTab: tab => trace.push(tab), address, item,
     connectDevice: (target, entry) => { assert.equal(entry,item); trace.push(target); return new Promise(()=>{}); } });
-  run(); assert.deepEqual(trace,['devices',address]);
+  assert.match(fs.readFileSync(new URL('../src/components/ConnectionHistoryPage.jsx', import.meta.url),'utf8'), /onClick=\{\(\) => onConnect\(address, item\)\}/);
+  run(address,item); assert.deepEqual(trace,['devices',address]);
 });
 
 test('connection feedback keeps original toast/history and target isolation without the removed result card', () => {

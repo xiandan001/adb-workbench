@@ -50,7 +50,16 @@ test('serial-only does not enumerate ADB and requires the selected, idle COM ses
   const result = await inspectTaskRun(args, deps);
   assert.equal(result.ok, true);
   assert.match(result.fingerprint, /^[a-f0-9]{64}$/);
-  args.script.loop = { count: 101, intervalMs: 1000 };
+  args.script.loop = { count: 101, intervalMs: 0 };
+  const counted = await inspectTaskRun(args, deps);
+  assert.equal(counted.ok, true);
+  assert.equal(counted.rs232Commands[0].attempts, 101);
+  args.script.loop = { count: 0, durationMs: 3000, intervalMs: 61000 };
+  const timed = await inspectTaskRun(args, deps);
+  assert.equal(timed.ok, true);
+  assert.equal(timed.rs232Commands[0].attempts, null);
+  assert.notEqual(timed.fingerprint, counted.fingerprint);
+  args.script.loop = { durationMs: -1 };
   assert.equal((await inspectTaskRun(args, deps)).issues[0].code, 'TASK_RS232_LIMIT');
   args.script.loop = { count: 1 };
   args.script.steps[0].rs232CommandId = 'lango-042';
@@ -65,4 +74,26 @@ test('file-less custom commands and Maestro arguments do not require a script fi
   });
   assert.equal(result.ok, true);
   assert.equal(result.checked.files, 0);
+});
+
+test('legacy and timed stress settings survive mixed TCP IP Control and RS232 preflight', async () => {
+  const script = { type: 'stress', stress: { times: 101, intervalMs: 0 },
+    steps: [{ id: 'serial', type: 'rs232Query', rs232CommandId: 'lango-005' }] };
+  const deps = { getSerialConnection: () => ({ status: 'connected', sessionId: 'id', path: 'TEST' }),
+    getIpTarget: () => ({ status: 'connected', sessionId: 'ip', mode: 'tcp-client', host: '192.0.2.1', port: 9000 }) };
+  const run = () => inspectTaskRun({ script, serialSessionId: 'id' }, deps);
+  assert.equal((await run()).rs232Commands[0].attempts, 101);
+  script.stress = { times: 101, intervalMs: 0 };
+  script.steps.push({ id: 'ip', type: 'ipControlQuery', ipCommandId: 'lango-005' });
+  const fixed = await run();
+  assert.equal(fixed.ok, true);
+  assert.deepEqual([fixed.rs232Commands[0].attempts, fixed.ipCommands[0].attempts], [101, 101]);
+  script.stress = { times: 0, durationMs: 10000, intervalMs: 65000 };
+  const timed = await run();
+  assert.equal(timed.ok, true);
+  assert.deepEqual([timed.rs232Commands[0].attempts, timed.ipCommands[0].attempts], [null, null]);
+  assert.notEqual(timed.fingerprint, fixed.fingerprint);
+  script.steps.shift();
+  script.stress.intervalMs = -1;
+  assert.deepEqual((await run()).issues, [{code:'TASK_IP_LIMIT',section:'stress'}]);
 });

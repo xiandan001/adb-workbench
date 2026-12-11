@@ -78,7 +78,7 @@ function DetailFields({ details, onCopy, onConnect, pendingAddress, feedback }) 
   </>;
 }
 
-function DeviceWifiDetails({ id, deviceId, ssid, focusOnOpen, onClose, onConnectNetworkAdb }) {
+function DeviceWifiDetails({ id, deviceId, generation, ssid, focusOnOpen, onClose, onConnectNetworkAdb }) {
   const sectionRef = useRef(null);
   const connecting = useRef(null);
   const [sequence, setSequence] = useState(0);
@@ -126,7 +126,7 @@ function DeviceWifiDetails({ id, deviceId, ssid, focusOnOpen, onClose, onConnect
     connecting.current = attempt;
     setFeedback(null); setPendingAddress(address);
     let reply;
-    try { reply = await onConnectNetworkAdb(target); }
+    try { reply = await onConnectNetworkAdb(target, { deviceId, generation, transportId: result.transportId, ssid }); }
     catch { reply = { success: false }; }
     if (connecting.current !== attempt) return;
     connecting.current = null; setPendingAddress('');

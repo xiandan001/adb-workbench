@@ -55,7 +55,7 @@ test('the actual advanced PID input callback accepts decimal digits and rejects 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const fixtureRow = (id, raw, deviceId = 'A') => ({ id, raw, message: raw, deviceId, level: 'E', pkg: 'com.fixture', tag: 'A', ts: 1000, receivedAt: 1100, clockBasis: 'source-local' });
 function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = async () => ({ response: 2 }) } = {}) {
-  const slots = [], listeners = new Map(), calls = [], prompts = [], clipboard = [], profiles = new Map(), effects = [], layouts = [], timers = new Set();
+  const slots = [], listeners = new Map(), windowListeners = new Map(), calls = [], prompts = [], clipboard = [], profiles = new Map(), effects = [], layouts = [], timers = new Set();
   let cursor = 0, changed = false, rendered, props = { theme: { primary: 'tech', button: { primary: '' } } }, closeProps;
   let state = { source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'source-A', canClearBoth: true, sourceLabel: 'Device A', running: false, buffers: ['main'], entries: [fixtureRow('old', 'old raw')], truncated: false };
   let nextId = 0, profileRevision = 0, readerRevision = -1, forTarget;
@@ -93,9 +93,9 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = asyn
   const prefix = text.slice(0, cut).replace(/^import .+;\r?\n/gm, '').replace('export default function LogAnalyzer', 'function LogAnalyzer');
   const statusHook = fs.readFileSync(new URL('../src/shared/useMembershipStatus.js', import.meta.url), 'utf8')
     .replace(/^import .+;\r?\n/gm, '').replace('export default function useMembershipStatus', 'function useMembershipStatus');
-  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, aiCustomPrompt, setAiCustomPrompt, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
+  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, canUseLogAi, onToggleMcp, aiCustomPrompt, setAiCustomPrompt, setSmartSearchQuery, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
     ...snapshots, ...workspace, ...markers, ...stream, ...model, ...analysisHelpers, prepareInlineLogAnalysis, canUseMembershipFeature,
-    crypto: { randomUUID }, window: { electronAPI: api, addEventListener() {}, removeEventListener() {}, innerHeight: 900 },
+    crypto: { randomUUID }, window: { electronAPI: api, innerHeight: 900, addEventListener(name, callback) { const set = windowListeners.get(name) || new Set(); set.add(callback); windowListeners.set(name, set); }, removeEventListener(name, callback) { windowListeners.get(name)?.delete(callback); } },
     document: { addEventListener() {}, removeEventListener() {}, body: { style: {} } }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, performance,
     setTimeout, clearTimeout, requestAnimationFrame: callback => { const timer = setTimeout(() => callback(performance.now()), 0); timers.add(timer); return timer; }, cancelAnimationFrame: clearTimeout,
     tr: (value, values = {}) => String(value).replace(/\{(\d+)\}/g, (token, index) => values[index] ?? token), getLocale: () => 'zh-CN', useLocale: () => 'zh-CN', isDarkTheme: value => value.primary === 'tech',
@@ -113,7 +113,7 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = asyn
   });
   function render() { cursor = 0; rendered = component(props); for (const callback of layouts.splice(0)) callback(); return rendered; }
   async function drain() { for (let index = 0; index < 20; index++) { changed = false; render(); for (const callback of effects.splice(0)) callback(); await pause(0); if (!changed && !effects.length) { render(); return rendered; } } throw new Error('UI harness did not settle'); }
-  return { calls, prompts, clipboard, profiles, emit, render, drain, async mount() { return drain(); }, ui: () => rendered, setState(value) { state = value; }, setProps(value) { props = { ...props, ...value }; }, closeProps: () => closeProps,
+  return { calls, prompts, clipboard, profiles, emit, focus() { for (const callback of windowListeners.get('focus') || []) callback(); }, render, drain, async mount() { return drain(); }, ui: () => rendered, setState(value) { state = value; }, setProps(value) { props = { ...props, ...value }; }, closeProps: () => closeProps,
     dispose() { for (const slot of slots) slot?.cleanup?.(); for (const timer of timers) clearTimeout(timer); } };
 }
 
@@ -366,4 +366,90 @@ test('actual hydrate, ingress and reset callbacks keep the loaded snapshot withi
   const snapshot = h.ui().getSnapshot('loaded'); assert.equal(snapshot.entries.length, 100); assert.equal(snapshot.truncated, true);
   h.emit('onLogReset', { source: 'realtime', deviceId: 'A', captureId: 'cap-A', sourceIdentity: 'reset-A', entries: initial.concat(Array.from({ length: 32 }, (_, index) => largeRow('reset-' + index))), reason: 'cleared', truncated: false });
   await h.drain(); assert.equal(h.ui().entries.length, 100); assert.equal(h.ui().entries.at(-1).id, 'reset-31'); assert.equal(h.ui().getSnapshot('loaded').truncated, true);
+});
+
+
+test('nonmembers with a selected external model enter the normal guarded analysis and search routes', async t => {
+  const free = async () => ({ activated: false, scope: 'free' });
+  const available = async () => ({ ok: true, external: true });
+  const h = uiHarness({ vipGetStatus: free, aiOutboundSource: available,
+    aiAnalyzeLog: async () => ({ ok: true }), smartSearch: async () => ({ ok: true }) });
+  t.after(h.dispose);
+  await h.mount();
+  assert.equal(h.ui().canUseLogAi, true);
+  await h.ui().onAiAnalyze('review this');
+  await h.drain();
+  h.ui().setSmartSearchQuery('disk full');
+  await h.drain();
+  await h.ui().onSmartSearch();
+  await h.drain();
+  assert.equal(h.ui().membershipOrigin, null);
+  assert.equal(h.calls.find(call => call.method === 'aiAnalyzeLog').args[0].customPrompt, 'review this');
+  assert.deepEqual(h.calls.find(call => call.method === 'smartSearch').args, [
+    { query: 'disk full', source: 'realtime', entryIds: ['old'] },
+  ]);
+  assert.equal(h.calls.some(call => call.method === 'aiOutboundDecide'), false);
+
+  await h.ui().onToggleMcp();
+  await h.drain();
+  assert.equal(h.ui().membershipOrigin.capability, 'mcp');
+  assert.equal(h.calls.some(call => call.method === 'mcpStart'), false);
+});
+
+test('a stale source response cannot undo a trusted change and focus detects a restored built-in model', async t => {
+  let initial;
+  let reads = 0;
+  const h = uiHarness({ vipGetStatus: async () => ({ activated: false, scope: 'free' }),
+    aiOutboundSource: () => ++reads === 1 ? new Promise(resolve => { initial = resolve; })
+      : Promise.resolve({ ok: true, external: false }),
+    aiAnalyzeLog: async () => ({ ok: true }),
+    smartSearch: async () => ({ ok: true }),
+  });
+  t.after(h.dispose);
+  await h.mount();
+  assert.equal(h.ui().canUseLogAi, false);
+  h.emit('onAiOutboundSourceChanged', { ok: true, external: true });
+  await h.drain();
+  assert.equal(h.ui().canUseLogAi, true);
+  initial({ ok: true, external: false });
+  await h.drain();
+  assert.equal(h.ui().canUseLogAi, true);
+  h.focus();
+  await h.drain();
+  assert.equal(reads, 2);
+  assert.equal(h.ui().canUseLogAi, false);
+  await h.ui().onAiAnalyze();
+  await h.drain();
+  assert.equal(h.ui().membershipOrigin.capability, 'ai-analysis');
+  assert.equal(h.calls.some(call => call.method === 'aiAnalyzeLog' || call.method === 'smartSearch'), false);
+});
+
+test('the shared log preload allowlists eligibility and safe model labels on read and update channels', async () => {
+  const source = fs.readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8');
+  let api;
+  const calls = [];
+  const listeners = new Map();
+  vm.runInNewContext(source, {
+    process: { argv: [] },
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_name, exposed) => { api = exposed; } },
+      ipcRenderer: {
+        async invoke(...args) { calls.push(args); return { ok: true, external: true, id: 'irrelevant-fixture' }; },
+        on: (name, listener) => listeners.set(name, listener),
+        off: (name, listener) => { if (listeners.get(name) === listener) listeners.delete(name); },
+      },
+    }),
+  });
+  assert.deepEqual(structuredClone(await api.aiOutboundSource({ id: 'ignored-fixture' })), { ok: true, external: true });
+  assert.deepEqual(calls, [['ai-outbound:source']]);
+  const events = [];
+  const unsubscribe = api.onAiOutboundSourceChanged(value => events.push(structuredClone(value)));
+  listeners.get('ai-outbound:sourceChanged')({}, { ok: false, external: true, id: 'irrelevant-fixture' });
+  assert.deepEqual(events, [{ ok: false, external: false }]);
+  const label = { source: 'chatgpt', label: 'ChatGPT · a***a@example.test', model: 'example' };
+  listeners.get('ai-outbound:sourceChanged')({}, { ok: true, external: true,
+    modelSource: { ...label, revision: 'private', credential: 'private', providerId: 'private' } });
+  assert.deepEqual(events.at(-1), { ok: true, external: true, modelSource: label });
+  unsubscribe();
+  assert.equal(listeners.has('ai-outbound:sourceChanged'), false);
 });

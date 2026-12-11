@@ -83,7 +83,7 @@ test('details falls back to Wi-Fi status if dumpsys is unsupported, stale, or am
     dump(agent({ bssid: '12:11:22:33:44:55' })), dump(agent(), agent({ dns: '/203.0.113.99' })),
     'Old Network History:\n' + agent()]) {
     const { run } = fixture({ connectivity, wired: true });
-    assert.deepEqual(await run(), { ok: true, details: { ssid: SSID, bssid: MAC, ipv4: ['192.0.2.20'], rssi: -58, frequencyMHz: 5180, linkSpeedMbps: 390, security: 'wpa2' } });
+    assert.deepEqual(await run(), { ok: true, transportId: '71', details: { ssid: SSID, bssid: MAC, ipv4: ['192.0.2.20'], rssi: -58, frequencyMHz: 5180, linkSpeedMbps: 390, security: 'wpa2' } });
   }
 });
 

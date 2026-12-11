@@ -323,20 +323,27 @@ function register(ipcMain, mirrorWorkflow = null) {
   require('./harmony-media-window.cjs').register(ipcMain, mirrorWorkflow);
   ipcMain.handle('adb:screenshotAction', (_event, args) => screenshots.perform(args));
   // IPC Handlers for ADB
-  ipcMain.handle('adb:getDevices', async (event, requestId) => {
+  ipcMain.handle('adb:getDevices', async (event, requestId, manual) => {
     const requestingFrame = event?.senderFrame;
     const mainWindow = Number.isSafeInteger(requestId) && requestId > 0 && require('./app-context.cjs').getMainWindow();
     const progressive = mainWindow && requestingFrame
       && event.sender === mainWindow.webContents && requestingFrame === mainWindow.webContents.mainFrame;
     try {
+      const view = (snapshot, devices = snapshot.devices) => ({ devices, channels: snapshot.channels,
+        ...(snapshot.issues?.adb && { adbIssue: snapshot.issues.adb }) });
       const result = await require('./device-discovery.cjs').discoverDevices({}, progressive ? snapshot => {
-        try { requestingFrame.send('adb:devicesProgress', requestId, { devices: snapshot.devices, channels: snapshot.channels }); }
+        try { requestingFrame.send('adb:devicesProgress', requestId, view(snapshot)); }
         catch { /* The requesting frame can close before probing completes. */ }
-      } : undefined);
+      } : undefined, Boolean(progressive && manual === true), (errorCode, durationMs) => {
+        try {
+          require('./feedback.cjs').record({ module:'ipc', operation:'ipc', level:'warn', channel:'adb:getDevices',
+            outcome:'failure', errorType:'structured', errorCode, durationMs });
+        } catch { /* Diagnostics must never change the result of a read-only probe. */ }
+      });
       if (!result.available && !progressive) throw new Error(tr('无法读取设备列表，请运行环境自检。'));
       require('./performance-monitor.cjs').syncDeviceConnections(result.devices);
       const devices = await fillMissingDeviceModels(result.devices);
-      return progressive ? { devices, channels: result.channels } : devices;
+      return progressive ? view(result, devices) : devices;
     } catch (error) {
       console.error('ADB error:', error);
       throw new Error(tr('无法读取设备列表，请运行环境自检。'));
@@ -609,7 +616,7 @@ function register(ipcMain, mirrorWorkflow = null) {
   // Wi-Fi Connection
   ipcMain.handle('adb:connect', async (event, ipAddress, options) => {
     try {
-      return await require('./device-connection.cjs').connectDevice(ipAddress, { adbOnly: options?.adbOnly === true });
+      return await require('./device-connection.cjs').connectDevice(ipAddress, { adbOnly: options?.adbOnly === true, source: options?.source });
     } catch (error) {
       return { success: false, error: error.message };
     }

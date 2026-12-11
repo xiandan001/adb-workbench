@@ -10,7 +10,7 @@ const { analysisMessages } = require('./analysis-language.cjs');
 const { dialog } = require('electron');
 const https = require('./ai-outbound-transport.cjs');
 const { StringDecoder } = require('string_decoder');
-const { classifyBuiltinTransportError, createBuiltinFailure } = require('./ai-workspace-client.cjs');
+const { classifyBuiltinTransportError, createBuiltinFailure, chatGptHttpCode } = require('./ai-workspace-client.cjs');
 
 const aiKeys = require('./ai-keys.cjs');
 const ctx = require('./app-context.cjs');
@@ -18,7 +18,6 @@ const ctx = require('./app-context.cjs');
 const {
   AGNES_API_URL,
   AGNES_MODEL,
-  keyCount,
   AI_MAX_LOG_LINES,
   AI_MAX_CONTEXT_MESSAGES,
   AI_MAX_CONTEXT_BYTES,
@@ -180,13 +179,13 @@ function compressConversationContext(messages, maxBytes) {
   return compressed;
 }
 
-function builtinHttpFailure(statusCode) {
+function aiHttpFailure(statusCode, external, chatGptPlan = false) {
   const code = [401, 403].includes(statusCode) ? 'auth'
     : statusCode === 429 ? 'rate_limit'
       : statusCode === 413 ? 'invalid_input'
         : [408, 504].includes(statusCode) ? 'timeout'
           : statusCode >= 500 ? 'unavailable' : 'response';
-  return createBuiltinFailure(code);
+  return createBuiltinFailure(chatGptPlan ? chatGptHttpCode(statusCode, code) : code, external);
 }
 
 /**
@@ -370,7 +369,7 @@ function register(rawIpcMain) {
           if (response.statusCode !== 200) {
             // The provider body can echo evidence or contain private endpoint
             // details. Report only a localized category derived from status.
-            response.once('end', () => failStream(builtinHttpFailure(response.statusCode)));
+            response.once('end', () => failStream(aiHttpFailure(response.statusCode, response.appProvider === true, response.chatGptPlan)));
             response.resume?.();
             return;
           }
@@ -563,11 +562,6 @@ function clearAiConversation() {
 function generateAiSummary({ systemPrompt, userContent, timeoutMs = 60000, temperature = 0.2, signal, maxTokens }) {
   if (signal?.aborted) return Promise.resolve({ ok: false, code: 'AI_SEND_CANCELLED', cancelled: true, error: tr('AI 发送已取消。') });
   return new Promise((resolve) => {
-    if (keyCount === 0) {
-      resolve({ ok: false, error: tr("AI Key 未配置") });
-      return;
-    }
-
     const urlObj = new URL(AGNES_API_URL);
     const requestBody = JSON.stringify({
       model: AGNES_MODEL,
@@ -607,7 +601,7 @@ function generateAiSummary({ systemPrompt, userContent, timeoutMs = 60000, tempe
         }
       }, (res) => {
         if (res.statusCode !== 200) {
-          res.once('end', () => { clearTimeout(timer); finish(builtinHttpFailure(res.statusCode)); });
+          res.once('end', () => { clearTimeout(timer); finish(aiHttpFailure(res.statusCode, res.appProvider === true, res.chatGptPlan)); });
           res.resume?.();
           return;
         }

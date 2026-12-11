@@ -3,6 +3,8 @@ const acceptanceLogs = require('./task-acceptance-window.cjs');
 // Task center: replay scripts, multi-device task queue, and execution history.
 const { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity } = require('./task-run-manifest.cjs');
 const stressCheckpoint = require('./task-stress-checkpoint.cjs');
+const roundActions = require('./task-round-actions.cjs');
+const { normalizeStressLoop } = require('./task-stress-loop.cjs');
 const { createTaskTargetRegistry, materializeAiSteps } = require('./task-ai-targets.cjs');
 const { captureRunSnapshot, createTaskRerunService } = require('./task-rerun.cjs');
 const rs232RunReviews = require('./task-rs232-run-review.cjs').createRs232RunReviews();
@@ -35,7 +37,6 @@ const { evaluateHarmonyThresholds } = require('./harmony-quality-data.cjs');
 const { withHarmonyTask, findHarmonyNode, executeHarmonyCoreStep, readHarmonyIdentity, preflightHarmonyInputs } = require('./harmony-task-execution.cjs');
 
 const SCRIPTS_FILE = 'task-center-scripts.json';
-const HISTORY_FILE = 'task-center-history.json';
 const SETTINGS_FILE = 'settings.json';
 const ARTIFACT_DIR = 'task-center-artifacts';
 const checkpointRoot = () => path.join(app.getPath('userData'), stressCheckpoint.ROOT);
@@ -63,6 +64,7 @@ const taskAiBridge = createTaskAiBridge({ generate: options => aiAnalyze.generat
 const bridgeInspectionTasks = new Map();
 let scriptsCache = null;
 let historyCache = null;
+let historyStore;
 let historyRecoveryChecked = false;
 let taskWorker = null;
 let taskWorkerFailed = false;
@@ -101,12 +103,14 @@ function watchTaskOwner(sender) {
 async function onlineTaskDevices() {
   return require('./device-discovery.cjs').listDevices();
 }
-async function indexedTaskRun(taskId) {
+async function indexedTaskRun(taskId, forEvidence = false) {
   if (typeof taskId !== 'string' || !/^[\w.-]{1,180}$/.test(taskId)) throw new Error(tr('运行记录无效。'));
   const current = activeTasks.get(taskId);
   if (current) return publicTask(current);
-  const record = desktopTaskRecord(readHistory().find(item => item.id === taskId));
+  const saved = readTaskRecord(taskId);
+  const record = forEvidence ? saved : desktopTaskRecord(saved);
   if (!record) throw new Error(tr('运行记录不存在或已移除。'));
+  if (forEvidence) return record;
   if (!record.runResultPath || !record.artifactDir || path.basename(record.runResultPath) !== 'run-result.json'
     || path.resolve(path.dirname(record.runResultPath)) !== path.resolve(record.artifactDir)) return { ...record, rerunSnapshot: undefined };
   try {
@@ -165,13 +169,48 @@ const DEFAULT_SCRIPT = {
   updatedAt: 'builtin'
 };
 
+async function stressRecord(id) {
+  if (typeof id !== 'string' || !/^task-\d+-[a-f\d]{1,32}$/i.test(id) || activeTasks.has(id)) throw Error(tr('运行记录无效。'));
+  const saved = readTaskRecord(id);
+  if (saved?.mode !== 'stress' || !saved.stressSummary || !Array.isArray(saved.deviceRuns)) throw Error(tr('运行记录无效。'));
+  return saved;
+}
+
+async function compareStress({beforeId,afterId}) {
+  const before=await stressRecord(beforeId), after=await stressRecord(afterId);
+  return require('./task-stress-review.cjs').compare(checkpointRoot(),before,after);
+}
+
 function register(ipcMain) {
+  let exporting=false;
+  ipcMain.handle('task-center:stress:xlsx', async (event, args) => {
+    if (!ownsTaskWindow(event) || exporting) return {ok:false,error:tr('请在应用主窗口操作任务。')};
+    exporting=true;
+    try {
+      const record=await stressRecord(args?.taskId);
+      const choice=await require('electron').dialog.showSaveDialog(ctx.getMainWindow(),{
+        title:tr('导出压测明细（含原始报文）'),defaultPath:path.join(app.getPath('downloads'),record.id+'.xlsx'),
+        filters:[{name:'Excel',extensions:['xlsx']}],properties:['showOverwriteConfirmation']
+      });
+      if (choice.canceled || !choice.filePath || !ownsTaskWindow(event)) return {ok:true,cancelled:true};
+      const value=await require('./task-stress-export.cjs').exportStress(checkpointRoot(),record,choice.filePath);
+      return ownsTaskWindow(event) ? {ok:true,...value,path:choice.filePath} : {ok:false};
+    } catch { return {ok:false,error:tr('导出失败，请检查记录完整性、文件占用和保存位置。')}; }
+    finally { exporting=false; }
+  });
+  ipcMain.handle('task-center:stress:compare', async (event, args) => {
+    if (!ownsTaskWindow(event)) return {ok:false};
+    try {
+      const result=await compareStress(args);
+      return ownsTaskWindow(event) ? {ok:true,result} : {ok:false};
+    } catch { return {ok:false,error:tr('无法核对压测记录，请重新选择。')}; }
+  });
   ipcMain.handle('task:step-evidence', async (event, input) => {
     const denied = () => ({ ok: false, code: 'TASK_OWNER', error: tr('请在应用主窗口操作任务。') });
     if (!ownsTaskWindow(event)) return denied();
     if (!validTaskStepReference(input)) return { ok: false, code: 'TASK_STEP_REFERENCE' };
     const current = activeTasks.get(input.taskId);
-    const record = current ? publicTask(current) : desktopTaskRecord(readHistory().find(task => task.id === input.taskId));
+    const record = current ? publicTask(current) : desktopTaskRecord(readTaskRecord(input.taskId));
     const evidence = await readTaskStepEvidence(record, input);
     return ownsTaskWindow(event) ? { ok: true, ...evidence } : denied();
   });
@@ -192,6 +231,18 @@ function register(ipcMain) {
       return require('./ai-analysis-handoff.cjs').createInternal({ origin: 'task-targets', deviceId: selected.deviceId,
         title: tr('已选择的真实界面控件'), question: tr('请根据这些已选择控件生成可核对的测试草案。'),
         text: selected.targets.map(target => `${target.id}: ${target.label}`).join('\n'), taskTargets: publicTargets });
+    },
+    'round:review': async args => {
+      const record = await indexedTaskRun(args.taskId,true);
+      return { review:await roundActions.navigate(record,roundActions.archiveFor(checkpointRoot(),record,stressCheckpoint),args) };
+    },
+    'rerun:protocol-draft': async args => {
+      const record = await indexedTaskRun(args.taskId);
+      const saved = await indexedTaskRun(args.taskId,true);
+      const draft = await roundActions.protocolDraft(record,roundActions.archiveFor(checkpointRoot(),saved,stressCheckpoint),args);
+      // Keep source-device restrictions on AI-bound scripts; a new ID cannot inherit them implicitly.
+      if (saved.aiTargetDeviceId && !ipProtocol.protocolOnly(draft.steps)) throw new Error(tr('此 AI 控件任务仅适用于来源设备 {0}；请选回原设备，或在新设备重新读取并选择控件。',{0:saved.aiTargetDeviceId}));
+      return { script:normalizeScript({ ...draft, id:'script-' + crypto.randomUUID() }) };
     },
     'rerun:preview': async (args, sender) => ({ preview: await reruns.preview(args, sender.id) }),
     'rerun:failed': (args, sender) => reruns.run(args, sender),
@@ -313,6 +364,13 @@ function register(ipcMain) {
 
   ipcMain.handle('task-center:history', async () => {
     return { ok: true, history: readHistory().map(desktopTaskRecord) };
+  });
+  ipcMain.handle('task-center:history:detail', (event, taskId) => {
+    if (!ownsTaskWindow(event) || typeof taskId !== 'string' || !taskId || taskId.length > 200) return { ok: false };
+    try {
+      const task = desktopTaskRecord(readTaskRecord(taskId));
+      return task && ownsTaskWindow(event) ? { ok: true, task } : { ok: false };
+    } catch { return { ok: false }; }
   });
 
   ipcMain.handle('task-center:history:clear', async () => {
@@ -1055,7 +1113,7 @@ async function runStressDevice(task, run) {
     broadcastTask(task);
 
     if (!task.cancelled && loop.intervalMs > 0 && roundIndex < maxCount && Date.now() < deadline) {
-      await sleepWithCancel(task, loop.intervalMs);
+      await sleepWithCancel(task, Math.max(0, Math.min(loop.intervalMs, deadline - Date.now())));
     }
   }
 
@@ -2169,6 +2227,9 @@ function publicTask(task) {
     completedSteps: task.completedSteps,
     failedSteps: task.failedSteps,
     totalSteps: task.totalSteps,
+    ...(task.script?.mode === 'stress' && task.script.loop?.durationMs > 0 && {
+      stressDurationMs: task.script.loop.durationMs, stressRoundLimit: task.script.loop.count || 0,
+    }),
     stressSummary: task.stressSummary || null,
     stressReportPath: task.stressReportPath || '',
     stressResultPath: task.stressResultPath || '',
@@ -2176,6 +2237,7 @@ function publicTask(task) {
     deviceRuns: (task.deviceRuns || []).map(run => ({
       deviceId: run.deviceId,
       comparisonIdentity: deviceComparisonIdentity(run.deviceIdentity),
+      ...(task.script?.mode === 'stress' && run.deviceIdentity?.fingerprint && {firmwareBuild:run.deviceIdentity.fingerprint.slice(0,256)}),
       status: run.status,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
@@ -2274,18 +2336,6 @@ function normalizeStep(raw, index, platform = 'android') {
     intervalMs: clampNumber(raw.intervalMs, 500, 60000, 2000),
     durationMs: platform === 'harmony' ? normalizeHarmonyDuration(raw) : clampNumber(raw.durationMs, 100, 600000, 1000),
     continueOnError: raw.continueOnError === true
-  };
-}
-
-function normalizeStressLoop(raw) {
-  const source = raw && typeof raw === 'object' ? raw : {};
-  const count = clampNumber(source.count ?? source.times, 0, 10000, 1);
-  const durationMs = clampNumber(source.durationMs, 0, 24 * 60 * 60 * 1000, 0);
-  return {
-    count: count > 0 || durationMs <= 0 ? count || 1 : 0,
-    durationMs,
-    intervalMs: clampNumber(source.intervalMs, 0, 600000, 1000),
-    continueOnError: source.continueOnError !== false
   };
 }
 
@@ -2477,6 +2527,10 @@ function buildStressReport(result, aiSummary) {
   }
 
   lines.push(tr("## 失败明细"), '');
+  const occurrences = (result.summary.failureGroups || []).reduce((n,g)=>n+g.count,0) + (result.summary.ungroupedFailures || 0);
+  if (occurrences > (result.summary.failures || []).length) {
+    lines.push(tr('共 {0} 项失败，本页仅列前 {1} 项。请在任务详情导出 Excel 查看逐轮记录。', {0:occurrences,1:result.summary.failures.length}), '');
+  }
   if ((result.summary.failures || []).length === 0) {
     lines.push(tr("无"), '');
   } else {
@@ -2658,13 +2712,18 @@ function writeScripts(scripts) {
   }
 }
 
+function getHistoryStore() {
+  return historyStore ||= require('./task-history-store.cjs').createTaskHistoryStore(app.getPath('userData'), stressCheckpoint.atomicJson,
+    id => stressCheckpoint.forgetReview?.(checkpointRoot(), id));
+}
+
+function readTaskRecord(taskId) {
+  const item = readHistory().find(row => row.id === taskId);
+  return getHistoryStore().detail(item);
+}
+
 function readHistory() {
-  if (!historyCache) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(getDataPath(HISTORY_FILE), 'utf8'));
-      historyCache = Array.isArray(parsed?.history) ? parsed.history.slice(0, MAX_HISTORY) : [];
-    } catch { historyCache = []; }
-  }
+  if (!historyCache) historyCache = getHistoryStore().load();
   if (historyRecoveryChecked) return historyCache;
   historyRecoveryChecked = true;
   const known = new Set([...activeTasks.keys(), ...historyCache.map(item => item.id)]);
@@ -2672,15 +2731,12 @@ function readHistory() {
   if (interrupted.length) {
     writeHistory([...interrupted, ...historyCache].sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt))));
     for (const record of interrupted) retireStressCheckpoint(record);
-  }
+  } else void getHistoryStore().migrateLegacy();
   return historyCache;
 }
 
 function writeHistory(history) {
-  const next = history.slice(0, MAX_HISTORY), file = getDataPath(HISTORY_FILE);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  stressCheckpoint.atomicJson(file, { version: 1, history: next });
-  historyCache = next;
+  historyCache = getHistoryStore().write(history);
   historyRecoveryChecked = true;
 }
 
@@ -2820,10 +2876,11 @@ function broadcastTask(task) {
 }
 
 function broadcastState(task) {
+  const history = readHistory();
   publishTaskState({
-    ...(task ? { task: desktopTaskRecord(task) } : {}),
+    ...(task ? { task: history.find(row => row.id === task.id) } : {}),
     activeTasks: Array.from(activeTasks.values()).map(publicTask),
-    history: readHistory().map(desktopTaskRecord)
+    history: history.map(desktopTaskRecord)
   });
 }
 
@@ -2880,6 +2937,7 @@ function nullableNumber(value) {
 function estimateTotalSteps(script, deviceCount) {
   const stepCount = script.steps?.length || 0;
   if (script.mode !== 'stress') return deviceCount * stepCount;
+  if (script.loop?.count === 0 && script.loop?.durationMs > 0) return 0;
   const loopCount = script.loop?.count > 0 ? script.loop.count : 1;
   const perfExtra = script.report?.includePerformance === true ? 1 : 0;
   return deviceCount * loopCount * (stepCount + perfExtra);
@@ -2973,40 +3031,39 @@ function saveAiDraft(draft, { origin, targets = [], targetPlatform, deviceId = '
 }
 
 // Never call readHistory() here: it also reconciles checkpoints and writes to disk.
-// A cold MCP read opens only our fixed, bounded history file, not a path supplied by an Agent.
+// A cold MCP read opens only the bounded index and the selected private record.
 function loadColdAgentHistory() {
-  const file = getDataPath(HISTORY_FILE);
-  let fd;
-  try {
-    const before = fs.lstatSync(file, { bigint:true });
-    if (!before.isFile() || before.nlink !== 1n || before.size > 64n * 1024n * 1024n) return;
-    fd = fs.openSync(file,'r');
-    const same = stat => stat.isFile() && stat.nlink === 1n && stat.dev === before.dev && stat.ino === before.ino &&
-      stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
-    if (!same(fs.fstatSync(fd,{bigint:true}))) return;
-    const data = Buffer.alloc(Number(before.size));
-    for (let at=0; at<data.length;) {
-      const got = fs.readSync(fd,data,at,data.length-at,at);
-      if (!got) return;
-      at += got;
-    }
-    if (!same(fs.fstatSync(fd,{bigint:true})) || !same(fs.lstatSync(file,{bigint:true}))) return;
-    const parsed = JSON.parse(data.toString('utf8'));
-    if (parsed?.version === 1 && Array.isArray(parsed.history)) historyCache = parsed.history.slice(0,MAX_HISTORY);
-  } catch { /* Missing, invalid or unavailable history is not a successful run. */ }
-  finally { if (fd !== undefined) fs.closeSync(fd); }
+  try { historyCache = getHistoryStore().load(true); }
+  catch { /* Untrusted, damaged or oversized history must not be opened by an Agent. */ }
 }
 
 function loadAgentRunReview(taskId) {
   if (taskId !== undefined && (typeof taskId !== 'string' || taskId.length > 128 || !/^task-\d+-[a-f\d]{1,32}$/i.test(taskId))) return null;
   if (!historyCache) loadColdAgentHistory();
-  const record = historyCache?.find(item => item && typeof item.id === 'string' && item.id.length <= 128 &&
+  const row = historyCache?.find(item => item && typeof item.id === 'string' && item.id.length <= 128 &&
     /^task-\d+-[a-f\d]{1,32}$/i.test(item.id) && ['success','failed','cancelled'].includes(item.status) &&
     (taskId === undefined || item.id === taskId));
-  const review = require('./task-protocol-review.cjs').reviewRecord(record);
-  return review && { ...review, isCurrent: () => historyCache?.includes(record) === true };
+  try {
+    const record = getHistoryStore().detail(row, true);
+    const review = require('./task-protocol-review.cjs').reviewRecord(record);
+    return review && { ...review, archive: stressCheckpoint.openReview?.(checkpointRoot(), record),
+      isCurrent: () => historyCache?.includes(row) === true };
+  } catch { return null; }
 }
 
-module.exports = { register, cleanup, runInlineScript, saveAiDraft, loadAgentRunReview,
+module.exports = { register, cleanup, runInlineScript, saveAiDraft, loadAgentRunReview, readTaskRecord,
+  async getStressComparison(reference) {
+    const comparison=await compareStress(reference);
+    return {origin:'task-run',deviceId:'',title:tr('压测对比'),
+      question:tr('请比较两次压测的失败类型和响应时间，指出证据缺口，不要把相关性判定为固件因果。'),
+      text:JSON.stringify(comparison)};
+  },
   resolveAiTaskTargets: (tokens, owner) => taskTargets.resolve(tokens, owner),
-  getRunEvidence: async taskId => runEvidence(await indexedTaskRun(taskId)) };
+  getRoundEvidence: async reference => {
+    const record = await indexedTaskRun(reference.taskId,true);
+    return roundActions.roundEvidence(record,roundActions.archiveFor(checkpointRoot(),record,stressCheckpoint),reference);
+  },
+  getRunEvidence: async taskId => {
+    const record = await indexedTaskRun(taskId, true);
+    return runEvidence(record, stressCheckpoint.openReview(checkpointRoot(),record));
+  } };

@@ -23,12 +23,15 @@ function registerTaskResultEvidence(ipc, {getOwner, appRoot, isDev = false, load
     try {
       if (!trusted(event)) return {ok:false};
       if (!input || !/^task-\d+-[a-f\d]{1,32}$/i.test(input.taskId) ||
-          Object.keys(input).some(k => k !== 'taskId' && k !== 'ref') ||
+          Object.keys(input).some(k => !['taskId','ref','offset','round'].includes(k)) ||
+          Object.hasOwn(input,'offset') && (!Number.isSafeInteger(input.offset) || input.offset < 0) ||
+          Object.hasOwn(input,'round') && (!Number.isSafeInteger(input.round) || input.round < 1) ||
+          input.ref && (Object.hasOwn(input,'round') || Object.hasOwn(input,'offset')) ||
           Object.hasOwn(input, 'ref') && (typeof input.ref !== 'string' || !/^[et]-[a-f\d]{24}$/.test(input.ref))) return {ok:false};
       const run = loadRun(input.taskId);
       if (!run || run.id !== input.taskId || !run.isCurrent()) return {ok:false};
       const result = freezeRunReview(run);
-      if (!input.ref) return {ok:true,...result.preview};
+      if (!input.ref) return {ok:true,...result.previewPage({offset:input.offset,round:input.round})};
       const context = result.locate(input.ref);
       return context ? {ok:true,context} : {ok:false};
     } catch { return {ok:false}; }

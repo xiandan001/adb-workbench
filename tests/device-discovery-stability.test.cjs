@@ -105,6 +105,26 @@ test('preload associates progress with one outstanding call and releases listene
   assert.equal(ipcRenderer.listenerCount('adb:devicesProgress'), 0);
 });
 
+test('a lost renderer IPC retries once with a new ID and drops the expired listener', async () => {
+  const ipcRenderer = new EventEmitter(), calls=[], events=[];
+  let api;
+  ipcRenderer.invoke = async (channel,id,manual) => {
+    calls.push([channel,id,manual]);
+    if (calls.length !== 2) throw Error('IPC unavailable');
+    ipcRenderer.emit('adb:devicesProgress',{},1,'stale');
+    ipcRenderer.emit('adb:devicesProgress',{},id,'recovered');
+    return [];
+  };
+  const source=readFileSync(require.resolve('../electron/preload.cjs'),'utf8');
+  runInNewContext(source,{ require:()=>({ipcRenderer,contextBridge:{exposeInMainWorld:(_key,value)=>{api=value;}}}),process:{argv:[]},console });
+  await api.getDevices(value=>events.push(value),{manual:true,retry:true});
+  assert.deepEqual(calls,[['adb:getDevices',1,true],['adb:getDevices',2,true]]);
+  assert.deepEqual(events,['recovered']);
+  await assert.rejects(api.getDevices(()=>{}, {retry:true}),/IPC unavailable/);
+  assert.equal(calls.length,4);
+  assert.equal(ipcRenderer.listenerCount('adb:devicesProgress'),0);
+});
+
 test('main-process progress is sent only to its original top-level owner and legacy results stay arrays', async () => {
   const { parse } = require('@babel/parser');
   const file = require.resolve('../electron/lib/adb.cjs');

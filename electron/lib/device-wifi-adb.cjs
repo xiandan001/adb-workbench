@@ -108,10 +108,12 @@ function makeWifiAdbAdapter({ run = runAdb, spawn = spawnAdb, assertConfirmed = 
   }
 
   async function runPrivateWifi(target, args) {
-    if (args[0] !== 'connect-network' || !await canMutate(target)) return failed();
+    if (args[0] !== 'connect-network') return failed();
+    if (!await canMutate(target)) return { ok: false, code: 'DEVICE_UNAVAILABLE' };
     const stdin = `exec cmd wifi ${args.map(shellQuote).join(' ')}\n`;
     const result = await collectChild(spawn, ['-t', target.transportId, 'shell', '-T', 'sh'], { stdin });
     const output = result.stdout.replace(/\r/g, '');
+    if (/^(?:Unknown command\b|Permission Denial\b|(?:java\.lang\.)?SecurityException\b)/mi.test(output)) return { ok: false, code: 'UNSUPPORTED' };
     if (!result.ok || /^Connection failed\.?$/mi.test(output)) return failed();
     return { ok: true, stdout: /^Connection initiated\.?$/mi.test(output) ? 'Connection initiated' : '' };
   }

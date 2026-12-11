@@ -1,5 +1,6 @@
 const { tr } = require('./localization.cjs');
 const { analysisMessages } = require('./analysis-language.cjs');
+const { publicWireError } = require('./ai-chatgpt-wire.cjs');
 
 const LIMITS = Object.freeze({ timeoutMs: 90000, inputBytes: require('./ai-workspace-limits.cjs').inputBytes, responseBytes: 256 * 1024, outputBytes: 64 * 1024, maxTokens: 4096 });
 
@@ -8,7 +9,19 @@ function builtinConfig() {
   return { url: keys.AGNES_API_URL, model: keys.AGNES_MODEL, slot: keys.getCurrentKeySlot() };
 }
 
-function failure(code) {
+function failure(code, external = false) {
+  const chatGptError = publicWireError({ code });
+  if (chatGptError) return { ok: false, code, error: chatGptError.message };
+  const externalMessages = {
+    auth: () => tr('模型调用未获授权，请核对密钥、套餐类型及模型权限'),
+    rate_limit: () => tr('AI 供应商当前繁忙或额度不足，未自动重试。'),
+    unavailable: () => tr('AI 供应商请求未完成，未自动重试。'),
+    response: () => tr('供应商返回无效或不支持的 AI 响应，未自动重试。'),
+    network: () => tr('无法连接 AI 供应商，请检查网络或代理后重试。未自动重发。'),
+    network_dns: () => tr('无法解析 AI 供应商域名，请检查 DNS 或代理后重试。未自动重发。'),
+    network_tls: () => tr('无法验证 AI 供应商证书，请检查系统时间、证书链或代理。未自动重发。'),
+    network_interrupted: () => tr('AI 供应商连接中断，请在网络恢复后重试。未自动重发。'),
+  };
   const messages = {
     cancelled: () => tr('AI 请求已取消。'),
     invalid_input: () => tr('AI 请求内容无效或超过大小限制。'),
@@ -26,34 +39,49 @@ function failure(code) {
     AI_SEND_OWNER: () => tr('AI 发送窗口已关闭，未发送。'),
     AI_SEND_CHANGED: () => tr('AI 请求批次已冻结，新增内容需要新的预览。'),
     AI_SEND_VIP: () => tr('AI 分析需要有效会员授权。'),
+    AI_TOOLS_APP_MODEL_UNAVAILABLE: () => tr('应用内模型不可用，请在模型供应商中重新选择，或恢复内置模型'),
+    AI_TOOLS_APP_MODEL_CHANGED: () => tr('应用内模型的供应商配置或凭据已变化，请重新审阅后发送'),
+    AI_TOOLS_CHATGPT_LOCAL_ONLY: () => tr('ChatGPT 套餐仅用于本应用内手动发起的 AI 请求。'),
+    AI_TOOLS_CHATGPT_SHARING_REQUIRED: () => tr('请先为此账户启用 ChatGPT 套餐用量。'),
+    AI_TOOLS_CHATGPT_STORAGE: () => tr('本机安全加密不可用，无法保存 ChatGPT 授权。'),
     auth: () => tr('内置 AI 认证暂不可用，请稍后重试。'),
     rate_limit: () => tr('内置 AI 当前繁忙或额度不足，未自动重试。'),
     response: () => tr('内置 AI 返回无效结果，未自动重试。'),
     output_limit: () => tr('AI 结果超过本次大小限制，请缩小问题范围。')
   };
-  return { ok: false, code, error: messages[code]() };
+  return { ok: false, code, error: (external && externalMessages[code] || messages[code])() };
 }
 
 function transportFailure(error, signal, authorized) {
+  const external = error?.appProvider === true;
   if (signal?.aborted || error?.name === 'AbortError') return failure('cancelled');
   // Guard and native errors also arrive on the request's error event. Use
   // trusted codes only: a raw error may include endpoint, proxy or body data.
   switch (error?.code) {
-    case 'ABORT_ERR': case 'AI_SEND_CANCELLED': return failure('cancelled');
+    case 'ABORT_ERR': case 'AI_SEND_CANCELLED': case 'AI_TOOLS_CANCELLED': case 'AI_TOOLS_CHATGPT_CANCELLED':
+      return failure('cancelled');
     case 'AI_SEND_EXPIRED': case 'AI_SEND_QUEUE': case 'AI_SEND_WORKER': case 'AI_SEND_ENDPOINT':
-    case 'AI_SEND_OWNER': case 'AI_SEND_CHANGED': case 'AI_SEND_VIP': return failure(error.code);
+    case 'AI_SEND_OWNER': case 'AI_SEND_CHANGED': case 'AI_SEND_VIP':
+    case 'AI_TOOLS_APP_MODEL_UNAVAILABLE': case 'AI_TOOLS_APP_MODEL_CHANGED':
+    case 'AI_TOOLS_CHATGPT_LOCAL_ONLY': case 'AI_TOOLS_CHATGPT_REAUTH_REQUIRED':
+    case 'AI_TOOLS_CHATGPT_SHARING_REQUIRED': case 'AI_TOOLS_CHATGPT_STORAGE': return failure(error.code);
+    case 'AI_TOOLS_CHATGPT_INVALID_GRANT': return failure('AI_TOOLS_CHATGPT_REAUTH_REQUIRED');
+    case 'AI_TOOLS_CHATGPT_RATE_LIMIT': case 'AI_TOOLS_CHATGPT_NETWORK': case 'AI_TOOLS_CHATGPT_DENIED':
+    case 'AI_TOOLS_CHATGPT_RESPONSE': case 'AI_TOOLS_CHATGPT_IDENTITY': return failure(error.code);
+    case 'AI_TOOLS_CHATGPT_AUTH': return failure('AI_TOOLS_CHATGPT_REAUTH_REQUIRED');
+    case 'AI_PROVIDER_RESPONSE': return failure('response', true);
     case 'AI_SEND_INPUT': case 'AI_SEND_LIMIT': return failure('invalid_input');
     case 'AI_BUILTIN_UNAVAILABLE': case 'AI_BUILTIN_INVALID': return failure('unavailable');
     case 'AI_SEND_RESPONSE_LIMIT': return failure('output_limit');
     case 'AI_SEND_TIMEOUT': return failure(authorized ? 'timeout' : 'AI_SEND_PREVIEW_TIMEOUT');
     case 'ETIMEDOUT': case 'ESOCKETTIMEDOUT': return failure('timeout');
-    case 'ENOTFOUND': case 'EAI_AGAIN': return failure('network_dns');
-    case 'ECONNRESET': case 'EPIPE': return failure('network_interrupted');
+    case 'ENOTFOUND': case 'EAI_AGAIN': return failure('network_dns', external);
+    case 'ECONNRESET': case 'EPIPE': return failure('network_interrupted', external);
     case 'CERT_HAS_EXPIRED': case 'CERT_NOT_YET_VALID': case 'DEPTH_ZERO_SELF_SIGNED_CERT':
     case 'SELF_SIGNED_CERT_IN_CHAIN': case 'UNABLE_TO_GET_ISSUER_CERT':
     case 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY': case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
-    case 'ERR_TLS_CERT_ALTNAME_INVALID': return failure('network_tls');
-    default: return failure('network');
+    case 'ERR_TLS_CERT_ALTNAME_INVALID': return failure('network_tls', external);
+    default: return failure('network', external);
   }
 }
 
@@ -79,7 +107,7 @@ function parseResponse(body) {
   } catch { return failure('response'); }
 }
 
-function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, deferred = false) {
+function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, { deferred, requireBuiltinSlot }) {
   if (typeof systemPrompt !== 'string' || !systemPrompt.trim() || typeof userContent !== 'string' || !userContent.trim()
     || Buffer.byteLength(systemPrompt, 'utf8') + Buffer.byteLength(userContent, 'utf8') > LIMITS.inputBytes
     || !Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > LIMITS.maxTokens) return { error: failure('invalid_input') };
@@ -87,7 +115,7 @@ function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, def
     const config = getConfig();
     const url = new URL(config?.url);
     if (url.protocol !== 'https:' || url.username || url.password || url.hash
-      || !Number.isSafeInteger(config.slot) || config.slot < 0
+      || (requireBuiltinSlot && (!Number.isSafeInteger(config.slot) || config.slot < 0))
       || typeof config.model !== 'string' || !config.model.trim()) return { error: failure('unavailable') };
     const payload = { model: config.model, messages: analysisMessages(systemPrompt, [], userContent), stream: false, temperature: 0.2, max_tokens: maxTokens };
     const body = deferred ? '' : JSON.stringify(payload);
@@ -100,10 +128,10 @@ function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, def
 }
 
 function createClientMethods({ request = (...args) => require('./ai-outbound-transport.cjs').request(...args), getConfig = builtinConfig,
-  serializeBody, deferTimeoutUntilAuthorized = false } = {}) {
+  serializeBody, deferTimeoutUntilAuthorized = false, requireBuiltinSlot = true } = {}) {
   async function prepare({ systemPrompt, userContent, signal, maxTokens = 2200 } = {}) {
     if (signal?.aborted) return { error: failure('cancelled') };
-    const prepared = prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, Boolean(serializeBody));
+    const prepared = prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, { deferred: Boolean(serializeBody), requireBuiltinSlot });
     if (prepared.error) return { error: prepared.error };
     if (serializeBody) {
       try {
@@ -149,14 +177,15 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
         req = request({ ...prepared.options, signal }, res => {
           response = res;
           res.on('error', onError);
-          res.on('aborted', () => finish(failure('network'), true));
-          res.on('close', () => { if (!res.complete) finish(failure('network'), true); });
+          const interrupted = () => finish(failure(res.appProvider ? 'network_interrupted' : 'network', res.appProvider === true), true);
+          res.on('aborted', interrupted);
+          res.on('close', () => { if (!res.complete) interrupted(); });
           if (settled) { stop(); return; }
           if (res.statusCode !== 200) {
             const code = [401, 403].includes(res.statusCode) ? 'auth' : res.statusCode === 429 ? 'rate_limit'
               : res.statusCode === 413 ? 'invalid_input' : [408, 504].includes(res.statusCode) ? 'timeout'
                 : [502, 503].includes(res.statusCode) ? 'unavailable' : 'response';
-            finish(failure(code), true);
+            finish(failure(res.chatGptPlan ? chatGptHttpCode(res.statusCode, code) : code, res.appProvider === true), true);
             return;
           }
           const declaredLength = Number(res.headers?.['content-length']);
@@ -206,5 +235,13 @@ function createBuiltinBatchClient(options) {
   };
 }
 
-module.exports = { createBuiltinClient, createBuiltinBatchClient, LIMITS,
+function chatGptHttpCode(status, fallback) {
+  if (status === 401) return 'AI_TOOLS_CHATGPT_REAUTH_REQUIRED';
+  if (status === 403) return 'AI_TOOLS_CHATGPT_DENIED';
+  if (status === 429) return 'AI_TOOLS_CHATGPT_RATE_LIMIT';
+  if (status >= 500) return 'AI_TOOLS_CHATGPT_NETWORK';
+  return fallback;
+}
+
+module.exports = { createBuiltinClient, createBuiltinBatchClient, LIMITS, chatGptHttpCode,
   classifyBuiltinTransportError: transportFailure, createBuiltinFailure: failure };

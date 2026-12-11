@@ -1,5 +1,5 @@
 import { editWorkspaceCase, selectedWorkspaceBasketItems, workspaceDeviceOnline, workspacePreviewFresh } from './AiWorkspaceState.js';
-import { validAiDiagnosticPackage } from '../shared/aiSelectionDraft.js';
+import { validAiDiagnosticPackage, validAiSelectionDeviceId } from '../shared/aiSelectionDraft.js';
 export { aiSelectionDraft, readAiSelectionDraft, saveAiSelectionDraft, restoreAiSelectionDraft } from '../shared/aiSelectionDraft.js';
 
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -94,9 +94,10 @@ export function focusWorkspaceRequiredField(root, key) {
 
 function reportDevice(report) {
   const preview = report.preview;
-  if (preview?.deviceId) return preview.deviceId;
-  if (preview?.handoff?.deviceId) return preview.handoff.deviceId;
-  const ids = [...new Set((preview?.entries || []).filter(entry => entry.targetKey && entry.targetKey === preview.targetFingerprint && entry.target).map(entry => entry.target))];
+  const deviceId = [preview?.deviceId, preview?.handoff?.deviceId].find(id => id && validAiSelectionDeviceId(id));
+  if (deviceId) return deviceId;
+  const ids = [...new Set((preview?.entries || []).filter(entry => entry.targetKey && entry.targetKey === preview.targetFingerprint)
+    .map(entry => entry.target).filter(id => id && validAiSelectionDeviceId(id)))];
   return ids.length === 1 ? ids[0] : '';
 }
 

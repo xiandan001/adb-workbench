@@ -154,6 +154,38 @@ test('offline Agent review reads no path or device, restores fsynced protocol ev
   assert.equal(snap.isCurrent(),false); assert.equal(api.loadAgentRunReview(id),null);
 });
 
+test('recovered history and the AI handoff can still locate the last failed response after cold restart', async t => {
+  const base = directory(t), root = path.join(base, cp.ROOT), id = 'task-555555-abc';
+  const run = { deviceId:'RS232 TEST', completedRounds:0, failedRounds:0 };
+  const task = { id, scriptName:'Review fixture', deviceRuns:[run],
+    script:{ mode:'stress', loop:{count:200}, steps:[{type:'rs232Query'}] } };
+  const protocol = require('../electron/lib/task-protocol-review.cjs');
+  cp.save(root, task);
+  for (let index=1;index<=200;index++) {
+    const step={type:'rs232Query',id:'read',label:'Read',status:'failed',roundIndex:index,error:'READBACK_MISMATCH'};
+    protocol.retain(task,run,step,{transactions:[{commandId:'lango-005',status:'fail',tx:'FE01',ack:'AA00',
+      rx:'CC'+index.toString(16).padStart(4,'0'),expected:'05',actual:'03'}]});
+    run.failedRounds++;
+    cp.recordRound(root,task,run,{index,status:'failed',steps:[step],warnings:[]});
+  }
+  const first=restartHistory(base);
+  const list=await first.get('task-center:history')();
+  assert.equal(list.history[0].stressSummary.failedRounds,200);
+  assert.equal(list.history[0].protocolReview,undefined);
+  let api;
+  const second=restartHistory(base,value=>{api=value;});
+  const cold = api.loadAgentRunReview(id);
+  assert.equal(cold.archive.page({round:200}).transactions[0].rx,'CC00C8');
+  const evidence=await api.getRunEvidence(id);
+  assert.equal(evidence.deviceId,'');
+  assert.match(evidence.text,/"occurrences":200/);
+  assert.match(evidence.text,/"RX":"CC00C8"/);
+  await second.get('task-center:history:clear')();
+  assert.equal(cold.isCurrent(),false);
+  assert.equal(api.loadAgentRunReview(id),null);
+  assert.equal(fs.existsSync(path.join(root,id,cp.JOURNAL)),true,'a recovery artifact must survive clearing history');
+});
+
 test('a cold Agent read selects only terminal saved history without starting recovery or opening artifacts',async t=>{
   const root=directory(t),file=path.join(root,'task-center-history.json');
   const records=['running','cancelled','failed'].map((status,i)=>({id:'task-321-'+i,mode:'stress',status,

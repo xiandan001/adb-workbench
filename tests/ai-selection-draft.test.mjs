@@ -1,13 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AI_DRAFT_KEY, aiSelectionDraft, normalizeAiSelectionDraft, readAiSelectionDraft, saveAiSelectionDraft, restoreAiSelectionDraft } from '../src/shared/aiSelectionDraft.js';
-import { createWorkspaceCase, editWorkspaceCase } from '../src/components/AiWorkspaceState.js';
-import { adoptWorkspaceDefaults, collectedPreviewCanReview } from '../src/components/AiWorkspaceFlow.js';
+import { createWorkspaceCase, editWorkspaceCase, prepareWorkspaceHandoff } from '../src/components/AiWorkspaceState.js';
+import { adoptWorkspaceDefaults, collectedPreviewCanReview, prepareWorkspaceVerification } from '../src/components/AiWorkspaceFlow.js';
 
 const modes = ['diagnose', 'analysis', 'task'];
 const cases = () => Object.fromEntries(modes.map(mode => [mode, createWorkspaceCase(mode, '', `old-${mode}`)]));
 const memory = () => { const values = new Map(); let writes = 0; return { values, get writes() { return writes; }, getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); writes++; } }; };
 const devices = [{ id: 'A', status: 'device' }, { id: 'B', status: 'device' }];
+
+test('legacy protocol-only handoffs keep display labels out of the saved device selection', () => {
+  const current = cases(), storage = memory();
+  current.analysis.deviceId = 'genuine-adb-device';
+  saveAiSelectionDraft(aiSelectionDraft('diagnose', current), storage);
+  const protocol = { id: 'retained-evidence', origin: 'task-run', title: 'RS232 result', question: 'Review failed rounds', deviceId: 'RS232 COM4' };
+  current.analysis = prepareWorkspaceHandoff(current.analysis, protocol);
+  assert.equal(current.analysis.question, protocol.question);
+  assert.equal(current.analysis.handoffId, protocol.id);
+  assert.equal(current.analysis.handoff.deviceId, 'RS232 COM4');
+  saveAiSelectionDraft(aiSelectionDraft('analysis', current), storage);
+  assert.equal(readAiSelectionDraft(storage).cases.analysis.deviceId, 'genuine-adb-device');
+  assert.doesNotMatch(storage.values.get(AI_DRAFT_KEY), /RS232 COM4|Review failed rounds|retained-evidence/);
+  assert.equal(prepareWorkspaceHandoff(cases().analysis, protocol).deviceId, '');
+});
+
+test('verification from an old protocol report asks for a live device instead of treating a label as its identifier', () => {
+  const current = cases();
+  const view = { reportRef: { historyId: 'report' }, report: { preview: { question: 'Original question', targetFingerprint: 'original',
+    handoff: { deviceId: 'RS232 COM4' }, entries: [{ targetKey: 'original', target: 'RS232 COM4' }] }, result: { summary: 'Original summary' } } };
+  const checks = [{ id: 'device_info' }];
+  const prepared = prepareWorkspaceVerification(current.diagnose, view, { checkIds: ['device_info'] }, checks);
+  assert.equal(prepared.reason, '');
+  assert.equal(prepared.state.deviceId, '');
+  assert.deepEqual(prepared.state.contextRef, view.reportRef);
+  assert.doesNotThrow(() => aiSelectionDraft('diagnose', { ...current, diagnose: prepared.state }));
+});
 
 test('automatic draft projection includes selection metadata only, never text/evidence/results/commands/authorization', () => {
   const current = cases(); current.diagnose = { ...current.diagnose, deviceId: 'A', diagnostic: { packageName: 'com.fixture', symptom: 'slow' },

@@ -17,7 +17,8 @@ function harness(t) {
   const ipConnection = { status:'connected',mode:'tcp-server',sessionId:'ip-1',host:'127.0.0.1',port:8192,localPort:8192,peerId:'peer-1',peerHost:'192.0.2.4',peerPort:6001 };
   const context = { module, console, process, Buffer, JSON, setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
     require(name) {
-      if (name === 'electron') return { app: { getPath: () => directory, isPackaged: false } };
+      if (name === 'electron') return { app: { getPath: () => directory, isPackaged: false },
+        dialog: { showSaveDialog: async () => answers.shift() } };
       if (name === './app-context.cjs') return { getMainWindow: () => window, broadcastToAllWindows() {} };
       if (name === './workbench-activity.cjs') return { begin: item => activity.push(item), update() {}, finish() {} };
       if (name === './ai-analysis-handoff.cjs') return { createInternal: async input => { handoffs.push(input); return { handoffId: 'fixture-target-handoff' }; } };
@@ -52,6 +53,139 @@ function harness(t) {
   const event = { sender, senderFrame: sender.mainFrame };
   return { api: module.exports, context, handlers, sender, event, directory, spawned, activity, handoffs, connection, ipConnection, leases, prompts, answers };
 }
+
+test('stress tools read only saved IDs, respect native cancellation and never execute devices or send materials', async t => {
+  const h=harness(t), root=path.join(h.directory,'task-center-recovery');
+  const {fixture}=require('../scripts/bench-stress-review.cjs');
+  const a=fixture(root,0,3),b=fixture(root,1,3);
+  h.context.writeHistory([b,a]);
+  const excel=h.handlers.get('task-center:stress:xlsx'), compare=h.handlers.get('task-center:stress:compare');
+  const args={beforeId:a.id,afterId:b.id}, outsider={...h.event,senderFrame:{}};
+  assert.equal((await compare(outsider,args)).ok,false);
+  assert.equal((await compare(h.event,{...args,beforeId:'../x'})).ok,false);
+  assert.equal((await compare(h.event,args)).result.before.rows,3);
+  const handoff=await h.api.getStressComparison(args);
+  assert.equal(handoff.origin,'task-run');
+  assert.equal(JSON.parse(handoff.text).before.failed,3);
+  assert.doesNotMatch(handoff.text,/AA14|AB11/);
+  const output=path.join(h.directory,'report.xlsx'), input={taskId:a.id,filePath:output};
+  h.answers.push({canceled:true},{filePath:output});
+  assert.equal((await excel(outsider,input)).ok,false);
+  assert.equal((await excel(h.event,input)).cancelled,true);
+  assert.equal(fs.existsSync(output),false);
+  assert.equal((await excel(h.event,input)).rows,3);
+  assert.ok(fs.statSync(output).size>1000);
+  assert.equal(h.spawned.length+h.leases.length+h.handoffs.length,0);
+});
+
+test('history list stays compact; only the owning frame can load a single full run without private protocol records', async t => {
+  const h = harness(t);
+  const task = { id: 'task-2000-ab', scriptName: 'Read-only', mode: 'stress', status: 'success',
+    deviceRuns: [{ deviceId: 'fixture-A', steps: [{ id: 's', output: 'retained step' }] }], logs: [{ message: 'full log' }],
+    protocolReview: { version: 1, transactions: [{ tx: 'AA00' }] } };
+  h.context.writeHistory([task]);
+  const state = await h.handlers.get('task-center:state')();
+  assert.equal(state.history[0].historySummary, true);
+  assert.equal(state.history[0].deviceRuns[0].steps, undefined);
+  const get = h.handlers.get('task-center:history:detail');
+  assert.equal((await get({ ...h.event, senderFrame: {} }, task.id)).ok, false);
+  assert.equal((await get(h.event, { taskId: task.id, file: 'arbitrary' })).ok, false);
+  assert.equal((await get(h.event, 'missing')).ok, false);
+  const result = await get(h.event, task.id);
+  assert.ok(result.ok);
+  assert.equal(result.task.deviceRuns[0].steps[0].output, 'retained step');
+  assert.equal(result.task.logs[0].message, 'full log');
+  assert.equal(result.task.protocolReview, undefined);
+  assert.equal(result.task.historySummary, undefined);
+  await h.handlers.get('task-center:history:clear')();
+  assert.equal((await get(h.event, task.id)).ok, false);
+});
+
+test('protocol retest restores frozen inputs into a separate script, rechecks both peers and requires a new review before dispatch', async t => {
+  const h = harness(t);
+  const { captureRunSnapshot } = require('../electron/lib/task-rerun.cjs');
+  const { createRunComparisonIdentity, writeRunManifest } = require('../electron/lib/task-run-manifest.cjs');
+  const { getTaskReadiness } = await import('../src/shared/taskLibrary.js');
+  const { prepareSavedTaskRun } = await import('../src/shared/taskQuickRun.js');
+  const call = (channel,args) => h.handlers.get('task-center:' + channel)(h.event,args);
+  const action = n => ({id:'lango-042',hex:'FE09584248434D440303' + n.toString(16).padStart(2,'0').toUpperCase() + 'CF'});
+  const script = {id:'source-id',name:'Original',mode:'replay',steps:[
+    {id:'set',type:'rs232Query',rs232CommandId:'lango-042',rs232Command:action(1),
+      rs232Readback:{queryId:'lango-043',format:'byte',rows:[1,50].map(n=>({action:action(n),expected:String(n)}))}},
+    {id:'net',type:'ipControlQuery',ipCommandId:'lango-005'},
+  ]};
+  const saved = await call('scripts:save',{script});
+  assert.ok(saved.ok,saved.error);
+  const source = h.context.normalizeScript(saved.script);
+  const record = {id:'task-12-aa',mode:'replay',status:'failed',scriptName:'Original',artifactDir:path.join(h.directory,'original'),
+    serialTarget:{path:'COM_ORIGINAL',baudRate:115200,serialOnly:true},ipTarget:{protocolOnly:true},...createRunComparisonIdentity(source),
+    protocolReview:{version:1,transactions:[{round:1,targetIndex:0,stepId:'set',role:'readback',medium:'rs232',status:'pass',
+      caseStatus:'fail',commandId:'lango-043',expected:'50',actual:'51',tx:'AA32',ack:'AB25',rx:'AA33'}]},
+    deviceRuns:[{deviceId:'RS232 COM_ORIGINAL',status:'failed',steps:[
+      {id:'set',status:'failed',rs232Cases:[{index:1,status:'pass',format:'byte',expected:'1'},{index:2,status:'fail',format:'byte',expected:'50',actual:'51'}]},
+      {id:'net',status:'failed',error:'timeout'},
+    ]}]};
+  writeRunManifest(record,{rerunSnapshot:await captureRunSnapshot(source)});
+  h.context.writeHistory([record]);
+  for (const name of ['round:review','rerun:protocol-draft']) {
+    assert.equal((await h.handlers.get('task-center:' + name)({...h.event,senderFrame:{}},{ taskId:record.id })).code,'TASK_OWNER');
+  }
+  const review = await call('round:review',{taskId:record.id,direction:'jump',round:1});
+  assert.equal(review.review.rows[0].transactions[0].rx,'AA33');
+  const { createHandoffBroker } = require('../electron/lib/ai-analysis-handoff.cjs');
+  const published = [];
+  h.sender.isDestroyed = () => false;
+  const broker = createHandoffBroker({getOwner:()=>h.sender,publish:(_,payload)=>published.push(payload),
+    readReference:ref=>h.api.getRoundEvidence(ref),
+    freeze:async ({sources}) => ({bytes:512,entries:sources.map(s => ({...s,id:'E1',lineCount:1}))})});
+  t.after(()=>broker.cleanup());
+  const reference = {kind:'task-round',taskId:record.id,round:'1',targetIndex:'0'};
+  await assert.rejects(broker.createFromRenderer({reference:{...reference,tx:'forged'}}));
+  const {handoffId} = await broker.createFromRenderer({reference});
+  const material = await broker.resolveForWorkspace(handoffId);
+  assert.equal(material.provenance.trust,'server-snapshot');
+  assert.equal(material.deviceId,'');
+  assert.match(material.entries[0].text,/AA32.*AB25.*AA33/);
+  assert.equal(published.length,1);
+  assert.deepEqual(Object.keys(published[0]),['handoffId']);
+  await call('scripts:save',{script:{...script,name:'Edited original',steps:[script.steps[1]]}});
+  const preview = await call('rerun:protocol-draft',{taskId:record.id,scope:'failed'});
+  assert.ok(preview.ok,preview.error);
+  const copy = JSON.parse(JSON.stringify(preview.script));
+  assert.notEqual(copy.id,script.id);
+  assert.equal(copy.steps[0].rs232Readback.rows.length,1);
+  assert.equal(copy.steps[0].rs232Command.hex,action(50).hex);
+  assert.ok(getTaskReadiness(copy,[],[]).ready);
+  const resaved = await call('scripts:save',{script:copy});
+  assert.ok(resaved.ok,resaved.error);
+  assert.equal(resaved.scripts.find(s => s.id === script.id).name,'Edited original');
+  const args = prepareSavedTaskRun({script:copy,deviceIds:['irrelevant-android'],devices:[]});
+  assert.deepEqual(args.deviceIds,[]);
+  const check = async () => (await call('preflight',{...args,serialSessionId:h.connection.sessionId})).preflight;
+  const initial = await check();
+  assert.ok(initial.ok,JSON.stringify(initial.issues));
+  assert.equal(initial.rs232Commands.filter(cmd=>cmd.requiresConfirmation).length,1);
+  assert.equal(initial.rs232Commands[0].expected,'50');
+  assert.equal(initial.ipCommands.length,1);
+  const run = preflight => call('run',{...args,serialSessionId:h.connection.sessionId,preflightFingerprint:preflight.fingerprint});
+  h.connection.sessionId = 'replacement';
+  assert.equal((await run(initial)).code,'TASK_PREFLIGHT_CHANGED');
+  const serialChecked = await check();
+  h.ipConnection.peerId = 'new-peer';
+  assert.equal((await run(serialChecked)).code,'TASK_PREFLIGHT_CHANGED');
+  const current = await check();
+  assert.equal((await run(current)).code,'TASK_RS232_CONFIRM_REQUIRED');
+  assert.equal(h.spawned.length,0);
+  assert.equal(h.leases.length,0);
+  const confirm = await check();
+  const result = await call('run',{...args,serialSessionId:h.connection.sessionId,preflightFingerprint:confirm.fingerprint,
+    rs232ReviewId:confirm.rs232ReviewId,confirmedRs232StepIds:confirm.rs232Commands.filter(cmd=>cmd.requiresConfirmation).map(cmd=>cmd.stepId)});
+  assert.ok(result.ok,result.error);
+  assert.equal(h.spawned.length,1);
+  assert.equal(h.spawned[0].serialTarget.path,h.connection.path);
+  assert.equal(h.spawned[0].ipTarget.peerHost,h.ipConnection.peerHost);
+  assert.equal(h.spawned[0].adbPath,'');
+});
 
 test('task IP query requires a fresh reviewed peer, survives step normalization and needs no Android or COM target', async t => {
   const h = harness(t);

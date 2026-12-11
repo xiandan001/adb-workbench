@@ -24,7 +24,7 @@ function WorkspaceRules({ theme }) {
   return <details className={`min-w-0 text-xs ${theme.textMuted}`}>
     <summary className="cursor-pointer">{tr('查看使用规则')}</summary>
     <ol className={`mt-3 list-decimal space-y-1.5 pl-5 text-xs leading-5 ${theme.textMuted}`}>
-      <li>{tr('沿用本软件内置 AI 和会员权益，不需新账号或密钥，不会静默切换服务。')}</li>
+      <li>{tr('本功能沿用卓控台会员权益。可在「AI 工具」切换本应用的 AI 模型。')}</li>
       <li>{tr('三个工作区分别保存状态，设备和证据来源显式选择，不随其他页面切换。')}</li>
       <li>{tr('采集仅在本机完成；发送前可逐项核对脱敏内容，不自动上传其他会话或文件。')}</li>
       <li>{tr('调用有大小与超时限制，不自动重试，也不在后台定时调用 AI；无用量数据时明确显示未知。')}</li>
@@ -63,8 +63,8 @@ function taskDefaultDeviceLabel(target, devices) {
 
 export default function AiWorkspace({ theme, active = true, devices = [], activeDeviceId = '', applicationContext, incomingHandoffId = '', incomingReportRef, onOpenTasks, onOpenRelatedTask, onOpenMembership, membershipActive, showToast, usageTargetRef, modeRequest, onModeChange }) {
   useLocale();
-  const state = useAiWorkspace({ active, devices, activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, onOpenTasks, showToast, modeRequest, onModeChange });
-  const { mode, current, sources, loading, sourceError } = state;
+  const state = useAiWorkspace({ active, devices, activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, onOpenTasks, showToast, modeRequest, onModeChange, membershipActive });
+  const { mode, current, sources, loading, sourceError, entitled, memberEntitled } = state;
   const { summary: draftBudget, retry: retryBudget } = useAiMaterialBudget({ current, mode, active });
   const [toolsMounted, setToolsMounted] = useState(false);
   const toolsRef = useRef(null);
@@ -91,7 +91,6 @@ export default function AiWorkspace({ theme, active = true, devices = [], active
     });
   };
   const dark = isDarkTheme(theme); const busy = Boolean(current.busy || state.reportBusy);
-  const entitled = (membershipActive ?? sources.entitled) === true;
   const online = workspaceDeviceOnline(devices, current.deviceId);
   const onlineDevices = devices.filter(device => device.status === 'device');
   const availableSources = new Set((sources.sources || []).map(source => source.id));
@@ -106,7 +105,7 @@ export default function AiWorkspace({ theme, active = true, devices = [], active
   const button = `inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.secondary}`;
   const primary = `inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.primary}`;
   const busyLabel = {
-    plan: tr('正在生成只读检查计划…'), collect: tr('正在本机采集并脱敏…'), analyze: tr('正在使用内置 AI 分析…'),
+    plan: tr('正在生成只读检查计划…'), collect: tr('正在本机采集并脱敏…'), analyze: tr('正在进行 AI 分析…'),
     generate: tr('正在生成测试任务草案…'), save: tr('正在确认并保存任务…'), cancelling: tr('正在取消…'), compare: tr('正在本机准备对比预览…'), refresh: tr('正在用原材料准备预览…'),
   }[current.busy];
   const { missing, status: readinessStatus } = workspaceReadiness(current, { devices, sources: sources.sources, loading, entitled, reportBusy: state.reportBusy });
@@ -190,7 +189,11 @@ export default function AiWorkspace({ theme, active = true, devices = [], active
     {state.reportError && <p role="alert" className="rounded-lg border border-red-500/25 p-3 text-xs text-red-500">{state.reportError}</p>}
     {state.pendingReport && <div className={`flex items-center gap-3 rounded-xl border p-3 ${theme.card}`}><p className="flex-1 text-xs">{tr('有一份报告等待查看；当前输入和进行中的操作会保留。')}</p><button type="button" disabled={busy || Object.values(state.cases).some(value => value.busy)} onClick={state.acceptPendingReport} className={button}>{tr('打开待查看报告')}</button></div>}
     {(state.pendingHandoff || state.pendingBasket) && <div className={`flex items-center gap-3 rounded-xl border p-3 ${theme.card}`}><p className="flex-1 text-xs">{state.pendingHandoff ? tr('带入新上下文会替换当前输入；已完成报告会保留。') : tr('新材料已加入本地证据篮；应用后保留问题与报告，重新核对预览。')}</p><button type="button" disabled={Boolean(state.reportBusy) || Object.values(state.cases).some(value => value.busy)} onClick={state.pendingHandoff ? state.acceptPendingHandoff : state.refreshBasket} className={button}>{tr('带入等待中的上下文')}</button></div>}
-    {!entitled && !loading && <div className={`flex flex-wrap items-center gap-3 rounded-xl border p-4 ${theme.card}`}><ShieldCheck size={21} className="shrink-0 text-emerald-500" /><p className={`min-w-0 flex-1 text-xs leading-5 ${theme.textMuted}`}>{tr('AI 调用沿用本软件会员权限。请在会员中心确认激活；无需新建 AI 账号。')}</p><button type="button" onClick={() => onOpenMembership?.({ deviceId: current.deviceId, feature: tr('AI 工作区'), capability: 'ai-workspace' })} disabled={!onOpenMembership} className={button}>{tr('打开会员中心')}</button></div>}
+    {!loading && !sourceError && <p className={`break-words text-xs ${sources.modelUnavailable ? 'text-amber-500' : theme.textMuted}`}>
+      {sources.modelUnavailable ? tr('本应用选用的模型不可用，请重新选择或恢复内置 AI。') : sources.externalModel
+        ? tr('当前生效：{0} · {1}', { 0: sources.externalModel.label, 1: sources.externalModel.model }) : tr('本应用 AI：内置 AI')}
+    </p>}
+    {!entitled && !loading && !sources.modelUnavailable && <div className={`flex flex-wrap items-center gap-3 rounded-xl border p-4 ${theme.card}`}><ShieldCheck size={21} className="shrink-0 text-emerald-500" /><p className={`min-w-0 flex-1 text-xs leading-5 ${theme.textMuted}`}>{tr('AI 调用沿用本软件会员权限。请在会员中心确认激活；无需新建 AI 账号。')}</p><button type="button" onClick={() => onOpenMembership?.({ deviceId: current.deviceId, feature: tr('AI 工作区'), capability: 'ai-workspace' })} disabled={!onOpenMembership} className={button}>{tr('打开会员中心')}</button></div>}
     {current.busy && <div role="status" className={`flex items-center gap-2 rounded-lg border p-3 ${theme.card}`}><Loader2 size={16} className="shrink-0 animate-spin text-emerald-500" /><span className={`flex-1 text-xs ${theme.textMuted}`}>{busyLabel}</span>{current.busy !== 'save' && <button type="button" onClick={state.cancel} disabled={current.busy === 'cancelling'} className={button}><Square size={12} />{tr('取消')}</button>}</div>}
     <div id={`ai-workspace-panel-${mode}`} data-ai-preparing={!output || undefined} className="ai-workspace-grid">
       <div className="min-w-0 space-y-4">
@@ -248,7 +251,7 @@ export default function AiWorkspace({ theme, active = true, devices = [], active
           {!materialUnavailable && !(current.preview && mode !== 'task') && !(current.draft || current.savedTask) && (!view || current.preparing) && <div className="space-y-2 border-t border-current/10 pt-3">
             {missing.length > 0 && <p className={`flex flex-wrap items-center gap-2 text-xs leading-5 ${theme.textMuted}`}><span>{missingFields[missing[0]][1]}</span><button type="button" aria-label={`${tr('去补全')} · ${missingFields[missing[0]][0]}`} onClick={() => focusWorkspaceRequiredField(preparingRef.current, missing[0])} className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">{tr('去补全')}<ArrowUpRight size={12} /></button></p>}
             {readinessStatus && !(readinessStatus === 'busy' && current.busy) && <p role="status" className={`text-xs ${theme.textMuted}`}>{readinessMessages[readinessStatus]}</p>}
-            <div className="flex flex-wrap items-center justify-between gap-3"><p className={`inline-flex items-center gap-1.5 text-[11px] ${theme.textMuted}`}><ShieldCheck size={13} />{tr('内置 AI 优先 · 先预览再发送 · 不自动执行')}</p>
+            <div className="flex flex-wrap items-center justify-between gap-3"><p className={`inline-flex items-center gap-1.5 text-[11px] ${theme.textMuted}`}><ShieldCheck size={13} />{tr('先预览再发送 · 不自动执行')}</p>
               {mode === 'task' ? <button type="button" onClick={state.generate} disabled={blocked} className={primary}><Sparkles size={15} />{tr('生成任务草案')}</button>
                 : <button type="button" onClick={state.collectAndReview} disabled={!canCollect} className={primary}><Database size={15} />{mode === 'analysis' ? tr('查看并确认发送') : tr('采集并核对发送')}</button>}
             </div>
@@ -271,7 +274,7 @@ export default function AiWorkspace({ theme, active = true, devices = [], active
           <AiWorkspaceReportActions key={view.reportRef.casebookId || view.reportRef.historyId || view.reportRef.turnId} view={view} state={state} theme={theme} />
           <AiWorkspaceRelated key={view.report.id} view={view} onOpen={onOpenRelatedTask} disabled={busy} theme={theme} active={active} />
         </> : current.result && current.preview && <AiWorkspaceReport key={current.preview.id} preview={current.preview} result={current.result} usage={current.usage} cached={current.cached} busy={current.busy} entitled={entitled} onAnalyze={state.analyze} onRetry={state.retryOriginal} theme={theme} />}
-        {current.draft && <AiWorkspaceTask key={current.draft.id} draft={current.draft} editedDraft={current.draftEdits} onEditDraft={state.editDraft} busy={current.busy} onSave={state.save} usage={current.usage} theme={theme} />}
+        {current.draft && <AiWorkspaceTask key={current.draft.id} draft={current.draft} editedDraft={current.draftEdits} onEditDraft={state.editDraft} busy={current.busy} onSave={memberEntitled ? state.save : undefined} usage={current.usage} theme={theme} />}
         {current.savedTask && <div role="status" className={`space-y-3 rounded-xl border border-emerald-500/30 p-4 ${theme.card}`}><p className="text-sm font-medium">{tr('测试任务已保存，尚未执行。')}</p><p className={`text-xs ${theme.textMuted}`}>{tr('可继续当前分析，或主动打开任务后核对运行。')}</p><button type="button" onClick={state.openSavedTask} disabled={busy} className={primary}>{tr('查看已保存任务')}</button></div>}
         <div ref={usageTargetRef} className="empty:hidden" />
       </div>

@@ -1,6 +1,7 @@
 const { compileQuery } = require('./task-rs232.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { tr } = require('./localization.cjs');
+const { stressPlan } = require('./task-stress-loop.cjs');
 
 const ipStep = step => step?.type === 'ipControlQuery';
 const protocolOnly = steps => steps.some(s => ipStep(s) || s.type === 'rs232Query') &&
@@ -14,17 +15,12 @@ function validateIpPlan(script) {
   const steps = Array.isArray(script?.steps) ? script.steps : [];
   const queries = steps.filter(ipStep);
   if (!queries.length) return [];
-  const count = script.mode === 'stress' ? Number(script.loop?.count ?? 1) : 1;
-  const interval = Number(script.loop?.intervalMs ?? 1000);
-  if (!Number.isSafeInteger(count) || count < 1 || count * queries.length > 100 ||
-      script.mode === 'stress' && (Number(script.loop?.durationMs || 0) !== 0 ||
-      count > 1 && (!Number.isInteger(interval) || interval < 1000 || interval > 60000))) {
-    throw error('TASK_IP_LIMIT', tr('协议任务最多发送 100 条，压测需要固定轮数，多轮间隔为 1–60 秒。'));
-  }
+  const plan = stressPlan(script);
+  if (!plan) throw error('TASK_IP_LIMIT', tr('请核对压测轮数、最长时长和轮次间隔。'));
   return queries.map(step => {
     const cmd = compileQuery(step.ipCommandId);
     if (!cmd || typeof step.id !== 'string' || !step.id || steps.filter(s => s.id === step.id).length !== 1) throw invalid();
-    return { ...cmd, stepId: step.id, attempts: count };
+    return { ...cmd, stepId: step.id, attempts: plan.attempts };
   });
 }
 function checkIpTarget(target, commands) {
@@ -35,7 +31,7 @@ function checkIpTarget(target, commands) {
     const seen = new Set(target.usedKeys || []);
     for (const cmd of commands) {
       const key = wireKey(cmd);
-      if (target.reused || seen.has('*') || seen.has(key) || cmd.attempts > 1) throw udpConflict();
+      if (target.reused || seen.has('*') || seen.has(key) || cmd.attempts !== 1) throw udpConflict();
       seen.add(key);
     }
   }

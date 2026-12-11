@@ -18,7 +18,8 @@ function harness(mode = 'analysis', overrides = {}) {
   const calls = [];
   const current = { ...stateHelpers.createWorkspaceCase(mode, '', 'case-fixture'), question: 'Investigate fixture', text: 'Synthetic material', ...overrides };
   const state = { mode, current, cases: Object.fromEntries(stateHelpers.AI_WORKSPACE_MODES.map(key => [key, key === mode ? current : stateHelpers.createWorkspaceCase(key, '', `fixture-${key}`)])),
-    sources: { entitled: true, sources: [], checks: [{ id: 'device_info', label: 'Identity' }, { id: 'app_process', label: 'Application process' }] }, loading: false, reportBusy: '', history: [], casebook: [],
+    sources: { entitled: true, sources: [], checks: [{ id: 'device_info', label: 'Identity' }, { id: 'app_process', label: 'Application process' }] },
+    entitled: true, memberEntitled: true, loading: false, reportBusy: '', history: [], casebook: [],
   };
   for (const method of ['setMode', 'edit', 'refresh', 'reset', 'collectAndReview', 'analyze', 'retryOriginal', 'generate', 'save', 'refreshBasket', 'toggleBasketItem', 'removeBasketItem', 'clearBasket']) {
     state[method] = value => calls.push({ method, value });

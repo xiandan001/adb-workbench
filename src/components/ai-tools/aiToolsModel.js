@@ -70,13 +70,16 @@ export function providerInput(draft, original) {
   return result;
 }
 export function aiToolsCan(snapshot, command, { restoring = false } = {}) {
+  const free = ['snapshot', 'provider_save', 'provider_remove', 'provider_test', 'provider_probe', 'models_list', 'quota_query',
+    'app_model_get', 'app_model_apply', 'app_model_restore', 'local_accounts_list', 'codex_account_quota', 'codex_account_models', 'claude_account_usage',
+    'chatgpt_status', 'chatgpt_sign_in', 'chatgpt_cancel', 'chatgpt_disconnect', 'chatgpt_remove', 'chatgpt_models', 'chatgpt_apply', 'chatgpt_usage'].includes(command);
   const recovery = ['backups_list', 'backup_preview_restore', 'router_stop', 'resources_backups_list', 'resources_backup_preview_restore',
     'skills_backups_list', 'skills_backup_preview_restore', 'portable_recoveries_list', 'portable_recovery_preview', 'portable_recovery_apply'].includes(command)
     || ['config_apply', 'resources_apply', 'skills_apply'].includes(command) && restoring;
-  return snapshot?.capabilities?.includes(command) === true && (snapshot.membership?.activated === true || recovery);
+  return snapshot?.capabilities?.includes(command) === true && (free || recovery || snapshot.membership?.activated === true);
 }
 export function quotaValue(value) { return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(getLocale(), { maximumFractionDigits: 6 }) : '—'; }
-export function quotaMetricText(provider, value) { return provider.quota?.adapter === 'custom' ? value : tr(value); }
+export function quotaMetricText(provider, value) { return provider?.quota?.adapter === 'custom' ? value : tr(value); }
 export function quotaView(result, providerId) {
   if (!result || result.providerId !== providerId) return { status: 'unavailable', observedAt: null, metrics: [], reason: tr("尚未查询，或当前供应商没有可用的额度配置") };
   if (!['fresh', 'stale', 'unavailable', 'error'].includes(result.status)) return { status: 'unavailable', observedAt: null, metrics: [], reason: tr("额度状态无法识别") };

@@ -8,10 +8,11 @@ import * as flowHelpers from '../src/components/AiWorkspaceFlow.js';
 import * as editingHelpers from '../src/components/AiWorkspaceTaskEditing.js';
 import * as budgetHelpers from '../src/shared/aiMaterialBudget.js';
 
-function harness(overrides = {}) {
+function harness(overrides = {}, { storage } = {}) {
   const slots = []; let cursor = 0;
   let handoffCallback;
   let budgetSubscriber, budgetEffectRan = false;
+  let draftDependencies, draftEffect;
   const calls = []; const clipboard = []; const opened = [];
   const preview = { id: 'synthetic-preview', question: 'synthetic question', entries: [{ id: 'E1', text: '[L1] synthetic', numbered: true }], expiresAt: new Date(Date.now() + 60000).toISOString() };
   const result = { summary: 'synthetic finding', findings: [{ title: 'fixture', detail: 'fixture detail', evidenceIds: ['E1'], citations: [{ evidenceId: 'E1', startLine: 1, endLine: 1 }] }], hypotheses: [], nextSteps: [], limitations: [] };
@@ -38,13 +39,24 @@ function harness(overrides = {}) {
     // Capture the actual private callback without altering its implementation.
     .replace('  return { mode, setMode, cases,', '  captureHandoff(acceptHandoff);\n  return { mode, setMode, cases,');
   const controller = vm.runInNewContext(`${source}\nuseAiWorkspace`, {
-    ...stateHelpers, ...flowHelpers, ...editingHelpers, ...budgetHelpers, crypto: { randomUUID }, window: { electronAPI }, navigator: { clipboard: { writeText: async text => clipboard.push(text) } },
-    tr: text => text, useLocale: () => 'zh-CN', useCallback: fn => fn, useEffect: effect => { if (!budgetEffectRan && effect.toString().includes('onAiWorkspaceMaterialBudget')) { budgetEffectRan = true; effect(); } },
+    ...stateHelpers, ...flowHelpers, ...editingHelpers, ...budgetHelpers, crypto: { randomUUID }, window: { electronAPI, localStorage: storage }, navigator: { clipboard: { writeText: async text => clipboard.push(text) } },
+    tr: text => text, useLocale: () => 'zh-CN', useCallback: fn => fn,
+    useEffect(effect, dependencies) {
+      if (!budgetEffectRan && effect.toString().includes('onAiWorkspaceMaterialBudget')) { budgetEffectRan = true; effect(); }
+      if (storage && effect.toString().includes('saveAiSelectionDraft') && (!draftDependencies || dependencies.some((value, i) => value !== draftDependencies[i]))) {
+        draftDependencies = dependencies; draftEffect = effect;
+      }
+    },
     captureHandoff: callback => { handoffCallback = callback; },
     useState(initial) { const index = cursor++; if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial; return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }]; },
     useRef(initial) { const index = cursor++; if (!(index in slots)) slots[index] = { current: initial }; return slots[index]; },
   });
-  const render = () => { cursor = 0; return controller({ active: true, activeDeviceId: '', showToast() {}, onOpenTasks: id => opened.push(id) }); };
+  const render = (props = {}) => {
+    cursor = 0;
+    const ui = controller({ active: true, activeDeviceId: '', showToast() {}, onOpenTasks: id => opened.push(id), ...props });
+    const effect = draftEffect; draftEffect = null; effect?.();
+    return ui;
+  };
   const complete = async () => { let ui = render(); ui.setMode('analysis'); ui = render(); ui.edit({ question: 'synthetic question', text: 'fixture' }); await render().collect(); await render().analyze(); return render(); };
   return { render, complete, calls, clipboard, opened, preview, turn, emitBudget: value => budgetSubscriber?.(value), get acceptHandoff() { return handoffCallback; } };
 }
@@ -284,6 +296,31 @@ test('handoff queues a different item over an edited draft and sends only the ex
   assert.equal(Object.hasOwn(h.calls.at(-1).args, 'handoffId'), false);
 });
 
+for (const deviceId of ['', 'adb-fixture']) test(`legacy RS232 handoff saves selection and retains the evidence with ${deviceId || 'no selected device'}`, async () => {
+  const stored = new Map();
+  const storage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
+  const cases = Object.fromEntries(stateHelpers.AI_WORKSPACE_MODES.map(mode => [mode, stateHelpers.createWorkspaceCase(mode,
+    mode === 'diagnose' ? 'diagnose-fixture' : mode === 'analysis' ? deviceId : '', `original-${mode}`)]));
+  flowHelpers.saveAiSelectionDraft(flowHelpers.aiSelectionDraft('diagnose', cases), storage);
+  const item = { id: 'legacy-run', origin: 'task-run', deviceId: 'RS232 COM4', title: 'RS232 stress result' };
+  const h = harness({ aiHandoffList: async () => ({ ok: true, basket: { revision: 1, items: [item] } }) }, { storage });
+  assert.equal(h.render().draftNotice, true);
+  const question = 'Read the recorded failure';
+  await h.acceptHandoff({ ...item, basketItem: true, question });
+  h.render(); const ui = h.render();
+  assert.equal(ui.draftPersistenceError, '');
+  assert.equal(ui.current.deviceId, deviceId);
+  assert.equal(ui.current.question, question);
+  assert.deepEqual(Array.from(ui.current.basketItemIds), [item.id]);
+  assert.equal(ui.current.basketItems[0].title, item.title);
+  const saved = flowHelpers.readAiSelectionDraft(storage);
+  assert.equal(saved.mode, 'analysis');
+  assert.equal(saved.cases.analysis.deviceId, deviceId);
+  assert.equal(saved.cases.diagnose.deviceId, 'diagnose-fixture');
+  assert.equal(JSON.stringify(saved).includes(question), false);
+  assert.deepEqual(h.calls.map(call => call.name), ['aiHandoffList']);
+});
+
 test('invalid AI output can reopen final review on a new preview without reading live sources again', async () => {
   let first = true;
   const h = harness({ aiWorkspaceRefreshPreview: async () => ({ ok: true, preview: { ...h.preview, id: 'renewed' } }),
@@ -335,6 +372,23 @@ test('collect-and-review opens the existing final outbound gate only after local
   assert.deepEqual(h.calls.slice(before).map(call => call.name), ['aiWorkspaceCollect', 'aiWorkspaceAnalyze']);
   assert.equal(h.calls.at(-1).args.previewId, h.preview.id); assert.equal(h.render().current.turns.length, 0);
   assert.equal(h.render().current.preview.id, h.preview.id); assert.deepEqual(h.opened, []);
+});
+
+test('an external app model opens analysis review for a nonmember and refresh removes that permission after restoring built-in AI', async () => {
+  let externalModel = { source: 'chatgpt', providerId: 'fixture-account', model: 'fixture-model' };
+  const h = harness({ aiWorkspaceSources: async () => ({ ok: true, entitled: false, externalModel, sources: [], checks: [] }),
+    aiWorkspaceAnalyze: async () => ({ ok: true, cancelled: true }) });
+  const render = () => h.render({ membershipActive: false });
+  await render().refresh();
+  assert.equal(render().entitled, true);
+  assert.equal(render().memberEntitled, false);
+  render().setMode('analysis');
+  render().edit({ question: 'Explicit analysis', text: 'local evidence' });
+  await render().collectAndReview();
+  assert.equal(h.calls.filter(call => call.name === 'aiWorkspaceAnalyze').length, 1);
+  externalModel = null;
+  await render().refresh();
+  assert.equal(render().entitled, false);
 });
 
 test('changing a task device clears an inherited app before generating, without discarding a separately edited requirement', async () => {

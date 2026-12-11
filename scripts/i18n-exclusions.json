@@ -1,5 +1,12 @@
 [
   {
+    "file": "electron/lib/ai-chatgpt-wire.cjs",
+    "id": "1f0afe365e76bf06add705d4",
+    "kind": "machine",
+    "reason": "The OAuth agent_name_hint is the stable application name used for dynamic client registration.",
+    "source": "卓控台"
+  },
+  {
     "file": "src/components/InitialLanguageDialog.jsx",
     "id": "4bb79d431df2b1816810dd57",
     "kind": "raw",

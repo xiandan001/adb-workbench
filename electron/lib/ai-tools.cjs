@@ -2,6 +2,12 @@ const { tr } = require('./localization.cjs');
 const path = require('node:path');
 const { createAiToolsController } = require('./ai-tools-controller.cjs');
 const { createAiToolsStore } = require('./ai-tools-store.cjs');
+const { createAppModelSelection, modelSourceStatus } = require('./ai-app-selection.cjs');
+const { describeAppProvider } = require('./ai-app-provider.cjs');
+const { createLocalAiAccounts } = require('./ai-local-accounts.cjs');
+const { createCodexAccountDetails } = require('./ai-codex-account-details.cjs');
+const { createChatGptSession } = require('./ai-chatgpt-session.cjs');
+const { createChatGptCommands } = require('./ai-chatgpt-commands.cjs');
 const { createAiToolsConfig } = require('./ai-tools-config.cjs');
 const { getAiToolsCatalog } = require('./ai-tools-catalog.cjs');
 const { createAiToolsQuota } = require('./ai-tools-quota.cjs');
@@ -19,9 +25,19 @@ const { requestJson, createAiToolsNetwork } = require('./ai-tools-network.cjs');
 const appMessageDialog = require('./app-message-dialog.cjs');
 
 let controller;
+let appModel;
+function getExternalModelSelection() {
+  try {
+    const target = appModel?.getTarget();
+    if (!target) return null;
+    const { source, providerId, model, revision, destination } = target;
+    return { source, providerId, model, revision, label: destination.name };
+  } catch { return { unavailable: true }; }
+}
+
 function register(ipcMain) {
   const { app, safeStorage, clipboard, dialog, shell } = require('electron');
-  const { getMainWindow } = require('./app-context.cjs');
+  const { getMainWindow, getLogAnalyzerWindow } = require('./app-context.cjs');
   const vip = require('./vip.cjs');
   const directory = path.join(app.getPath('userData'), 'ai-tools');
   const encryption = {
@@ -31,12 +47,31 @@ function register(ipcMain) {
   // Constructors are lazy: no CLI configuration, credential import or quota
   // request is performed when this feature registers or a page opens.
   const store = createAiToolsStore({ directory, ...encryption });
+  const tools = getAiToolsCatalog();
+  const localAccounts = createLocalAiAccounts({ tools: tools.filter(tool => tool.id !== 'codex' && tool.id !== 'claude') });
+  const codexAccount = createCodexAccountDetails();
+  const openChatGpt = url => {
+    const target = new URL(url);
+    if (target.origin === 'https://auth.openai.com' && target.pathname === '/api/accounts/authorize'
+      || target.href === 'https://chatgpt.com/settings/usage') return shell.openExternal(target.href);
+    throw fail('AI_TOOLS_INVALID_REQUEST', tr('AI 工具请求格式无效'));
+  };
+  const chatGpt = createChatGptSession({ directory: path.join(directory, 'chatgpt'), ...encryption, openBrowser: openChatGpt });
+  appModel = createAppModelSelection({
+    directory, getProvider: id => store.getProvider(id, { fresh: true }), describeProvider: describeAppProvider, chatGpt,
+  });
+  const chatGptCommands = createChatGptCommands({
+    session: chatGpt, appModel, openBrowser: openChatGpt, codexAccount,
+    getLocalUsage: profileId => require('./ai-outbound-transport.cjs').getChatGptUsage(profileId),
+    clearLocalUsage: profileId => require('./ai-outbound-transport.cjs').clearChatGptUsage(profileId),
+  });
   const config = createAiToolsConfig({ home: app.getPath('home'), backupDirectory: path.join(directory, 'config-backups'), getProvider: store.getProvider, ...encryption });
   const router = createAiToolsRouter({ directory, ...encryption, getProvider: store.getProvider, saveProvider: store.saveProvider, getMembership: () => vip.getStatusAsync() });
   const probeRequest = createAiToolsNetwork({ timeoutMs: 45000, maxBytes: 128 * 1024 }).requestJson;
   const localProbeRequest = createAiToolsNetwork({ transport: require('node:http').request, allowLoopback: true, timeoutMs: 45000, maxBytes: 128 * 1024 }).requestJson;
   const resources = createAiToolsResources({ directory, home: app.getPath('home'), backupDirectory: path.join(directory, 'resource-backups'), ...encryption });
-  controller = createAiToolsController({ store, config, quota: createAiToolsQuota(), models: createAiToolsModels({ request: requestJson, resolveLocal: router.localModels }), sessions: createAiToolsSessions({ home: app.getPath('home'), directory, ...encryption }),
+  controller = createAiToolsController({ store, appModel, localAccounts, codexAccount, chatGptCommands, config, quota: createAiToolsQuota(), models: createAiToolsModels({ request: requestJson, resolveLocal: router.localModels }), sessions: createAiToolsSessions({ home: app.getPath('home'), directory, ...encryption }),
+    openClaudeUsage: () => shell.openExternal('https://claude.ai/settings/usage'),
     probe: createAiToolsProbe({ request: probeRequest, requestLocal: localProbeRequest, resolveLocal: router.localProbe }),
     confirmProbe: async plan => {
       const answer = await appMessageDialog.ask({ type: 'question', title: tr("测试模型连接"), message: tr("测试 {0} 的模型连接？", { 0: plan.name }),
@@ -57,7 +92,15 @@ function register(ipcMain) {
       return { path: target, ...(saving ? { expectedHash: readSafe(target, undefined, 16 * 1024 * 1024).hash } : {}) };
     },
     router, copyText: text => clipboard.writeText(text),
-    tools: getAiToolsCatalog(), getMembership: () => vip.getStatusAsync(), getOwner: getMainWindow });
+    tools, getMembership: () => vip.getStatusAsync(), getOwner: getMainWindow,
+    onSourceChanged() {
+      const state = modelSourceStatus(getExternalModelSelection());
+      for (const window of [getMainWindow(), getLogAnalyzerWindow()]) {
+        try { if (window && !window.isDestroyed()) window.webContents.send('ai-outbound:sourceChanged', state); }
+        catch { /* A closing window can read the source on its next open. */ }
+      }
+    },
+  });
   controller.register(ipcMain);
 }
 
@@ -69,4 +112,5 @@ function createMigrationService() {
     encrypt: value => safeStorage.encryptString(value), decrypt: bytes => safeStorage.decryptString(bytes) });
 }
 
-module.exports = { register, createMigrationService, reserveForMigration: () => controller?.reserveForMigration() ?? Promise.resolve(() => {}), cleanup: () => controller?.dispose() ?? Promise.resolve() };
+module.exports = { register, createMigrationService, getExternalModelSelection,
+  getAppModelTarget: () => appModel?.getTarget() ?? null, reserveForMigration: () => controller?.reserveForMigration() ?? Promise.resolve(() => {}), cleanup: () => controller?.dispose() ?? Promise.resolve() };

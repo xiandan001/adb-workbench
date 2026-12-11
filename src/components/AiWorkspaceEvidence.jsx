@@ -33,7 +33,7 @@ export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze
     {!compact && <div className="flex items-start gap-3 border-b border-slate-400/15 p-4">
       <FileSearch size={19} className="mt-0.5 shrink-0 text-emerald-500" />
       <div className="min-w-0 flex-1"><h3 className="text-sm font-semibold">{readOnly ? tr('报告中的冻结证据') : tr('发送内容预览')}</h3>
-        <p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{readOnly ? tr('以下内容属于已完成报告，仅供核验，不恢复发送授权。') : tr('仅以下问题和脱敏证据会发送给内置 AI；采集本身不会上传。')}</p>
+        <p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{readOnly ? tr('以下内容属于已完成报告，仅供核验，不恢复发送授权。') : tr('采集在本机完成。请在发送预览中核对以下问题、脱敏证据和接收方。')}</p>
       </div>
       <span className={`shrink-0 text-xs ${theme.textMuted}`}>{tr('{0} 份证据 · {1} KiB', { 0: formatNumber(preview.entries.length), 1: formatNumber((preview.bytes || 0) / 1024, { maximumFractionDigits: 1 }) })}</span>
     </div>}

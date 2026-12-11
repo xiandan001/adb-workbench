@@ -141,6 +141,7 @@ async function createArchive(userData, preferences, appVersion) {
     let data;
     try { data = JSON.parse(raw.toString('utf8')); }
     catch { throw new Error(tr("数据文件损坏，未导出：{0}", { 0: name })); }
+    if (name === 'task-center-history.json') data = require('./task-history-store.cjs').portableHistory(root, data, MAX_FILE_BYTES);
     files.push({ name, data });
   }
   const encoded = archiveBytes({ schemaVersion: 1, appVersion, createdAt: new Date().toISOString(), files, preferences });

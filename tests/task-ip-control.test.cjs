@@ -28,11 +28,13 @@ async function fixture(t, mode, onWrite) {
   return {svc, sent, open, get socket() { return socket; }};
 }
 
-test('read-only IP query compiler never accepts write/custom opcodes and enforces count budget', () => {
+test('read-only IP query compiler rejects write/custom opcodes and accepts ordinary long stress settings', () => {
   assert.equal(cmds[0].hex,'FE08584248434D440208CF');
   for (const id of ['lango-002', '__proto__', 'aaaa', 'custom-sample']) assert.throws(() => validateIpPlan({steps:[{...step,ipCommandId:id}]}));
   assert.throws(() => validateIpPlan({steps:[step,step]}));
-  assert.throws(() => validateIpPlan({...script, mode:'stress',loop:{count:101}}));
+  assert.equal(validateIpPlan({...script, mode:'stress',loop:{count:101,intervalMs:0}})[0].attempts,101);
+  assert.equal(validateIpPlan({...script, mode:'stress',loop:{count:0,durationMs:60000,intervalMs:65000}})[0].attempts,null);
+  assert.throws(() => validateIpPlan({...script,mode:'stress',loop:{count:2.5}}),{code:'TASK_IP_LIMIT'});
   assert.equal(protocolOnly([step,{type:'delay'},{type:'rs232Query'}]), true);
 });
 test('TCP task pins target, accepts early fragmented RX, shows original bytes; no retries or arbitrary payloads', async t => {
@@ -49,6 +51,33 @@ test('TCP task pins target, accepts early fragmented RX, shows original bytes; n
   await assert.rejects(lease.send('q','lango-005'));
   assert.deepEqual(f.sent.map(b=>b.toString('hex')),['fe08584248434d440208cf']);
   lease.release();
+});
+test('TCP fixed-round lease sends 101 checked queries and rejects a further send', async t => {
+  const f = await fixture(t,'tcp-client',socket=>socket.emit('data',valid));
+  const [command] = validateIpPlan({...script,mode:'stress',loop:{count:101,intervalMs:0}});
+  const target = f.svc.taskTarget(), lease = f.svc.reserveTask(target,[command]);
+  for (let i = 0; i < 101; i++) assert.equal((await runIpQuery(lease,step)).status,'pass');
+  await assert.rejects(lease.send(step.id,step.ipCommandId),{code:'TASK_IP_QUERY'});
+  assert.equal(f.sent.length,101);
+  lease.release();
+});
+test('TCP duration-only lease is pinned, validates tickets and never sends after abort or release', async t => {
+  const f = await fixture(t,'tcp-client',socket=>socket.emit('data',valid));
+  const target = f.svc.taskTarget();
+  const command = {...cmds[0],attempts:null};
+  for (const attempts of [undefined,0,-1,Infinity,2.5]) assert.throws(() => f.svc.reserveTask(target,[{...command,attempts}]),{code:'TASK_IP_QUERY'});
+  assert.throws(() => f.svc.reserveTask(target,[command,command]),{code:'TASK_IP_QUERY'});
+  assert.throws(() => f.svc.reserveTask(target,[{...command,hex:'00'}]),{code:'TASK_IP_QUERY'});
+  const lease = f.svc.reserveTask(target,[command]);
+  assert.throws(() => f.svc.reserveTask(target,[command]),{code:'TASK_IP_BUSY'});
+  await assert.rejects(lease.send('other',step.ipCommandId),{code:'TASK_IP_QUERY'});
+  await assert.rejects(lease.send(step.id,'lango-002'),{code:'TASK_IP_QUERY'});
+  for (let i = 0; i < 3; i++) assert.equal((await runIpQuery(lease,step)).status,'pass');
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(lease.send(step.id,step.ipCommandId,controller.signal),{code:'TASK_IP_CHANGED'});
+  lease.release();
+  await assert.rejects(lease.send(step.id,step.ipCommandId),{code:'TASK_IP_CHANGED'});
+  assert.deepEqual(f.sent.map(bytes=>bytes.toString('hex')),Array(3).fill(command.hex.toLowerCase()));
 });
 test('TCP server preflight and lease require the same peer, not just the same listener', async t => {
   const f = await fixture(t,'tcp-server');
@@ -89,6 +118,7 @@ test('UDP success requires one full datagram, duplicate-risk round or tuple reus
   });
   const target = f.svc.taskTarget();
   assert.throws(() => checkIpTarget(target,[{...cmds[0],attempts:2}]),{code:'TASK_IP_UDP_AMBIGUOUS'});
+  assert.throws(() => f.svc.reserveTask(target,[{...cmds[0],attempts:null}]),{code:'TASK_IP_UDP_AMBIGUOUS'});
   const lease = f.svc.reserveTask(target,cmds);
   assert.equal((await runIpQuery(lease,step)).status,'pass');
   assert.equal(f.svc.read().transactions[0].rxRecordId,3);

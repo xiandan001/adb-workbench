@@ -9,7 +9,7 @@ const tool = (name, properties, required = []) => ({
 });
 const tools = [
   tool('test_run_review',
-    {taskId, reviewRef:ref, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:50}}),
+    {taskId, reviewRef:ref, round:{type:'integer',minimum:1}, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:50}}),
   tool('protocol_transaction_review',
     {reviewRef:ref, transactionRef:ref}, ['reviewRef','transactionRef']),
   tool('evidence_context',
@@ -24,6 +24,7 @@ function valid(name, args) {
       !Object.keys(args).every(k=>Object.hasOwn(schema.properties,k)) || !schema.required.every(k=>Object.hasOwn(args,k))) return false;
   for (const k of ['reviewRef','transactionRef','evidenceRef']) if (Object.hasOwn(args,k) && !validRef(args[k])) return false;
   return (!Object.hasOwn(args,'taskId') || typeof args.taskId === 'string' && args.taskId.length <= 128 && /^task-\d+-[a-f\d]{1,32}$/i.test(args.taskId)) &&
+    (!Object.hasOwn(args,'round') || Number.isSafeInteger(args.round) && args.round >= 1) &&
     (!Object.hasOwn(args,'offset') || Number.isSafeInteger(args.offset) && args.offset >= 0 && (!args.offset || !!args.reviewRef)) &&
     (!Object.hasOwn(args,'limit') || Number.isSafeInteger(args.limit) && args.limit >= 1 && args.limit <= 50);
 }
@@ -56,7 +57,7 @@ function createRunReader(loadRun, now = Date.now) {
         }
       }
       const projection = snapshot.projection;
-      const value = name === 'test_run_review' ? projection.review({offset:args.offset ?? 0, limit:args.limit ?? 20})
+      const value = name === 'test_run_review' ? projection.review({offset:args.offset ?? 0, limit:args.limit ?? 20,round:args.round})
         : name === 'protocol_transaction_review' ? projection.transaction(args.transactionRef) : projection.evidence(args.evidenceRef);
       if (!value) return fail('REVIEW_REFERENCE_NOT_FOUND');
       const result = {...value, ok:true, runId:projection.runId, reviewRef:key, expiresAt:snapshot.expiresAt};

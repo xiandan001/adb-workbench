@@ -131,7 +131,8 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
     async createFromRenderer(args) {
       if (!args || Boolean(args.reference) === Boolean(args.view)) throw fail(tr('AI 上下文格式无效或超过大小限制。'));
       if (args.reference) {
-        const shapes = { serial: ['kind', 'workspace', 'sessionId'], 'ip-control': ['kind', 'sessionId'], ssh: ['kind', 'sessionId', 'terminalId'], artifact: ['kind', 'artifactId', 'name'], 'task-run': ['kind', 'taskId'] };
+        const shapes = { serial: ['kind', 'workspace', 'sessionId'], 'ip-control': ['kind', 'sessionId'], ssh: ['kind', 'sessionId', 'terminalId'], artifact: ['kind', 'artifactId', 'name'], 'task-run': ['kind', 'taskId'], 'task-round': ['kind', 'taskId', 'round', 'targetIndex'] };
+        shapes['stress-comparison'] = ['kind','beforeId','afterId'];
         const reference = args.reference, keys = shapes[reference.kind];
         if (!keys || Object.keys(reference).length !== keys.length || keys.some(key => typeof reference[key] !== 'string' || !reference[key] || reference[key].length > (key === 'artifactId' ? 2048 : 512))) throw fail(tr('AI 上下文引用无效。'));
         if (readingReference) throw fail(tr('正在读取一份 AI 来源，请稍后重试。'));
@@ -205,6 +206,8 @@ async function readReference(reference, options) {
   }
   if (reference.kind === 'artifact') return require('./artifact-center.cjs').readAnalysisArtifact(reference.artifactId, reference.name, options);
   if (reference.kind === 'task-run') return require('./task-center.cjs').getRunEvidence(reference.taskId);
+  if (reference.kind === 'stress-comparison') return require('./task-center.cjs').getStressComparison(reference);
+  if (reference.kind === 'task-round') return require('./task-center.cjs').getRoundEvidence(reference);
   throw fail(tr('AI 上下文引用无效。'));
 }
 let broker;

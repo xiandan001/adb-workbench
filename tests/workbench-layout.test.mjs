@@ -19,7 +19,8 @@ test('device grids use available content width and retain original maximum colum
   const app = read('src/App.jsx');
   assert.match(app, /import '\.\/styles\/workbenchLayout\.css'/);
   assert.match(app, /className="workbench-device-list"/);
-  assert.match(app, /className="workbench-history-grid"/);
+  assert.match(app, /<ConnectionHistoryPage entries=\{connectionHistory\}/);
+  assert.match(read('src/components/ConnectionHistoryPage.jsx'), /className="workbench-history-grid"/);
   for (const selector of ['.workbench-device-list', '.workbench-history-grid']) {
     assert.equal(declaration(selector, 'grid-template-columns'), 'minmax(0, 1fr)');
   }
@@ -27,8 +28,9 @@ test('device grids use available content width and retain original maximum colum
   assert.equal(declaration('.workbench-device-grid', 'container'), 'device-grid / inline-size');
   assert.equal(declaration('.workbench-device-list', 'grid-template-columns', 'device-grid (min-width: 1150px)'), 'repeat(2, minmax(0, 1fr))');
   assert.equal(declaration('.workbench-device-list', 'grid-template-columns', '(min-width: 1280px)'), undefined);
-  assert.equal(declaration('.workbench-history-grid', 'grid-template-columns', '(min-width: 640px)'), 'repeat(2, minmax(0, 1fr))');
-  assert.equal(declaration('.workbench-history-grid', 'grid-template-columns', '(min-width: 1024px)'), 'repeat(3, minmax(0, 1fr))');
+  assert.equal(declaration('.workbench-history', 'container'), 'history / inline-size');
+  assert.equal(declaration('.workbench-history-grid', 'grid-template-columns', 'history (min-width: 600px)'), 'repeat(2, minmax(0, 1fr))');
+  assert.equal(declaration('.workbench-history-grid', 'grid-template-columns', 'history (min-width: 920px)'), 'repeat(3, minmax(0, 1fr))');
   assert.equal(declaration('.workbench-device-list', 'gap'), '1.5rem');
   assert.equal(declaration('.workbench-history-grid', 'gap'), '1rem');
   assert.equal(declaration('.workbench-device-list > *', 'min-width'), '0');
@@ -141,7 +143,7 @@ test('long identifiers and translated toolbar content have shrink and wrapping b
   assert.equal(declaration('.workbench-history-address code', 'overflow-wrap'), 'anywhere');
   assert.equal(declaration('.workbench-history-address code', 'user-select'), 'all');
   assert.equal(declaration('.workbench-toolbar-actions', 'flex-wrap'), 'wrap');
-  assert.match(read('src/App.jsx'), /navigator\.clipboard\.writeText\(item\.ip\)/);
+  assert.match(read('src/components/ConnectionHistoryPage.jsx'), /navigator\.clipboard\.writeText\(identifier\)/);
 });
 test('card-owned inspection and danger overlays portal to the viewport while retaining original action callbacks', () => {
   for (const file of ['InspectionPanel.jsx', 'DangerConfirmModal.jsx']) {

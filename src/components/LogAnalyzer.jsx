@@ -9,7 +9,7 @@ import LogMarkers from './LogMarkers';
 import AiOutboundPreviewHost from './AiOutboundPreviewHost';
 import LogFilterHandoff from './LogFilterHandoff';
 import useLogWorksetMemory from '../shared/useLogWorksetMemory';
-import { captureLogMarker, logEntryIdentity, MAX_LOG_MARKERS } from '../shared/logMarkers';
+import { captureLogMarker, logEntryIdentity, markersForSnapshot, MAX_LOG_MARKERS } from '../shared/logMarkers';
 import { appendLogWindow, boundLogWindow, createLogBatchBuffer, LOG_VIEW_LIMIT } from '../shared/logStream';
 // 日志诊断规则库面板
 import DiagnosticRuleLibrary from './DiagnosticRuleLibrary';
@@ -108,7 +108,29 @@ export default function LogAnalyzer({ theme }) {
     input: isDark ? 'border-slate-600 bg-[#2D2F33] text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-700',
     button: { primary: 'bg-emerald-600 text-white hover:bg-emerald-500', secondary: isDark ? 'border-slate-600 bg-[#202124] text-slate-200 hover:bg-[#3E4145]' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50' } }), [isDark]);
   const { status: vipStatus, refresh: refreshVipStatus, acceptVerifiedStatus } = useMembershipStatus();
-  const isVip = canUseMembershipFeature(vipStatus, 'ai-analysis');
+  const [aiSource, setAiSource] = useState(null);
+  const externalAi = aiSource?.external === true;
+  const canUseLogAi = externalAi || canUseMembershipFeature(vipStatus, 'ai-analysis');
+  useEffect(() => {
+    const api = window.electronAPI;
+    let revision = 0;
+    const update = status => setAiSource(status?.ok === true ? status : null);
+    const refresh = async () => {
+      const request = ++revision;
+      let status;
+      try { status = await api?.aiOutboundSource?.(); }
+      catch { /* The sending service still verifies the selected model. */ }
+      if (request === revision) update(status);
+    };
+    const unsubscribe = api?.onAiOutboundSourceChanged?.(status => { revision++; update(status); });
+    window.addEventListener('focus', refresh);
+    void refresh();
+    return () => {
+      revision++;
+      unsubscribe?.();
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
   const canUseMcp = canUseMembershipFeature(vipStatus, 'mcp');
   const [membershipOrigin, setMembershipOrigin] = useState(null);
   const membershipOriginRef = useRef(null);
@@ -1118,8 +1140,7 @@ export default function LogAnalyzer({ theme }) {
     if (!value) throw new Error(tr('日志视图尚未就绪，请稍后再试。'));
     let rows = scope === 'filtered' ? value.filtered : scope === 'issue' ? value.selectedIssue?.context || [] : value.windowRows;
     if (scope === 'loaded' && !value.paused && value.queryBlocked && !rows.length && value.entries.length) rows = value.entries;
-    const ids = new Set(rows.map(row => logEntryIdentity(row, value.deviceId)));
-    const selectedMarkers = scope === 'loaded' ? value.markers : value.markers.filter(marker => ids.has(logEntryIdentity(marker.entry, value.deviceId)));
+    const selectedMarkers = markersForSnapshot(scope, value.markers, rows, value.deviceId);
     const snapshot = freezeLogSessionSnapshot({ ...value, aiTurns: aiTurnsRef.current, aiRevision: aiContentVersionRef.current.revision, entries: rows, markers: selectedMarkers },
       { rows, name: String(value.name || tr('日志快照')).slice(0, 80) });
     snapshot.uiRevision = logDocumentKey({ ...snapshot, documentId: value.documentId });
@@ -1352,9 +1373,9 @@ export default function LogAnalyzer({ theme }) {
     } catch (failure) { if (mountedRef.current && ticket === conversationEpoch.current) { setAiError(failure.message); setSidePanel('analysis'); } }
     return false;
   }
-  // One explicit local selection, the existing built-in IPC and its unchanged final outbound consent.
+  // Send the frozen local selection through the existing outbound preview.
   async function onAiAnalyze(promptOverride, selectedRows, expectedDocumentId, priorScope) {
-    if (!isVip) { showVipBlock(tr('AI 深度分析')); return; }
+    if (!canUseLogAi) { showVipBlock(tr('AI 深度分析')); return; }
     if (aiAnalyzingRef.current || aiPreparing.current || aiStopFlightRef.current || latestDocument.current?.queryBlocked || !conversationReady) return;
     if (expectedDocumentId && expectedDocumentId !== latestDocument.current?.documentId) { setNote(tr('日志来源已变化，操作已取消，请重新核对。')); return; }
     if (aiHistoryReadOnly) { setSidePanel('analysis'); setNote(tr('恢复的 AI 对话为只读；请先选择“开始新的分析”')); return; }
@@ -1487,9 +1508,9 @@ export default function LogAnalyzer({ theme }) {
     } catch (failure) { setDiagnosticError(failure.message); }
   }
 
-  // Semantic search remains explicit and uses the existing built-in consent-protected service.
+  // Semantic search uses the existing outbound preview.
   async function onSmartSearch() {
-    if (!isVip) { showVipBlock(tr('AI 智能搜索')); return; }
+    if (!canUseLogAi) { showVipBlock(tr('AI 智能搜索')); return; }
     if (!smartSearchQuery.trim() || smartSearchingRef.current || queryBlocked || !filtered.length) return;
     const token = ++searchSessionRef.current; setSearchViewId(token);
     const request = smartRequestRef.current;
@@ -1622,7 +1643,7 @@ export default function LogAnalyzer({ theme }) {
         markerControls={<LogMarkers portalDialog returnFocus={returnToSessions} disabled={sourceTransitionBusy || Boolean(close.request)} markers={markers} onChange={setMarkers} draft={markerDraft} onDismissDraft={() => setMarkerDraft(null)} isDark={isDark} onLocate={locateMarker} />}
         text={filterTextInput} onText={changeText} smartQuery={smartSearchQuery} onSmartQuery={setSmartSearchQuery}
         onSmartSearch={onSmartSearch} onSmartStop={() => onSmartSearchStop().catch(failure => { setNote(failure.message); setNoteType('error'); })}
-        smartSearching={smartSearching} smartResult={smartSearchResult} onSmartClear={onSmartSearchClear} isVip={isVip}
+        smartSearching={smartSearching} smartResult={smartSearchResult} onSmartClear={onSmartSearchClear} isVip={canUseLogAi || smartSearching}
         onAnalyze={() => onAiAnalyze()} onStopAnalyze={() => onAiStop().catch(failure => setAiError(failure.message))}
         analysisPending={analysisBlocked} historyReadOnly={aiHistoryReadOnly}
         panelOpen={aiPanelOpen} onPanelToggle={() => toggleSidePanel('analysis')}
@@ -1899,6 +1920,10 @@ export default function LogAnalyzer({ theme }) {
             </div>
 
             {/* AI Content Area */}
+            {aiSource && <p className={`shrink-0 break-words px-4 pt-2 text-xs ${aiSource.unavailable ? 'text-amber-500' : isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+              {aiSource.unavailable ? tr('本应用选用的模型不可用，请重新选择或恢复内置 AI。') : aiSource.modelSource
+                ? tr('当前生效：{0} · {1}', { 0: aiSource.modelSource.label, 1: aiSource.modelSource.model }) : tr('本应用 AI：内置 AI')}
+            </p>}
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="px-4 py-3">
               {analysisScope && <div className="mb-3"><LogInlineAnalysisScope scope={analysisScope} isDark={isDark} expanded={viewPreferences.view.scopeExpanded} onExpandedChange={value => setViewField('scopeExpanded', value)} /></div>}

@@ -34,13 +34,13 @@ function columnAt(line, cols, offset, end, reuseCell) {
   return limit;
 }
 
-function coordinatesAt(buffer, group, cols, offset, end, reuseCell) {
+function coordinatesAt(buffer, group, cols, offset, end, reuseCell, baseRow) {
   const { offsets } = group;
   // A start at a wrap boundary is in the next row. An end at that
   // boundary stays on the preceding row so it never highlights padding.
   const rowOffset = lowerBound(offsets.length - 1,
     i => end ? offsets[i + 1] < offset : offsets[i + 1] <= offset);
-  const row = group.row + rowOffset;
+  const row = group.row + rowOffset - baseRow;
   const line = buffer.getLine(row);
   return line ? { row, col: columnAt(line, cols, offset - offsets[rowOffset], end, reuseCell) } : null;
 }
@@ -70,15 +70,18 @@ function logicalLine(buffer, row, cols) {
   return { text: chunks.join(''), offsets, nextRow: row };
 }
 
-/** Literal, case-insensitive search of the current visible/retained xterm buffer. */
-export function buildSerialSearchIndex(term, query) {
+/** Closed rows use absolute row and match numbers, so a scroll never renumbers the retained lines. */
+export function createSerialSearchIndex(term, query) {
   const buffer = term.buffer?.active;
   const cols = term.cols;
   if (!buffer || !Number.isInteger(cols) || cols < 1 || typeof query !== 'string' || !query.trim()) return EMPTY;
   const groups = [];
-  let count = 0;
+  let baseRow = 0, preceding = 0, scanned = 0;
   const pattern = literalPattern(query);
-  for (let row = 0; row < buffer.length;) {
+  const endOf = group => group.preceding + group.matches.length / 2;
+  const count = () => groups.length ? endOf(groups.at(-1)) - preceding : 0;
+
+  function scanLine(row, prepend = false) {
     const { text, offsets, nextRow } = logicalLine(buffer, row, cols);
     const matches = [];
     pattern.lastIndex = 0;
@@ -87,19 +90,53 @@ export function buildSerialSearchIndex(term, query) {
     if (matches.length) {
       // Keep compact pairs of UTF-16 offsets, not decorations, DOM nodes
       // or duplicated text. Number of pairs is bounded by retained cells.
-      groups.push({ row, nextRow, offsets, textLength: text.length, preceding: count, matches: Uint32Array.from(matches) });
-      count += matches.length / 2;
+      if (prepend) preceding -= matches.length / 2;
+      const group = { row: baseRow + row, nextRow: baseRow + nextRow, offsets, textLength: text.length,
+        preceding: prepend ? preceding : preceding + count(), matches: Uint32Array.from(matches) };
+      if (prepend) groups.unshift(group); else groups.push(group);
     }
-    row = Math.max(row + 1, nextRow);
+    return Math.max(row + 1, nextRow);
   }
+
+  function rescanFrom(row, trimmed) {
+    baseRow += trimmed;
+    groups.length = lowerBound(groups.length, i => groups[i].nextRow <= baseRow + row);
+    if (trimmed) {
+      groups.splice(0, lowerBound(groups.length, i => groups[i].row < baseRow));
+      preceding = groups[0]?.preceding || 0;
+      // A match can straddle the evicted boundary, even for a literal search.
+      if (row > 0 && buffer.getLine(0)?.isWrapped) scanLine(0, true);
+    }
+    scanned = row;
+  }
+
+  function scan(maxRows = Infinity) {
+    const stop = Math.min(buffer.length, scanned + maxRows);
+    while (scanned < stop) scanned = scanLine(scanned);
+    return scanned >= buffer.length;
+  }
+
+  function anchor() {
+    if (!Number.isInteger(buffer.baseY) || !Number.isInteger(buffer.cursorY) ||
+        buffer.type !== 'normal' || !term.registerMarker) return null;
+    // Every screen row can be rewritten by cursor controls. Include the preceding
+    // logical line as well: it may be joined to the screen by a wrap.
+    let row = Math.min(scanned, Math.max(0, buffer.baseY - 1));
+    while (row > 0 && buffer.getLine(row)?.isWrapped) row--;
+    const marker = term.registerMarker(row - buffer.baseY - buffer.cursorY);
+    if (!marker) return null;
+    return { marker, row };
+  }
+
   const reuseCell = buffer.getNullCell?.();
 
   function at(index) {
-    if (!Number.isInteger(index) || index < 1 || index > count) return null;
-    const group = groups[lowerBound(groups.length, i => groups[i].preceding + groups[i].matches.length / 2 < index)];
+    if (!Number.isInteger(index) || index < 1 || index > count()) return null;
+    index += preceding;
+    const group = groups[lowerBound(groups.length, i => endOf(groups[i]) < index)];
     const local = (index - group.preceding - 1) * 2;
-    const start = coordinatesAt(buffer, group, cols, group.matches[local], false, reuseCell);
-    const end = coordinatesAt(buffer, group, cols, group.matches[local + 1], true, reuseCell);
+    const start = coordinatesAt(buffer, group, cols, group.matches[local], false, reuseCell, baseRow);
+    const end = coordinatesAt(buffer, group, cols, group.matches[local + 1], true, reuseCell, baseRow);
     if (!start || !end) return null;
     return { ...start, length: Math.max(1, (end.row - start.row) * cols + end.col - start.col) };
   }
@@ -107,18 +144,25 @@ export function buildSerialSearchIndex(term, query) {
   function ordinalAt(position) {
     const { x, y } = position || {};
     if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= cols || y < 0) return 0;
-    const group = groups[lowerBound(groups.length, i => groups[i].nextRow <= y)];
-    if (!group || y < group.row) return 0;
+    const group = groups[lowerBound(groups.length, i => groups[i].nextRow <= y + baseRow)];
+    if (!group || y + baseRow < group.row) return 0;
     const line = buffer.getLine(y);
     if (!line || x >= line.length) return 0;
-    const rowOffset = y - group.row;
+    const rowOffset = y + baseRow - group.row;
     const rowLimit = group.offsets[rowOffset + 1] ?? group.textLength;
     let offset = group.offsets[rowOffset];
     for (let col = 0; col < x; col++) offset += cellTextLength(line.getCell(col, reuseCell));
     const len = cellTextLength(line.getCell(x, reuseCell));
     const local = lowerBound(group.matches.length / 2, i => group.matches[i * 2] < offset);
-    return group.matches[local * 2] < Math.min(rowLimit, offset + len) ? group.preceding + local + 1 : 0;
+    return group.matches[local * 2] < Math.min(rowLimit, offset + len) ? group.preceding - preceding + local + 1 : 0;
   }
 
-  return { count, at, ordinalAt };
+  return { get count() { return count(); }, at, ordinalAt, scan, anchor, rescanFrom };
+}
+
+/** Literal, case-insensitive search of the current visible/retained xterm buffer. */
+export function buildSerialSearchIndex(term, query) {
+  const index = createSerialSearchIndex(term, query);
+  index.scan?.();
+  return index;
 }

@@ -64,12 +64,12 @@ test('controlled scope preference survives stream and locale refresh without exp
   h.setProps({ scope: { ...scope } }); h.setLocale('ja-JP'); await h.drain(); assert.equal(button(h, '范围说明').props['aria-expanded'], false); assert.deepEqual(h.calls, []);
   const restarted = componentHarness('LogInlineAnalysisScope.jsx', 'LogInlineAnalysisScope', { scope, expanded: saved }); t.after(restarted.dispose); await restarted.drain(); assert.equal(button(restarted, '范围说明').props['aria-expanded'], false);
 });
-function outboundFixture(props = {}) {
+function outboundFixture(props = {}, destination = null) {
   let pending = [{ id: 'preview-1', title: 'Frozen batch', requestCount: 2, bytes: 200, estimatedInputTokens: 30, redactions: 0 }];
   const operations = [{ id: 'op-1', title: 'Analysis', stage: 'map', status: 'running', usage: {} }];
   const h = componentHarness('AiOutboundPreviewHost.jsx', 'AiOutboundPreviewHost', props, {
     aiOutboundList: async () => ({ ok: true, pending, operations }),
-    aiOutboundGet: async ({ index }) => ({ ok: true, preview: { id: 'preview-1', selectedRequest: { bytes: 100, parameters: { stream: true, thinking: false }, messages: [{ role: 'user', content: 'exact frozen request ' + index }] } } }),
+    aiOutboundGet: async ({ index }) => ({ ok: true, preview: { id: 'preview-1', destination, selectedRequest: { bytes: 100, parameters: { stream: true, thinking: false }, messages: [{ role: 'user', content: 'exact frozen request ' + index }] } } }),
     aiOutboundDecide: async () => { pending = []; return { ok: true }; },
   }); return h;
 }
@@ -154,7 +154,12 @@ test('floating AI usage expires each terminal result without losing active opera
 });
 
 test('usage folding, docking, fullscreen targets and refresh never reset explicit preview visits or authorize a send', async t => {
-  let h; const writes = []; h = outboundFixture({ usagePlacement: 'inline', usageTarget: { id: 'panel' }, usageExpanded: false, onUsageExpandedChange(value) { writes.push(value); h.setProps({ usageExpanded: value }); } }); t.after(h.dispose); await h.drain();
+  let h;
+  const writes = [];
+  const destination = { name: 'Fixture provider', host: 'api.example.test', model: 'fixture-model', protocol: 'openai-responses' };
+  h = outboundFixture({ usagePlacement: 'inline', usageTarget: { id: 'panel' }, usageExpanded: false, onUsageExpandedChange(value) { writes.push(value); h.setProps({ usageExpanded: value }); } }, destination);
+  t.after(h.dispose); await h.drain();
+  assert.match(text(h.tree()), /Fixture provider.*api\.example\.test.*fixture-model/);
   const send = () => button(h, '明确发送本批次'), checkbox = () => find(h.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
   await send().props.onClick(); await h.drain(); assert.equal(h.calls.filter(call => call.method === 'aiOutboundDecide').length, 0); assert.equal(checkbox().props.disabled, true);
   button(h, '下一个请求').props.onClick(); await h.drain(); assert.equal(checkbox().props.disabled, false); checkbox().props.onChange({ target: { checked: true } }); await h.drain(); assert.equal(send().props.disabled, false);
@@ -165,9 +170,12 @@ test('usage folding, docking, fullscreen targets and refresh never reset explici
 });
 test('actual log-window props persist only fold flags and keep exactly one consent host plus an in-flow slot', () => {
   const source = fs.readFileSync(new URL('../src/components/LogAnalyzer.jsx', import.meta.url), 'utf8'), nodes = [];
-  traverseModule.default(parse(source, { sourceType: 'module', plugins: ['jsx'] }), { JSXOpeningElement({ node }) { if (['LogInlineAnalysisScope', 'AiOutboundPreviewHost'].includes(node.name.name)) nodes.push(node); } });
+  traverseModule.default(parse(source, { sourceType: 'module', plugins: ['jsx'] }), { JSXOpeningElement({ node }) { if (['LogInlineAnalysisScope', 'AiOutboundPreviewHost', 'LogWorkbenchToolbar'].includes(node.name.name)) nodes.push(node); } });
   const scopeNode = nodes.find(node => node.name.name === 'LogInlineAnalysisScope'), hosts = nodes.filter(node => node.name.name === 'AiOutboundPreviewHost'); assert.equal(hosts.length, 1);
   const expression = (node, name) => { const attribute = node.attributes.find(item => item.name?.name === name); assert.ok(attribute, name); return source.slice(attribute.value.expression.start, attribute.value.expression.end); };
+  const toolbar = nodes.find(node => node.name.name === 'LogWorkbenchToolbar');
+  assert.equal(vm.runInNewContext(expression(toolbar, 'isVip'), { canUseLogAi: false, smartSearching: true }), true, 'Keep Stop accessible while the captured search finishes');
+  assert.equal(vm.runInNewContext(expression(toolbar, 'isVip'), { canUseLogAi: false, smartSearching: false }), false, 'Hide selection when neither external AI nor VIP is available');
   const writes = [], context = { setViewField: (key, value) => writes.push({ key, value }) };
   vm.runInNewContext('(' + expression(scopeNode, 'onExpandedChange') + ')', context)(false); vm.runInNewContext('(' + expression(hosts[0], 'onUsageExpandedChange') + ')', context)(true);
   assert.deepEqual(writes, [{ key: 'scopeExpanded', value: false }, { key: 'usageExpanded', value: true }]); assert.match(expression(scopeNode, 'expanded'), /viewPreferences.view.scopeExpanded/); assert.match(expression(hosts[0], 'usageExpanded'), /viewPreferences.view.usageExpanded/);

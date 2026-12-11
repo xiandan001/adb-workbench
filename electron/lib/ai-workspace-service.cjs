@@ -36,7 +36,7 @@ function targetKey(entries, deviceId) {
   return keys.length === entries.length && new Set(keys).size === 1 ? keys[0] : null;
 }
 function createAiWorkspaceService({ client, batchClient, evidence, membership, saveTask, confirmSave, history, casebook,
-  processor = computeWorkspaceJob, resolveHandoff, resolveBasket, resolveTaskTargets, activity,
+  processor = computeWorkspaceJob, resolveHandoff, resolveBasket, resolveTaskTargets, activity, getExternalModelSelection = () => null,
   onMaterialBudget = () => {},
   confirmDelete = async () => false, exportReport = async () => ({ cancelled: true }), now = Date.now }) {
   const cases = new Map();
@@ -82,6 +82,23 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     const status = await membership();
     if (!canUseMembershipFeature(status, 'ai-workspace')) throw fail('AI_MEMBERSHIP', tr('此功能使用现有会员权益，请先在会员中心激活。'));
   }
+  async function selectedModel({ forDisplay = false } = {}) {
+    const choice = await getExternalModelSelection();
+    if (choice?.unavailable) {
+      if (forDisplay) return { unavailable: true };
+      throw fail('AI_TOOLS_APP_MODEL_UNAVAILABLE', tr('应用内模型不可用，请在模型供应商中重新选择，或恢复内置模型'));
+    }
+    if (!choice || !['api', 'chatgpt'].includes(choice.source)
+      || typeof choice.providerId !== 'string' || !choice.providerId || typeof choice.model !== 'string' || !choice.model) return null;
+    return { source: choice.source, providerId: choice.providerId, model: choice.model,
+      ...(choice.revision && { revision: choice.revision }), ...(choice.label && { label: choice.label }) };
+  }
+  const modelKey = choice => choice ? JSON.stringify([choice.source, choice.providerId, choice.model, choice.revision]) : null;
+  async function verifyModel(expected, assertCurrent) {
+    const actual = await selectedModel();
+    assertCurrent();
+    if (modelKey(actual) !== modelKey(expected)) throw fail('AI_SEND_CHANGED', tr('AI 请求已发生变化，请重新核对后发送。'));
+  }
   async function operate(args, action, { existingOnly = false, stage } = {}) {
     const state = getCase(args.caseId, existingOnly);
     if (state.operation) throw fail('AI_BUSY', tr('当前会话仍在处理中，请等待或取消。'));
@@ -93,24 +110,27 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     };
     try {
       activityId = activity?.begin({ id: randomUUID(), kind: 'ai', title: tr('AI 工作区'), deviceId: args.deviceId || '',
-        stage: stage || (args.goal ? tr('正在生成测试任务草案…') : args.draftId ? tr('正在确认并保存任务…') : args.previewId ? tr('正在使用内置 AI 分析…') : tr('正在本机采集并脱敏…')),
+        stage: stage || (args.goal ? tr('正在生成测试任务草案…') : args.draftId ? tr('正在确认并保存任务…') : args.previewId ? tr('正在进行 AI 分析…') : tr('正在本机采集并脱敏…')),
         target: { page: 'ai-workspace', id: args.caseId }, cancel: () => controller.abort() });
       const result = await action(state, controller.signal, assertCurrent); if (activityId) activity.finish(activityId, { status: result?.cancelled ? 'cancelled' : 'completed' }); return result;
     }
     catch (error) { if (activityId) activity.finish(activityId, { status: error.code === 'CANCELLED' || controller.signal.aborted ? 'cancelled' : 'failed', detail: error.safe ? error.message : tr('AI 本机后台操作未完成，请重试。') }); throw error; }
     finally { if (state.operation === controller) state.operation = null; state.touched = now(); releaseUnused(); }
   }
-  async function infer(prompt, payload, signal, assertCurrent, prepared) {
-    await entitled(); assertCurrent();
+  async function infer(prompt, payload, signal, assertCurrent, prepared, selected) {
+    const externalModel = selected === undefined ? await selectedModel() : selected;
+    if (selected === undefined && !externalModel) await entitled();
+    assertCurrent();
     if (activeAi >= 2) throw fail('AI_CONCURRENCY', tr('已有两个 AI 请求正在运行，请稍后重试。'));
     const request = prepared || await process('request', { prompt, payload, locale: getLocale() }, signal);
     assertCurrent();
     if (activeAi >= 2) throw fail('AI_CONCURRENCY', tr('已有两个 AI 请求正在运行，请稍后重试。'));
     activeAi++;
     try {
-      const result = await client({ systemPrompt: prompt, userContent: request.content, signal, maxTokens: 3000 });
+      const result = await client({ systemPrompt: prompt, userContent: request.content, signal, maxTokens: 3000, externalModel });
       assertCurrent();
       if (!result.ok) throw fail(result.code === 'cancelled' ? 'CANCELLED' : result.code || 'AI_REQUEST', result.error || tr('AI 请求未完成，请稍后手动重试。'));
+      if (selected === undefined) await verifyModel(externalModel, assertCurrent);
       return result;
     } finally { activeAi--; }
   }
@@ -142,11 +162,11 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     try { return await process('analysis', { text, entries, comparison }, signal); }
     catch (error) {
       if (error?.code !== 'invalid_output') throw error;
-      throw fail('invalid_output', tr('内置 AI 未返回符合格式的分析结果。本次材料已保留，可重新核对并确认发送。'));
+      throw fail('invalid_output', tr('AI 未返回符合格式的分析结果。本次材料已保留，可重新核对并确认发送。'));
     }
   }
-  async function inferPlanned(initial, prompt, payload, preview, validationEntries, signal, assertCurrent) {
-    await entitled(); assertCurrent();
+  async function inferPlanned(initial, prompt, payload, preview, validationEntries, signal, assertCurrent, externalModel) {
+    assertCurrent();
     if (activeAi >= 2) throw fail('AI_CONCURRENCY', tr('已有两个 AI 请求正在运行，请稍后重试。'));
     activeAi++; let planned = initial, count = 0, levels = 0;
     let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
@@ -158,11 +178,13 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
         const partialResults = [];
         try {
           for (let start = 0; start < planned.requests.length; start += 16) {
-            assertCurrent(); await entitled(); assertCurrent();
+            assertCurrent();
+            if (!externalModel) await entitled();
+            await verifyModel(externalModel, assertCurrent);
             const requests = planned.requests.slice(start, start + 16);
             const answers = [];
-            if (batchClient) answers.push(...await batchClient(requests, { signal }));
-            else for (const request of requests) { assertCurrent(); answers.push(await client({ ...request, signal })); }
+            if (batchClient) answers.push(...await batchClient(requests, { signal, externalModel }));
+            else for (const request of requests) { assertCurrent(); answers.push(await client({ ...request, signal, externalModel })); }
             assertCurrent();
             if (answers.length !== requests.length) throw fail('AI_CONTEXT_INCOMPLETE', tr('AI 分块结果不完整，未生成最终结论。'));
             for (let index = 0; index < answers.length; index++) {
@@ -184,10 +206,17 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
   }
   const methods = {
     async sources(args = {}) {
-      const status = await membership();
+      const selection = await selectedModel({ forDisplay: true });
+      const externalModel = selection && !selection.unavailable ? { source: selection.source, model: selection.model,
+        ...(selection.label && { label: selection.label }) } : null;
+      const status = await Promise.resolve().then(membership).catch(error => {
+        if (!externalModel) throw error;
+        return null;
+      });
       const platform = devicePlatform(args.deviceId);
       const capabilities = platform === 'harmony' ? require('./device-registry.cjs').resolveDeviceRef(args.deviceId, { allowOffline: true }).capabilities : undefined;
-      return { sources: evidence.list(), checks: checks(platform, capabilities), platform, diagnosticPresets: diagnosticPresets(), entitled: canUseMembershipFeature(status, 'ai-workspace') };
+      return { sources: evidence.list(), checks: checks(platform, capabilities), platform, diagnosticPresets: diagnosticPresets(),
+        entitled: canUseMembershipFeature(status, 'ai-workspace'), externalModel, modelUnavailable: Boolean(selection?.unavailable) };
     },
     plan: args => operate(args, async (state, signal, assertCurrent) => {
       const question = shortText(args.question);
@@ -269,6 +298,8 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
     analyze: args => operate(args, async (state, signal, assertCurrent) => {
       const preview = state.preview;
       if (args.consent !== true || !preview || args.previewId !== preview.id || now() >= Date.parse(preview.expiresAt)) throw fail('AI_PREVIEW_EXPIRED', tr('请重新生成并确认证据预览后再分析。'));
+      const externalModel = await selectedModel(), target = modelKey(externalModel);
+      assertCurrent();
       if (preview.basketRevision !== undefined) await selectedBasket(preview.basketRevision, preview.basketItemIds, signal);
       const unavailableChecks = new Set(preview.entries.filter(entry => entry.unavailable).map(entry => entry.evidenceKind?.split(':').at(-1)));
       const availableVerificationChecks = checks().map(check => check.id).filter(id => !unavailableChecks.has(id) && (preview.diagnostic?.packageName || !APP_CHECKS.includes(id)));
@@ -278,26 +309,27 @@ function createAiWorkspaceService({ client, batchClient, evidence, membership, s
       const analysisPrompt = promptForPlatform('analysis', preview.platform === 'harmony' ? 'harmony' : 'android') + (preview.platform === 'mixed' ? ' Evidence contains multiple platforms; never assume Android and Harmony tools or metrics are interchangeable.' : '') + ' Entries marked unavailable document a missing check, not a healthy app or proven fault. A caseReview is a human review only for its stated package/version, never proof for this run. State applicability gaps explicitly. A chunkRange covers only part of the retained evidence: cite its frozen numeric startLine and endLine without renumbering, never outside the supplied range. Partial results are unverified observations, not new source evidence. You may add optional verificationChecks (at most 6): each has exactly title (<=200 characters), checkIds (1-3 unique identifiers selected ONLY from the following host allowlist), expectedObservation (<=1000 characters). These are human-reviewed read-only checks, not actions or commands; no deviceId, package or command fields. Explain what observation would support or weaken a hypothesis, never promise a successful check proves a fix. If no relevant available check exists omit verificationChecks. Allowed check identifiers: ' + JSON.stringify(availableVerificationChecks);
       const locale = getLocale(), prepared = await process('request-plan', { prompt: analysisPrompt, payload, locale }, signal), key = prepared.key;
       const validationEntries = preview.entries.map(entry => ({ id: entry.id, lineCount: entry.lineCount ?? entry.text.split('\n').length }));
-      await entitled(); assertCurrent();
-      if (state.cache?.key === key && now() - state.cache.at < 5 * 60 * 1000) return { ...state.cache.value, cached: true };
+      if (!externalModel) await entitled();
+      await verifyModel(externalModel, assertCurrent);
+      if (state.cache?.key === key && state.cache.target === target && now() - state.cache.at < 5 * 60 * 1000) return { ...state.cache.value, cached: true };
       try { onMaterialBudget({ caseId: args.caseId, previewId: preview.id, sourceBytes: prepared.sourceBytes,
         requestCount: prepared.requests.length, initialBatchCount: Math.ceil(prepared.requests.length / 16),
         needsSummary: prepared.kind === 'map', estimated: true }); } catch { /* Budget presentation cannot authorize or replace an AI operation. */ }
       const answer = await withLocale(locale, () => prepared.kind === 'single'
-        ? infer(analysisPrompt, payload, signal, assertCurrent, { content: prepared.requests[0].userContent, key })
-        : inferPlanned(prepared, analysisPrompt, payload, preview, validationEntries, signal, assertCurrent));
+        ? infer(analysisPrompt, payload, signal, assertCurrent, { content: prepared.requests[0].userContent, key }, externalModel)
+        : inferPlanned(prepared, analysisPrompt, payload, preview, validationEntries, signal, assertCurrent, externalModel));
       const result = await parseAnalysisReply(answer.text, validationEntries, preview.comparison, signal);
       if (result.verificationChecks) {
         const available = result.verificationChecks.filter(card => card.checkIds.every(id => availableVerificationChecks.includes(id)));
         if (available.length !== result.verificationChecks.length) result.limitations = [...result.limitations.slice(0, 11), tr('部分验证建议缺少应用目标，未提供准备操作。')];
         result.verificationChecks = available;
       }
-      assertCurrent();
+      await verifyModel(externalModel, assertCurrent);
       const turn = { id: randomUUID(), kind: preview.comparison ? 'comparison' : preview.context ? 'followup' : 'analysis',
         createdAt: new Date(now()).toISOString(), preview, result, usage: answer.usage ?? null };
       state.turns.push(turn); if (state.turns.length > limits.turns) state.turns.shift();
       const value = { result, usage: answer.usage, turn };
-      state.cache = { key, value, at: now() };
+      state.cache = { key, target, value, at: now() };
       return { ...value, cached: false };
     }),
     generateTask: args => operate(args, async (state, signal, assertCurrent) => {

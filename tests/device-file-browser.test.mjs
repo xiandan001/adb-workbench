@@ -5,8 +5,9 @@ import test from 'node:test';
 import * as icons from 'lucide-react';
 import { transformWithOxc } from 'vite';
 
-const source = readFileSync(new URL('../src/components/DeviceFileBrowser.jsx', import.meta.url), 'utf8')
-  .replace(/^import .+;\n/gm, '').replace('export default function', 'function');
+const source = ['WindowedDeviceList', 'DeviceFileBrowser'].map(name =>
+  readFileSync(new URL(`../src/components/${name}.jsx`, import.meta.url), 'utf8')
+    .replace(/^import .+;\n/gm, '').replace('export default function', 'function')).join('\n');
 const { code } = await transformWithOxc(source + '\nglobalThis.component = DeviceFileBrowser;', 'file-browser.jsx', { jsx: { runtime: 'classic' } });
 const text = n => !n || typeof n !== 'object' ? String(n || '') : n.children.map(text).join('');
 const all = n => !n || typeof n !== 'object' ? [] : [n, ...n.children.flatMap(all)];
@@ -18,12 +19,15 @@ function fixture(overrides = {}) {
     path: '/product/priv-app', items: entries, loaded: true, onBrowsePath: p => browsed.push(p), onPullFile: p => pulled.push(p), isPulling: () => false,
     showToast: s => toasts.push(s), ...overrides };
   const api = { ...icons, isDarkTheme: () => true, useLocale() {}, tr: (s, data) => s.replace('{0}', data?.[0] ?? ''),
-    React: { createElement(type, props, ...children) { return { type, props: props || {}, children: children.flat(Infinity) }; } },
+    React: { createElement(type, props, ...children) {
+      if (type?.name === 'WindowedDeviceList') return type({ ...props, children: children[0] });
+      return { type, props: props || {}, children: children.flat(Infinity) };
+    } },
     navigator: { clipboard: { writeText: async s => copied.push(s) } },
     IntersectionObserver: class { constructor(callback) { observer = callback; } observe() {} disconnect() {} },
     useMemo: cb => cb(), useRef: value => slots[cursor++] ??= { current: value },
     useState(initial) { const cell = slots[cursor++] ??= { value: initial }; return [cell.value, value => { cell.value = value; }]; },
-    useEffect(cb) { effects.push(cb); },
+    useEffect(cb) { effects.push(cb); }, useLayoutEffect(cb) { effects.push(cb); },
   };
   runInNewContext(code, api);
   const draw = () => {
@@ -62,4 +66,24 @@ test('first read is visibility-gated and does not loop on error; explicit retry 
   const offline = fixture({ isOnline: false, loaded: false, isHarmony: true }); const o = offline.draw(); offline.visible(true);
   assert.equal(o.button('/system/app'), undefined); assert.equal(o.button('/data/local/tmp').props.disabled, true);
   assert.deepEqual(offline.browsed, []);
+});
+
+test('5,000 file rows mount only the viewport and still allow a filtered last-row operation', () => {
+  const items = Array.from({ length: 5000 }, (_, index) => ({ name: 'file-' + index, path: '/dir/file-' + index }));
+  const f = fixture({ items, path: '/dir' }), first = f.draw();
+  const rows = view => view.nodes.filter(node => node.props['data-file-row'] !== undefined);
+  assert.ok(rows(first).length < 30);
+  assert.match(text(first.tree), /file-0/);
+  assert.doesNotMatch(text(first.tree), /file-4999/);
+  const viewport = first.nodes.find(node => node.props['data-windowed-list'] !== undefined);
+  viewport.props.onScroll({ currentTarget: { scrollTop: 44 * items.length - 288 } });
+  const end = f.draw();
+  assert.match(text(end.tree), /file-4999/);
+  assert.ok(rows(end).length < 30);
+  end.input.props.onChange({ target: { value: 'FILE-4999' } });
+  const filtered = f.draw();
+  assert.equal(rows(filtered).length, 1);
+  filtered.button('拉取').props.onClick();
+  assert.deepEqual(f.pulled, ['/dir/file-4999']);
+  assert.equal(f.browsed.length, 0);
 });

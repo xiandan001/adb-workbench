@@ -131,6 +131,88 @@ test('main-process membership check blocks model calls and task saving without c
   assert.equal(h.calls.length, 0); assert.equal(h.saved.length, 0);
 });
 
+test('the selected external model permits analysis and drafts without unlocking task saving', async t => {
+  const selected = { source: 'api', providerId: 'fixture-provider', model: 'fixture-model' };
+  const h = harness({ getExternalModelSelection: () => ({ ...selected, apiKey: 'not-public' }),
+    membership: async () => ({ activated: false, scope: 'free' }),
+    client: async args => {
+      h.calls.push(args);
+      const payload = JSON.parse(args.userContent);
+      return { ok: true, text: JSON.stringify(payload.goal ? task : payload.availableChecks ? { checks: ['device_info'], reason: 'fixture' } : analysis) };
+    } });
+  t.after(() => h.service.dispose());
+  const sources = await h.service.call('sources');
+  assert.equal(sources.entitled, false);
+  assert.deepEqual(sources.externalModel, { source: selected.source, model: selected.model });
+  const caseId = randomUUID();
+  assert.equal((await h.service.call('plan', { caseId, question: 'fixture' })).ok, true);
+  const collected = await collect(h, caseId);
+  assert.equal((await h.service.call('analyze', { caseId, previewId: collected.preview.id, consent: true })).ok, true);
+  const draft = await h.service.call('generateTask', { caseId, goal: 'fixture' });
+  assert.equal(draft.ok, true, draft.error);
+  assert.ok(h.calls.every(call => JSON.stringify(call.externalModel) === JSON.stringify(selected)));
+  assert.equal((await h.service.call('saveTask', { caseId, draftId: draft.draft.id })).code, 'AI_MEMBERSHIP');
+  assert.equal(h.saved.length, 0);
+});
+
+test('the same material cache is partitioned by source, provider, and selected model', async t => {
+  let selected = { source: 'api', providerId: 'fixture-one', model: 'fixture-model' };
+  const h = harness({ getExternalModelSelection: async () => selected });
+  t.after(() => h.service.dispose());
+  const caseId = randomUUID(), collected = await collect(h, caseId);
+  const action = () => h.service.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
+  for (const choice of [selected, { ...selected, model: 'another-model' }, { ...selected, providerId: 'second-provider' },
+    { ...selected, source: 'chatgpt' }, null]) {
+    selected = choice;
+    assert.equal((await action()).cached, false);
+    assert.equal((await action()).cached, true);
+    assert.deepEqual(h.calls.at(-1).externalModel, selected);
+  }
+  assert.equal(h.calls.length, 5);
+});
+
+test('same-ID credentials and grants partition reports without exposing revisions to the renderer', async t => {
+  let selection = { source: 'api', providerId: 'private-id', model: 'same', label: 'Local', revision: 'private-revision' };
+  const h = harness({ getExternalModelSelection: () => selection });
+  t.after(() => h.service.dispose());
+  const caseId = randomUUID(), collected = await collect(h, caseId);
+  const action = () => h.service.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
+  for (const source of ['api', 'chatgpt']) {
+    for (const revision of ['private-revision', 'other-private-revision']) {
+      selection = { ...selection, source, revision };
+      const state = await h.service.call('sources');
+      assert.deepEqual(state.externalModel, { source, model: 'same', label: 'Local' });
+      assert.doesNotMatch(JSON.stringify(state), /private/);
+      assert.equal((await action()).cached, false);
+      assert.equal((await action()).cached, true);
+    }
+  }
+  selection = { unavailable: true };
+  assert.equal((await h.service.call('sources')).modelUnavailable, true);
+  assert.equal((await action()).code, 'AI_TOOLS_APP_MODEL_UNAVAILABLE');
+  assert.equal(h.calls.length, 4);
+});
+
+test('a changed external model cannot reuse an in-flight report as the new model result', async t => {
+  let selected = { source: 'chatgpt', providerId: 'fixture-account', model: 'fixture-model' };
+  const h = harness({ getExternalModelSelection: () => selected,
+    membership: async () => ({ activated: false, scope: 'free' }),
+    client: async args => {
+      h.calls.push(args);
+      selected = { ...selected, model: 'changed-model' };
+      return { ok: true, text: JSON.stringify(analysis) };
+    } });
+  t.after(() => h.service.dispose());
+  const caseId = randomUUID(), collected = await collect(h, caseId);
+  const args = { caseId, previewId: collected.preview.id, consent: true };
+  const switched = await h.service.call('analyze', args);
+  assert.equal(switched.code, 'AI_SEND_CHANGED');
+  assert.equal(switched.turn, undefined);
+  const answer = await h.service.call('analyze', args);
+  assert.equal(answer.cached, false);
+  assert.equal(h.calls.length, 2);
+});
+
 test('case concurrency is bounded and cancelling one case never cancels another', async () => {
   const pending = [];
   const h = harness({ client: args => new Promise(resolve => {

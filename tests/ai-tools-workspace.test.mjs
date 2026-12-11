@@ -31,18 +31,20 @@ test('AI preview hides secret fields even if backend accidentally returned a raw
   assert.equal(previewValue({ secret: false, before: 'old' }, 'before'), 'old');
   assert.equal(previewValue({ secret: false, before: undefined }, 'before'), '（未设置）');
 });
-test('AI management requires current membership and an actual implemented capability', () => {
-  assert.equal(aiToolsCan({ membership: { activated: false }, capabilities: ['provider_save'] }, 'provider_save'), false);
-  assert.equal(aiToolsCan({ membership: { activated: true }, capabilities: [] }, 'provider_save'), false);
-  assert.equal(aiToolsCan({ membership: { activated: true }, capabilities: ['provider_save'] }, 'provider_save'), true);
+test('provider saving and app model selection are available without membership when implemented', () => {
+  for (const command of ['provider_save', 'app_model_apply']) {
+    assert.equal(aiToolsCan({ membership: { activated: false }, capabilities: [command] }, command), true);
+    assert.equal(aiToolsCan({ membership: { activated: true }, capabilities: [] }, command), false);
+    assert.equal(aiToolsCan({ membership: { activated: true }, capabilities: [command] }, command), true);
+  }
 });
-test('expired membership permits restoring owned backups, not new provider/config operations', () => {
+test('expired membership permits provider saving and backup recovery while gating external tool configuration', () => {
   const snapshot = { membership: { activated: false }, capabilities: ['backups_list', 'backup_preview_restore', 'config_apply', 'provider_save', 'config_preview'] };
   assert.equal(aiToolsCan(snapshot, 'backups_list'), true);
   assert.equal(aiToolsCan(snapshot, 'backup_preview_restore'), true);
   assert.equal(aiToolsCan(snapshot, 'config_apply'), false);
   assert.equal(aiToolsCan(snapshot, 'config_apply', { restoring: true }), true);
-  assert.equal(aiToolsCan(snapshot, 'provider_save', { restoring: true }), false);
+  assert.equal(aiToolsCan(snapshot, 'provider_save', { restoring: true }), true);
   assert.equal(aiToolsCan(snapshot, 'config_preview'), false);
 });
 test('AI quota identity changes cannot reuse an old quota key and disabling sends explicit null', () => {

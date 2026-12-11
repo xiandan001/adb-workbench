@@ -7,6 +7,8 @@ import { getTaskStatusLabel } from '../shared/taskCenterWorkspace';
 import { compareTaskRuns, recommendTaskComparison, taskComparisonSummary } from '../shared/taskRunComparison';
 import { exportTaskComparison } from '../shared/taskResultDelivery.js';
 import SelectMenu from './SelectMenu';
+import TaskStressTools from './TaskStressTools';
+import { useTaskHistoryDetail } from '../shared/useTaskHistoryDetail.js';
 
 const CHANGE_LABELS = () => ({
   'new-failure': tr("新增失败"), recovered: tr("已恢复"), 'still-failing': tr("仍然失败"),
@@ -31,8 +33,9 @@ export default function TaskRunComparisonDialog({ history, theme, onClose, onOpe
   const [afterId, setAfterId] = useState(() => recommendTaskComparison(history, initialAfterId).afterId);
   const [changesOnly, setChangesOnly] = useState(true);
   const [deliveryBusy, setDeliveryBusy] = useState(''), [delivery, setDelivery] = useState(null);
-  const before = history.find(run => run.id === beforeId);
-  const after = history.find(run => run.id === afterId);
+  const base = useTaskHistoryDetail(history.find(run => run.id === beforeId));
+  const latest = useTaskHistoryDetail(history.find(run => run.id === afterId));
+  const before = base.task, after = latest.task;
   const comparison = useMemo(() => { void locale; return compareTaskRuns(before, after); }, [before, after, locale]);
   const options = history.map(run => ({ value: run.id, label: runLabel(run) }));
   const visibleSteps = comparison.steps.filter(step => !changesOnly || step.change !== 'unchanged');
@@ -75,10 +78,17 @@ export default function TaskRunComparisonDialog({ history, theme, onClose, onOpe
             <button type="button" onClick={() => { setBeforeId(afterId); setAfterId(beforeId); }} aria-label={tr("交换基准和本次运行")} className={`justify-self-center rounded-lg border p-2.5 ${theme.button.secondary}`}><ArrowLeftRight size={17} /></button>
             <div className="min-w-0"><label htmlFor="compare-after" className={`mb-2 block text-xs ${muted}`}>{tr("本次运行")}</label><SelectMenu id="compare-after" value={afterId} options={options} onChange={id => { setAfterId(id); setBeforeId(recommendTaskComparison(history, id).beforeId); }} disabled={Boolean(deliveryBusy)} isDark={isDark} placeholder={tr("选择本次运行")} /></div>
           </fieldset>
+          {before?.mode === 'stress' && after?.mode === 'stress' && before.id !== after.id
+            ? <TaskStressTools key={before.id+':'+after.id} record={after} fixedBase={before.id} theme={theme} />
+            : <>
           <div className="flex flex-wrap gap-2"><button type="button" disabled={!comparison.comparable || Boolean(deliveryBusy)} onClick={() => deliver('copy')} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-40 ${theme.button.secondary}`}><Copy size={14} />{tr('复制对比摘要')}</button><button type="button" disabled={!comparison.comparable || Boolean(deliveryBusy)} onClick={() => deliver('export')} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-40 ${theme.button.secondary}`}><Download size={14} />{deliveryBusy === 'export' ? tr('正在导出…') : tr('导出对比证据')}</button></div>
           {delivery && <div role={delivery.error ? 'alert' : 'status'} className={`rounded-lg border border-current/10 p-3 text-sm ${delivery.error ? 'text-red-500' : 'text-emerald-500'}`}><p>{delivery.error || delivery.message}</p>{delivery.path && <button type="button" onClick={() => onOpenPath(delivery.path)} className="mt-2 hover:underline">{tr('打开已导出的证据包')}</button>}</div>}
           {after?.parentTaskId && <p className={`text-xs ${muted}`}>{tr('已优先选择本次复跑的原运行；比较只读取已有结果，不会执行任务。')}</p>}
-          {!comparison.comparable ? <p role="status" className={`rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>{comparison.reason}</p> : (
+          {base.loading || latest.loading ? <p role="status" className={muted}>{tr('加载中…')}</p>
+            : base.error || latest.error ? <p role="alert">{tr('运行记录不存在或已移除。')} <button type="button" className="underline" onClick={() => {
+              if (base.error) base.retry(); if (latest.error) latest.retry();
+            }}>{tr('重试')}</button></p>
+            : !comparison.comparable ? <p role="status" className={`rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>{comparison.reason}</p> : (
             <>
               <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-current/10 p-3 text-sm">
                 <span className="text-red-500">{tr("新增失败 {0}", { 0: comparison.newFailures })}</span><span className="text-emerald-500">{tr("恢复 {0}", { 0: comparison.recovered })}</span>
@@ -108,6 +118,7 @@ export default function TaskRunComparisonDialog({ history, theme, onClose, onOpe
               </div>
             </>
           )}
+          </>}
           <div className="flex flex-wrap gap-3 border-t border-current/10 pt-3">
             {[[before, tr("基准")], [after, tr("本次")]].map(([run, label]) => run?.artifactDir ? <button type="button" key={label} onClick={() => onOpenPath(run.artifactDir)} className="text-sm text-emerald-500 hover:underline">{tr("打开{0}证据目录", { 0: label })}</button> : null)}
           </div>

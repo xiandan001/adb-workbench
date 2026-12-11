@@ -68,7 +68,8 @@ test('provider cards have no persistent test output while the busy button and qu
   assert.doesNotMatch(home, /连接测试反馈|连接检查成功|connection\.message|connection\.completedAt|完成于/);
   assert.match(home, /测试中…/); assert.match(home, /AiCompactQuota/);
   assert.doesNotMatch(source, /feedbackRecords|completedAt|feedback=\{/);
-  const refresh = source.slice(source.indexOf('const refresh ='), source.indexOf('useEffect(() => { alive.current'));
+  const refreshStart = source.indexOf('const refresh =');
+  const refresh = source.slice(refreshStart, source.indexOf('useEffect(', refreshStart));
   assert.doesNotMatch(refresh, /invalidateFeedback\(/);
   assert.match(source, /membership\.activated !== state\.membership\.activated/);
 });

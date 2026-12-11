@@ -11,7 +11,7 @@ import { providerModelReadBlockReason } from './aiClaudeModelsModel';
 import AiCliConfigEditor from './AiCliConfigEditor';
 
 
-export default function AiProviderForm({ provider, tools, theme, isDark, onSave, onClose, onReadModels, focusModels = false, defaultToolId }) {
+export default function AiProviderForm({ provider, tools, theme, isDark, onSave, onClose, onReadModels, focusModels = false, defaultToolId, initialPreset = '', initialModel = '' }) {
   useLocale();
   const QUOTA_OPTIONS = [
   { value: '', label: tr("不配置额度查询") }, { value: 'deepseek', label: tr("DeepSeek 余额") }, { value: 'openrouter', label: tr("OpenRouter 余额") },
@@ -19,9 +19,13 @@ export default function AiProviderForm({ provider, tools, theme, isDark, onSave,
   { value: 'kimi', label: 'Kimi Coding Plan' }, { value: 'zhipu', label: tr("智谱 Coding Plan") }, { value: 'minimax', label: 'MiniMax Coding Plan' },
   { value: 'custom', label: tr("自定义查询（声明式 JSON）") },
 ];
-  const id = useId(); const [draft, setDraft] = useState(() => providerDraft(provider, { defaultToolId, tools }));
+  const id = useId();
+  const [draft, setDraft] = useState(() => {
+    const initial = providerDraft(provider, { defaultToolId, tools });
+    return !provider && initialPreset ? { ...applyProviderPreset(initial, initialPreset), model: initialModel } : initial;
+  });
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  const [preset, setPreset] = useState('');
+  const [preset, setPreset] = useState(initialPreset);
   const set = (key, value) => { setError(''); setDraft(previous => ({ ...previous, [key]: value })); };
   const input = `mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:opacity-50 ${theme.input}`;
   const credentials = providerCredentialContext(draft, provider);

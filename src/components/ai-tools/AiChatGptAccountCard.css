@@ -1,0 +1,85 @@
+.chatgpt-authorization-card {
+  --siwc-button: #000;
+  --siwc-button-text: #fff;
+  --siwc-button-hover: #262626;
+  --siwc-button-disabled: #e5e5e5;
+  --siwc-button-disabled-text: #525252;
+  --siwc-focus: #1d4ed8;
+  --siwc-copy: #334155;
+  --siwc-info-surface: #f1f5f9;
+  --siwc-info-text: #1e293b;
+  --siwc-warning-surface: #fffbeb;
+  --siwc-warning-text: #78350f;
+  --siwc-error-surface: #fff1f2;
+  --siwc-error-text: #881337;
+  --siwc-success: #166534;
+}
+
+.chatgpt-authorization-card[data-dark="true"] {
+  --siwc-button: #fff;
+  --siwc-button-text: #000;
+  --siwc-button-hover: #e5e5e5;
+  --siwc-button-disabled: #3f3f46;
+  --siwc-button-disabled-text: #e4e4e7;
+  --siwc-focus: #93c5fd;
+  --siwc-copy: #cbd5e1;
+  --siwc-info-surface: #29313b;
+  --siwc-info-text: #e2e8f0;
+  --siwc-warning-surface: #392c16;
+  --siwc-warning-text: #fce7a8;
+  --siwc-error-surface: #42242a;
+  --siwc-error-text: #fecdd3;
+  --siwc-success: #86efac;
+}
+
+.chatgpt-authorization-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 12px;
+  background-color: var(--siwc-button);
+  color: var(--siwc-button-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chatgpt-authorization-button:hover:not(:disabled) {
+  background-color: var(--siwc-button-hover);
+}
+
+.chatgpt-authorization-button:focus-visible {
+  outline: 2px solid var(--siwc-focus);
+  outline-offset: 2px;
+}
+
+.chatgpt-authorization-button:disabled {
+  background-color: var(--siwc-button-disabled);
+  color: var(--siwc-button-disabled-text);
+  cursor: not-allowed;
+}
+
+.chatgpt-authorization-copy { color: var(--siwc-copy); }
+.chatgpt-authorization-copy[data-eligible="true"] { color: var(--siwc-success); }
+.chatgpt-remove { color: #b91c1c; }
+.chatgpt-authorization-card[data-dark="true"] .chatgpt-remove { color: #fca5a5; }
+
+.chatgpt-authorization-feedback {
+  border-radius: 8px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  background-color: var(--siwc-info-surface);
+  color: var(--siwc-info-text);
+}
+
+.chatgpt-authorization-feedback[data-kind="warning"] {
+  background-color: var(--siwc-warning-surface);
+  color: var(--siwc-warning-text);
+}
+
+.chatgpt-authorization-feedback[data-kind="error"] {
+  background-color: var(--siwc-error-surface);
+  color: var(--siwc-error-text);
+}

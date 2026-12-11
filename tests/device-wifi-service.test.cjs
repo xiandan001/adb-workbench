@@ -217,6 +217,36 @@ test('password failure is reported separately only for fresh target-specific And
   assert.equal((await success.service.connect(args)).ssid, 'Target');
 });
 
+test('immediate rejection and delayed wrong-password evidence stop early without retrying a credential write', async () => {
+  const args = { deviceId: 'test', ssid: 'Target', security: 'wpa2', password: 'fixture-secret' };
+  for (const [privateOutput, expectedMs] of [[ok('Connection failed'), 0], [{ ok: false, stdout: '' }, 0], [ok('Connection initiated'), 1300]]) {
+    let elapsed = 0, reads = 0;
+    const f = fixture({ privateOutput, onSleep: async ms => { elapsed += ms; },
+      readWifiPasswordState: async () => ({ networkId: 1, wrongPasswordCount: reads++, disabledByWrongPassword: true }) });
+    assert.deepEqual(await f.service.connect(args), { ok: false, code: 'WRONG_PASSWORD' });
+    assert.equal(elapsed, expectedMs);
+    assert.equal(f.calls.filter(([command]) => command === 'connect-network').length, 1);
+  }
+  const samples = [null, 7, 8, 8].map((networkId, i) => ({ networkId, wrongPasswordCount: i < 2 ? 0 : 1, disabledByWrongPassword: i >= 2 }));
+  const replaced = fixture({ readWifiPasswordState: async () => samples.shift() });
+  assert.equal((await replaced.service.connect(args)).code, 'CONNECTION_UNCONFIRMED');
+});
+
+test('explicit missing IP is not success; a later DHCP lease can still confirm and device loss takes precedence', async () => {
+  const args = { deviceId: 'test', ssid: 'Target', security: 'wpa2', password: 'fixture-secret' };
+  const link = ip => ok(connected('Target').replace('Supplicant state', 'IP: ' + ip + ', Supplicant state'));
+  const previous = fixture({ outputs: { status: [link('null')] } });
+  assert.equal((await previous.service.connect(args)).code, 'IP_UNAVAILABLE');
+  assert.deepEqual(previous.calls, [['status']]);
+  for (const [tail, expected] of [[[], 'IP_UNAVAILABLE'], [[link('/192.0.2.18')], undefined], [[{ ok: false, code: 'DEVICE_UNAVAILABLE' }], 'DEVICE_UNAVAILABLE']]) {
+    const f = fixture({ outputs: { status: [ok(DISCONNECTED), link('/0.0.0.0'), link('null'), ...tail] } });
+    const reply = await f.service.connect(args);
+    assert.equal(reply.code, expected);
+    assert.equal(reply.ok, !expected);
+    assert.equal(f.calls.filter(([command]) => command === 'connect-network').length, 1);
+  }
+});
+
 test('same current SSID is not reconfigured, and invalid requests never run credential command', async () => {
   const { service, calls } = fixture({ outputs: { status: [ok(connected('Already'))] } });
   const args = { deviceId: 'test', ssid: 'Already', security: 'wpa2', password: 'valid-passphrase' };

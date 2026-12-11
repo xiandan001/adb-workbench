@@ -1,14 +1,36 @@
 const { EventEmitter } = require('node:events');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { StringDecoder } = require('node:string_decoder');
+const { request: requestDirect } = require('node:https');
 const { createOutboundGate, cancelled } = require('./ai-outbound-gate.cjs');
 const { LIMITS, fail, readUsage } = require('./ai-outbound-policy.cjs');
 const { prepareOutbound } = require('./ai-outbound-processor.cjs');
+const { buildProviderRequest, buildChatGptRequest, normalizeProviderResponse } = require('./ai-app-provider.cjs');
 const { tr, getLocale } = require('./localization.cjs');
+const { modelSourceStatus } = require('./ai-app-selection.cjs');
 
-function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint, membership, prepare = prepareOutbound, activity = {} }) {
-  const context = new AsyncLocalStorage(), watched = new WeakSet(), latest = new WeakMap();
+function createOutboundTransport({ request, requestExternal = requestDirect, getOwner, trustedOwner, getEndpoint,
+  getAppModelTarget, getExternalModelSelection = () => null, builtinAvailable = () => true, membership, prepare = prepareOutbound, activity = {} }) {
+  const context = new AsyncLocalStorage(), watched = new WeakSet(), latest = new WeakMap(), targets = new WeakMap();
+  const chatGptUsage = new Map();
+  function getChatGptUsage(profileId) {
+    const value = chatGptUsage.get(profileId);
+    return value?.requests ? { ...value } : null;
+  }
+  function usageForRequest(profileId) {
+    if (!chatGptUsage.has(profileId)) {
+      chatGptUsage.set(profileId, { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+    }
+    return chatGptUsage.get(profileId);
+  }
   const gate = createOutboundGate({ prepare, membership, activity,
+    async resolveDestination(operation) {
+      const target = await targets.get(operation);
+      if (!target && !builtinAvailable()) throw fail('AI_BUILTIN_UNAVAILABLE', tr('内置 AI 暂不可用，请稍后重试。'));
+      return target?.destination ?? null;
+    },
+    async validateDestination(operation) { await (await targets.get(operation))?.validate(); },
+    async usesExternalModel(operation) { return Boolean(await targets.get(operation)); },
     publish: owner => owner.send('ai-outbound:changed', { operations: gate.list(owner).operations }) });
   function watch(owner) {
     if (!owner || owner.isDestroyed()) throw fail('AI_SEND_OWNER', tr('AI 发送窗口已关闭，未发送。'));
@@ -18,7 +40,29 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
     }
     return owner;
   }
-  function operation(meta = {}, owner = getOwner()) { return gate.begin(watch(owner), { ...meta, locale: getLocale() }); }
+  function operation(meta = {}, owner = getOwner()) {
+    const op = gate.begin(watch(owner), { ...meta, locale: getLocale() });
+    if (getAppModelTarget) {
+      const target = Promise.resolve().then(async () => {
+        const selected = await getAppModelTarget();
+        if (Object.hasOwn(meta, 'expectedExternalModel')) {
+          const expected = meta.expectedExternalModel;
+          if (expected ? !selected || selected.source !== expected.source || selected.providerId !== expected.providerId
+            || selected.model !== expected.model || expected.revision !== undefined && expected.revision !== selected.revision : selected) {
+            throw fail('AI_TOOLS_APP_MODEL_CHANGED', tr('应用内模型的供应商配置或凭据已变化，请重新审阅后发送'));
+          }
+        }
+        if (selected?.source === 'chatgpt' && (meta.allowChatGpt !== true || meta.kind === 'mcp')) {
+          throw fail('AI_TOOLS_CHATGPT_LOCAL_ONLY', tr('ChatGPT 套餐仅用于本应用内手动发起的 AI 请求。'));
+        }
+        return selected;
+      });
+      // An operation can finish without creating a request. The gate reports selection errors once it prepares a preview.
+      target.catch(() => {});
+      targets.set(op, target);
+    }
+    return op;
+  }
   function withOperation(meta, action, owner) {
     const op = operation(meta, owner);
     const abort = () => gate.cancel(op);
@@ -109,20 +153,48 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
     }
     abort() { return this.destroy(cancelled()); }
     setTimeout(milliseconds, callback) { this.timeout = milliseconds; if (callback) this.on('timeout', callback); this.real?.setTimeout(milliseconds); return this; }
-    start(body, signal) {
+    async start(body, signal) {
+      const endpoint = new URL(getEndpoint());
+      if (endpoint.protocol !== 'https:' || this.options.hostname !== endpoint.hostname || (this.options.path || '/') !== endpoint.pathname + endpoint.search
+        || this.options.method !== 'POST' || Number(this.options.port || 443) !== Number(endpoint.port || 443)) {
+        throw fail('AI_SEND_ENDPOINT', tr('AI 目标地址与内置服务不匹配，未发送。'));
+      }
+      const target = await targets.get(this.operation);
+      if (target) await target.validate();
+      if (this.destroyed || signal.aborted) throw cancelled();
+      let plan;
+      if (target?.source === 'chatgpt') {
+        const accessToken = await target.getAccessToken({ signal });
+        await target.validate();
+        if (this.destroyed || signal.aborted) throw cancelled();
+        plan = buildChatGptRequest({ model: target.destination.model, accessToken }, body);
+      } else if (target) plan = buildProviderRequest(target.provider, body);
+      const wireBody = plan?.body ?? body;
+      const wireBytes = Buffer.byteLength(wireBody);
+      if (wireBytes > LIMITS.requestBytes) throw fail('AI_SEND_LIMIT', tr('AI 请求超过 1.25 MiB，请缩小筛选范围；未发送或静默截断。'));
+      const requestedStream = plan?.streaming ?? JSON.parse(body).stream;
+      // Capture the counter now so a late response cannot recreate a deleted profile's usage.
+      const counter = target?.source === 'chatgpt' && target.providerId ? usageForRequest(target.providerId) : null;
       return new Promise((resolve, reject) => {
-        if (this.destroyed || signal.aborted) { reject(cancelled()); return; }
-        const endpoint = new URL(getEndpoint());
-        if (endpoint.protocol !== 'https:' || this.options.hostname !== endpoint.hostname || (this.options.path || '/') !== endpoint.pathname + endpoint.search
-          || this.options.method !== 'POST' || Number(this.options.port || 443) !== Number(endpoint.port || 443)) {
-          reject(fail('AI_SEND_ENDPOINT', tr('AI 目标地址与内置服务不匹配，未发送。'))); return;
-        }
         let settled = false, responseBytes = 0, usage = null, text = '', response;
         const decoder = new StringDecoder('utf8');
+        let completeAnswer = false;
+        const collectUsage = payload => {
+          usage = readUsage(payload?.usage) || usage;
+          if (payload?.choices?.[0]?.finish_reason === 'stop') completeAnswer = true;
+        };
         const finish = (error, result) => {
           if (settled) return; settled = true;
           clearTimeout(timer); this.stop = null;
-          if (error) { response?.destroy?.(); reject(error); } else resolve(result);
+          if (counter && !error && result?.ok && result.usage
+            && completeAnswer && response?.complete && !this.destroyed && !signal.aborted) {
+            counter.requests++;
+            counter.inputTokens += result.usage.inputTokens;
+            counter.outputTokens += result.usage.outputTokens;
+            counter.totalTokens += result.usage.totalTokens;
+            counter.updatedAt = Date.now();
+          }
+          if (error) { response?.destroy?.(); reject(target ? Object.assign(error, { appProvider: true }) : error); } else resolve(result);
         };
         const prematureClose = () => {
           if (settled) return;
@@ -132,10 +204,17 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
         this.stop = error => finish(error);
         const timer = setTimeout(() => this.destroy(fail('AI_SEND_TIMEOUT', tr('AI 请求超时，未自动重试。'))), 120000);
         try {
-          this.real = request({ ...this.options, signal,
-            headers: { ...this.options.headers, 'Content-Length': Buffer.byteLength(body) } }, res => {
+          const send = plan ? requestExternal : request;
+          const options = plan?.options ?? this.options;
+          this.real = send({ ...options, signal,
+            headers: { ...options.headers, 'Content-Length': wireBytes } }, incoming => {
+            let res;
+            try { res = plan ? normalizeProviderResponse(incoming, plan) : incoming; }
+            catch (error) { incoming.destroy?.(); finish(error); return; }
+            if (plan) res.appProvider = true;
+            if (target?.source === 'chatgpt') res.chatGptPlan = true;
             response = res;
-            const streaming = String(res.headers?.['content-type'] || '').includes('event-stream') || JSON.parse(body).stream;
+            const streaming = String(res.headers?.['content-type'] || '').includes('event-stream') || requestedStream;
             res.on('data', chunk => {
               responseBytes += chunk.length;
               if (responseBytes > LIMITS.responseBytes) { this.destroy(fail('AI_SEND_RESPONSE_LIMIT', tr('AI 回复超过大小限制，请缩小问题范围。'))); return; }
@@ -143,7 +222,7 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
               if (streaming) {
                 const lines = text.split('\n'); text = lines.pop();
                 for (const line of lines) if (line.startsWith('data:')) {
-                  try { usage = readUsage(JSON.parse(line.slice(5).trim()).usage) || usage; } catch { /* SSE keepalive or DONE. */ }
+                  try { collectUsage(JSON.parse(line.slice(5).trim())); } catch { /* SSE keepalive or DONE. */ }
                 }
               }
             });
@@ -151,7 +230,7 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
             res.once('aborted', prematureClose);
             res.once('close', prematureClose);
             res.once('end', () => {
-              if (!streaming) { try { usage = readUsage(JSON.parse(text + decoder.end()).usage); } catch { /* Caller reports invalid JSON. */ } }
+              if (!streaming) { try { collectUsage(JSON.parse(text + decoder.end())); } catch { /* Caller reports invalid JSON. */ } }
               finish(null, { ok: res.statusCode === 200, usage });
             });
             this.callback(res);
@@ -161,7 +240,7 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
           this.real.on('timeout', () => this.emit('timeout'));
           if (this.timeout) this.real.setTimeout(this.timeout);
           this.emit('ai:authorized');
-          if (!this.destroyed && !signal.aborted) this.real.end(body);
+          if (!this.destroyed && !signal.aborted) this.real.end(wireBody);
         } catch (error) { finish(error); }
       });
     }
@@ -178,7 +257,7 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
         if (!Object.hasOwn(sendChannels, channel) && !/^ai:|^smart-search:stop$/.test(channel)) return callback(event, args);
         try {
           const owner = eventOwner(event);
-          if (sendChannels[channel]) return runEvent(event, { kind: sendChannels[channel].kind, title: sendChannels[channel].title() }, wrapped => callback(wrapped, args));
+          if (sendChannels[channel]) return runEvent(event, { kind: sendChannels[channel].kind, title: sendChannels[channel].title(), allowChatGpt: true }, wrapped => callback(wrapped, args));
           if (channel === 'ai:stopAnalyze' || channel === 'ai:clearConversation') gate.cancelOwned(owner, ['analysis', 'diagnostic']);
           if (channel === 'smart-search:stop') gate.cancelOwned(owner, ['search']);
           return callback(event, args);
@@ -187,7 +266,8 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
     } });
   }
   function register(ipcMain) {
-    for (const [name, action] of Object.entries({ list: (owner) => ({ ok: true, ...gate.list(owner) }),
+    for (const [name, action] of Object.entries({ source: () => modelSourceStatus(getExternalModelSelection()),
+      list: (owner) => ({ ok: true, ...gate.list(owner) }),
       get: (owner, args) => ({ ok: true, preview: gate.get(owner, args) }), decide: (owner, args) => gate.decide(owner, args) })) {
       ipcMain.handle(`ai-outbound:${name}`, async (event, args) => {
         try { return await action(eventOwner(event), args); }
@@ -196,7 +276,8 @@ function createOutboundTransport({ request, getOwner, trustedOwner, getEndpoint,
     }
   }
   return { request: (options, callback) => new GuardedRequest(options, callback), withBatch, withOperation, protectIpc, register,
-    cleanup: () => gate.cleanup(), gate };
+    getChatGptUsage, clearChatGptUsage: profileId => chatGptUsage.delete(profileId),
+    cleanup() { gate.cleanup(); chatGptUsage.clear(); }, gate };
 }
 
 let singleton;
@@ -207,10 +288,15 @@ function runtime() {
       trustedOwner: event => [ctx.getMainWindow(), ctx.getLogAnalyzerWindow()].find(window => window && !window.isDestroyed()
         && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame)?.webContents,
       getEndpoint: () => require('./ai-keys.cjs').AGNES_API_URL, membership: () => require('./vip.cjs').getStatusAsync(),
+      getAppModelTarget: () => require('./ai-tools.cjs').getAppModelTarget(),
+      getExternalModelSelection: () => require('./ai-tools.cjs').getExternalModelSelection(),
+      builtinAvailable: () => require('./ai-keys.cjs').keyCount > 0,
       activity: require('./workbench-activity.cjs') });
   }
   return singleton;
 }
-module.exports = { createOutboundTransport, request: (...args) => runtime().request(...args),
+module.exports = { createOutboundTransport, getChatGptUsage: profileId => singleton?.getChatGptUsage(profileId) ?? null,
+  clearChatGptUsage: profileId => singleton?.clearChatGptUsage(profileId),
+  request: (...args) => runtime().request(...args),
   withBatch: (...args) => runtime().withBatch(...args), withOperation: (...args) => runtime().withOperation(...args),
   protectIpc: (...args) => runtime().protectIpc(...args), register: (...args) => runtime().register(...args), cleanup: () => singleton?.cleanup() };

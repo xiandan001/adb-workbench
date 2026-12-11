@@ -11,6 +11,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity } = require('./task-run-manifest.cjs');
 const stressCheckpoint = require('./task-stress-checkpoint.cjs');
+const { normalizeStressLoop } = require('./task-stress-loop.cjs');
 const protocolReview = require('./task-protocol-review.cjs');
 const { taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell } = require('./task-step-evidence.cjs');
 const { AI_BRIDGE_TOTAL_MS, normalizeSummary } = require('./task-ai-summary-bridge.cjs');
@@ -422,7 +423,7 @@ async function runStressDevice(task, run) {
     broadcastTask(task);
 
     if (!task.cancelled && loop.intervalMs > 0 && roundIndex < maxCount && Date.now() < deadline) {
-      await sleepWithCancel(task, loop.intervalMs);
+      await sleepWithCancel(task, Math.max(0, Math.min(loop.intervalMs, deadline - Date.now())));
     }
   }
 
@@ -1758,6 +1759,9 @@ function publicTask(task) {
     completedSteps: task.completedSteps,
     failedSteps: task.failedSteps,
     totalSteps: task.totalSteps,
+    ...(task.script?.mode === 'stress' && task.script.loop?.durationMs > 0 && {
+      stressDurationMs: task.script.loop.durationMs, stressRoundLimit: task.script.loop.count || 0,
+    }),
     stressSummary: task.stressSummary || null,
     stressReportPath: task.stressReportPath || '',
     stressResultPath: task.stressResultPath || '',
@@ -1767,6 +1771,7 @@ function publicTask(task) {
       originalDeviceId: run.originalDeviceId || run.deviceId,
       previousDeviceIds: Array.isArray(run.previousDeviceIds) ? run.previousDeviceIds.slice(-5) : [],
       comparisonIdentity: deviceComparisonIdentity(run.deviceIdentity),
+      ...(task.script?.mode === 'stress' && run.deviceIdentity?.fingerprint && {firmwareBuild:run.deviceIdentity.fingerprint.slice(0,256)}),
       status: run.status,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
@@ -1865,18 +1870,6 @@ function normalizeStep(raw, index, platform = 'android') {
     intervalMs: clampNumber(raw.intervalMs, 500, 60000, 2000),
     durationMs: platform === 'harmony' ? normalizeHarmonyDuration(raw) : clampNumber(raw.durationMs, 100, 600000, 1000),
     continueOnError: raw.continueOnError === true
-  };
-}
-
-function normalizeStressLoop(raw) {
-  const source = raw && typeof raw === 'object' ? raw : {};
-  const count = clampNumber(source.count ?? source.times, 0, 10000, 1);
-  const durationMs = clampNumber(source.durationMs, 0, 24 * 60 * 60 * 1000, 0);
-  return {
-    count: count > 0 || durationMs <= 0 ? count || 1 : 0,
-    durationMs,
-    intervalMs: clampNumber(source.intervalMs, 0, 600000, 1000),
-    continueOnError: source.continueOnError !== false
   };
 }
 
@@ -2075,6 +2068,10 @@ function buildStressReport(result, aiSummary) {
   }
 
   lines.push(tr("## 失败明细"), '');
+  const occurrences = (result.summary.failureGroups || []).reduce((n,g)=>n+g.count,0) + (result.summary.ungroupedFailures || 0);
+  if (occurrences > (result.summary.failures || []).length) {
+    lines.push(tr('共 {0} 项失败，本页仅列前 {1} 项。请在任务详情导出 Excel 查看逐轮记录。', {0:occurrences,1:result.summary.failures.length}), '');
+  }
   if ((result.summary.failures || []).length === 0) {
     lines.push(tr("无"), '');
   } else {
@@ -2426,6 +2423,7 @@ function nullableNumber(value) {
 function estimateTotalSteps(script, deviceCount) {
   const stepCount = script.steps?.length || 0;
   if (script.mode !== 'stress') return deviceCount * stepCount;
+  if (script.loop?.count === 0 && script.loop?.durationMs > 0) return 0;
   const loopCount = script.loop?.count > 0 ? script.loop.count : 1;
   const perfExtra = script.report?.includePerformance === true ? 1 : 0;
   return deviceCount * loopCount * (stepCount + perfExtra);

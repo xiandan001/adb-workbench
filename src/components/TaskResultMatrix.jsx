@@ -80,13 +80,13 @@ function StepEvidence({ task, row, cell, roundIndex, isDark, muted, onOpenPath }
   );
 }
 
-export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firstFailure = null }) {
+export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firstFailure = null, review, onRound, renderEvidence }) {
   const title = useId();
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const [requestedRound, setRequestedRound] = useState(null);
   const [selected, setSelected] = useState(null);
   const activeSelection = selected ?? (requestedRound === null ? firstFailure : null);
-  const effectiveRound = requestedRound ?? firstFailure?.roundIndex ?? null;
+  const effectiveRound = requestedRound ?? review?.round ?? firstFailure?.roundIndex ?? null;
   const matrix = useMemo(() => buildTaskResultMatrix(task, { onlyAbnormal, requestedRound: effectiveRound }), [task, onlyAbnormal, effectiveRound]);
   const activeRow = activeSelection?.roundIndex === matrix.roundIndex ? matrix.rows.find(row => row.key === activeSelection?.row) : null;
   const activeCell = activeRow?.cells.find(cell => cell.column.key === activeSelection.column && (!onlyAbnormal || cell.abnormal));
@@ -98,7 +98,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
         <div className="flex flex-wrap items-center gap-3 text-xs">
           {matrix.rounds.length > 0 && <label className="inline-flex items-center gap-2">
             <span>{tr('压测轮次')}</span>
-            <select value={matrix.roundIndex} onChange={event => setRequestedRound(Number(event.target.value))} className={`rounded-md border border-current/15 p-1.5 ${stickyBackground}`}>
+            <select value={matrix.roundIndex} onChange={event => (onRound || setRequestedRound)(Number(event.target.value))} className={`rounded-md border border-current/15 p-1.5 ${stickyBackground}`}>
               {matrix.rounds.map(round => <option key={round} value={round}>{tr('第 {0} 轮', { 0: round })}</option>)}
             </select>
           </label>}
@@ -107,7 +107,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
           </label>
         </div>
       </div>
-      {activeCell && activeSelection === firstFailure && (
+      {!review && activeCell && activeSelection === firstFailure && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs">
           <CircleX size={14} className="text-red-500" aria-hidden="true" />
           <span className="font-semibold">{tr('首个失败步骤')}</span>
@@ -153,6 +153,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
       ) : <p role="status" className={`rounded-lg border border-dashed border-current/15 p-3 text-xs ${muted}`}>
         {onlyAbnormal ? tr('没有异常步骤。') : tr('暂无步骤结果；任务可能尚未执行。')}
       </p>}
+      {renderEvidence?.(activeRow, activeCell)}
     </section>
   );
 }

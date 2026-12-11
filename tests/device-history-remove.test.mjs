@@ -58,6 +58,33 @@ test('only the expected main document can remove a record; handler has no device
   frame.url='https://invalid.example/';const exact={sender:contents,senderFrame:frame};assert.equal((await remove(exact,onlyId(entries[1]))).code,'NOT_AUTHORIZED');
   assert.deepEqual(JSON.parse(fs.readFileSync(file)),entries);frame.url=url;assert.equal((await remove(exact,onlyId(entries[1]))).success,true);assert.equal(JSON.parse(fs.readFileSync(file)).length,3);
 });
+test('saving 51 wireless targets retires only the oldest, reconnect moves the same ID to the front and keeps 50 on disk',async t=>{
+  const {dir,file}=fixture(t);
+  fs.writeFileSync(file,'[]');
+  const ipc=new Map(), module={exports:{}};
+  vm.runInNewContext(fs.readFileSync(new URL('../electron/lib/history.cjs',import.meta.url),'utf8'),{module,require(key) {
+    if (key==='electron') return {app:{getPath:()=>dir}};
+    if (key==='./app-context.cjs') return {};
+    if (key==='./membership-limits.json') return require('../electron/lib/membership-limits.json');
+    return require(key);
+  }});
+  module.exports.register({handle:(key,fn)=>ipc.set(key,fn)});
+  const insert=async n=>{
+    const deviceId='192.0.2.'+n+':5555';
+    assert.equal((await ipc.get('history:save')({}, {deviceId,ip:deviceId,type:'wifi'})).success,true);
+  };
+  for(let i=1;i<=51;i++) await insert(i);
+  const saved=JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.length,50);
+  assert.equal(saved[0].deviceId,'192.0.2.51:5555');
+  assert.equal(saved.at(-1).deviceId,'192.0.2.2:5555');
+  await insert(17);
+  const loaded=(await ipc.get('history:load')()).data;
+  assert.equal(loaded.length,50);
+  assert.equal(loaded[0].deviceId,'192.0.2.17:5555');
+  assert.equal(new Set(loaded.map(h=>h.deviceId)).size,50);
+  assert.equal(loaded.at(-1).deviceId,'192.0.2.2:5555');
+});
 test('renderer mutation lock deduplicates clicks, updates the shared list, rejects stale reads and retains list on failure',async()=>{
   const app=fs.readFileSync(new URL('../src/App.jsx',import.meta.url),'utf8'), funcs={};
   traverse.default(parse(app,{sourceType:'module',plugins:['jsx']}),{ VariableDeclarator({node}) {

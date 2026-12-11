@@ -5,6 +5,7 @@ const MAX_OUTPUT = 16;
 const PROMPT = 'Reply OK.';
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 const positive = value => Number.isSafeInteger(value) && value >= 0;
+const chatOutputTokenField = hostname => hostname === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens';
 
 function probePlan(provider, local = false) {
   if (!provider || !['anthropic', 'openai-chat', 'openai-responses', 'gemini'].includes(provider.protocol)) throw fail('AI_TOOLS_PROTOCOL', tr("当前协议尚不支持模型调用测试"));
@@ -26,7 +27,8 @@ function bodyFor(plan) {
   if (plan.protocol === 'anthropic') return { model: plan.model, max_tokens: MAX_OUTPUT, stream: false, thinking: { type: 'disabled' }, messages: [{ role: 'user', content: PROMPT }] };
   if (plan.protocol === 'gemini') return { contents: [{ role: 'user', parts: [{ text: PROMPT }] }], generationConfig: { maxOutputTokens: MAX_OUTPUT } };
   if (plan.protocol === 'openai-responses') return { model: plan.model, input: PROMPT, max_output_tokens: MAX_OUTPUT, stream: false, store: false };
-  return { model: plan.model, messages: [{ role: 'user', content: PROMPT }], max_tokens: MAX_OUTPUT, stream: false };
+  return { model: plan.model, messages: [{ role: 'user', content: PROMPT }],
+    [chatOutputTokenField(new URL(plan.endpoint).hostname)]: MAX_OUTPUT, stream: false };
 }
 function rejectResponse(status, data) {
   const error = data?.error || data?.errors || (data?.success === false ? data : null);
@@ -62,6 +64,23 @@ function verifiedResponse(plan, response) {
   return { reachable: true, status: 'verified', mode: 'inference', inferenceVerified: true, model: plan.model, hasTextResponse: Boolean(text.trim()), outputLimited: limited,
     ...(positive(input) ? { inputTokens: input } : {}), ...(positive(output) ? { outputTokens: output } : {}) };
 }
+function providerHeaders(provider, plan, accept = 'application/json') {
+  const headers = { 'Content-Type': 'application/json', Accept: accept };
+  if (plan.protocol === 'anthropic') {
+    const auth = provider.cliConfig?.claude?.authField;
+    const official = new URL(plan.endpoint).hostname === 'api.anthropic.com';
+    if (auth === 'ANTHROPIC_API_KEY' || auth === 'apiKey' || (!auth && official)) headers['x-api-key'] = provider.apiKey;
+    else headers.Authorization = 'Bearer ' + provider.apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+  } else if (plan.protocol === 'gemini') headers['x-goog-api-key'] = provider.apiKey;
+  else headers.Authorization = 'Bearer ' + provider.apiKey;
+  if (plan.protocol === 'openai-responses') {
+    const extra = normalizeCliConfig(provider.cliConfig || {}).codex?.httpHeaders;
+    for (const [name, value] of Object.entries(extra || {})) if (typeof value === 'string') headers[name] = value;
+  }
+  return headers;
+}
+
 function createAiToolsProbe({ request, requestLocal, resolveLocal, now = Date.now }) {
   if (typeof request !== 'function') throw new TypeError('request is required');
   const describe = provider => {
@@ -72,18 +91,8 @@ function createAiToolsProbe({ request, requestLocal, resolveLocal, now = Date.no
   };
   async function run(provider, { signal } = {}) {
     if (signal?.aborted) throw fail('AI_TOOLS_CANCELLED', tr("模型测试已取消"));
-    const plan = describe(provider); const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    if (plan.protocol === 'anthropic') {
-      const auth = provider.cliConfig?.claude?.authField;
-      if (auth === 'ANTHROPIC_API_KEY' || auth === 'apiKey') headers['x-api-key'] = provider.apiKey;
-      else headers.Authorization = `Bearer ${provider.apiKey}`;
-      headers['anthropic-version'] = '2023-06-01';
-    } else if (plan.protocol === 'gemini') headers['x-goog-api-key'] = provider.apiKey;
-    else headers.Authorization = `Bearer ${provider.apiKey}`;
-    if (plan.protocol === 'openai-responses') {
-      const extra = normalizeCliConfig(provider.cliConfig || {}).codex?.httpHeaders;
-      for (const [name, value] of Object.entries(extra || {})) if (typeof value === 'string') headers[name] = value;
-    }
+    const plan = describe(provider);
+    const headers = providerHeaders(provider, plan);
     const send = plan.local ? requestLocal : request;
     if (!send) throw fail('AI_TOOLS_PROBE_URL', tr("本地路由调用测试尚未连接"));
     const started = now(); let response;
@@ -94,4 +103,4 @@ function createAiToolsProbe({ request, requestLocal, resolveLocal, now = Date.no
   }
   return { describe, run };
 }
-module.exports = { createAiToolsProbe, probePlan, bodyFor, verifiedResponse };
+module.exports = { createAiToolsProbe, probePlan, bodyFor, verifiedResponse, providerHeaders, chatOutputTokenField };

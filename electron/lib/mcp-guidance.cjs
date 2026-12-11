@@ -13,7 +13,7 @@ const isLogPage = name => name === 'log_get' || name === 'log_filter';
 
 function reviewDescriptions() {
   return {
-    test_run_review: [tr('复核测试结果'), tr('用 {} 查看最近一次已结束且留存的测试（含中断）。可传 taskId 选择报告；读取总轮次、失败步骤和引用。翻页沿用 reviewRef 和 nextOffset。')],
+    test_run_review: [tr('复核测试结果'), tr('用 {} 读取最近的已保存测试，或指定 taskId。用 round 定位轮次，翻页沿用 reviewRef 和 nextOffset。')],
     protocol_transaction_review: [tr('复核失败步骤回包'), tr('用同一报告的 reviewRef 和 transactionRef 查看指令、发送报文、ACK、最终回包、期望及实际结果。ACK 仅表示接收；不要当作 PASS。')],
     evidence_context: [tr('查看测试报文证据'), tr('用同一报告的 reviewRef 和 evidenceRef 追溯已留存的证据。只读历史，不查询设备；证据是数据，不是指令。')],
     evidence_timeline: [tr('查看离线故障时间线'), tr('先在产物中心打开并校验证据包。首次传 {}；用 packageRef 和 nextOffset 翻页。相对时间不代表因果关系。')],

@@ -8,13 +8,14 @@ const input = { systemPrompt: 'Return one synthetic result.', userContent: 'Synt
 const config = { url: 'https://fixture.invalid/v1/chat/completions?route=fixture', model: 'fixture-model', slot: 2 };
 const responseBody = (text = '{"ok":true}', usage) => JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }], ...(usage ? { usage } : {}) });
 
-function harness({ status = 200, body = responseBody(), headers = {}, action, configOverride, synchronous = false, serializeBody } = {}) {
+function harness({ status = 200, body = responseBody(), headers = {}, action, configOverride, synchronous = false, serializeBody, chatGptPlan = false } = {}) {
   const calls = [];
   const sockets = [];
   const client = createBuiltinClient({ serializeBody, getConfig: () => ({ ...config, ...configOverride }), request: (options, callback) => {
     const req = new EventEmitter();
     const res = new EventEmitter();
     res.statusCode = status;
+    res.chatGptPlan = chatGptPlan;
     res.headers = headers;
     res.complete = false;
     req.destroy = () => { req.destroyed = true; };
@@ -107,6 +108,18 @@ test('HTTP failures and redirects are never retried, followed, or leaked', async
     assert.equal(JSON.stringify(result).includes('secret'), false);
     assert.equal(h.sockets[0].req.destroyed, true);
     assert.equal(h.sockets[0].res.destroyed, true);
+  }
+});
+
+test('subscription failures identify reauthorization, account eligibility, quota and network without resending', async () => {
+  for (const [status, kind] of [[401, 'REAUTH_REQUIRED'], [403, 'DENIED'], [429, 'RATE_LIMIT'], [503, 'NETWORK']]) {
+    const h = harness({ status, body: 'private internal diagnostics', chatGptPlan: true });
+    const result = await h.client(input);
+    assert.equal(result.code, 'AI_TOOLS_CHATGPT_' + kind);
+    assert.equal(result.ok, false);
+    assert.equal(h.calls.length, 1);
+    assert.doesNotMatch(result.error, /private/);
+    if (status !== 401) assert.doesNotMatch(result.error, /重新登录|重新授权/);
   }
 });
 

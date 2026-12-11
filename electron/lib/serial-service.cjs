@@ -541,11 +541,12 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     }
     if (protocolTaskConnection().busy) throw new Error(tr('RS232 正在处理其他发送或测试，请等待完成后重试。'));
     // The main process supplies this plan only after exact per-step confirmation.
+    // A null count is used only for a time-limited run. Its task stops the lease.
     const planned = confirmedPlan === undefined ? null : new Map(confirmedPlan.map(command =>
       [command.stepId, { binding: wireBinding(command), remaining: command.attempts, initial: command.attempts, singleOnly: Boolean(command.singleOnly) }]));
-    if (planned && (planned.size !== confirmedPlan.length || [...planned.values()].some(ticket => !Number.isSafeInteger(ticket.remaining) ||
-      ticket.remaining < 1 || ticket.singleOnly && ticket.remaining !== 1) || [...planned.values()].reduce((count, ticket) => count + ticket.remaining, 0) > 100)) {
-      throw new Error(tr('RS232 压测最多发送 100 条查询；请设置固定轮数，轮次间隔为 1–60 秒。'));
+    if (planned && (planned.size !== confirmedPlan.length || [...planned.values()].some(ticket =>
+      ticket.singleOnly ? ticket.remaining !== 1 : ticket.remaining !== null && (!Number.isSafeInteger(ticket.remaining) || ticket.remaining < 1)))) {
+      throw new Error(tr('这条 RS232 命令未包含在本次确认的运行计划中。'));
     }
     const owner = { session, observer: null };
     protocolTaskLease = owner;
@@ -557,7 +558,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
         rs232CommandId: query.commandId, rs232Command: query.snapshot, timeoutMs: query.timeoutMs } : query?.commandId);
       const ticket = planned?.get(query?.stepId);
       if (!allowed || allowed.hex !== query.hex || Boolean(allowed.receiveOnly) !== receiveOnly || session.write || owner.observer ||
-        (planned ? !ticket?.remaining || ticket.binding !== wireBinding(allowed) || allowed.singleOnly && ticket.initial !== 1
+        (planned ? !ticket || ticket.remaining === 0 || ticket.binding !== wireBinding(allowed) || allowed.singleOnly && ticket.initial !== 1
           : allowed.requiresConfirmation || allowed.singleOnly)) {
         throw new Error(tr('这条 RS232 命令未包含在本次确认的运行计划中。'));
       }
@@ -572,7 +573,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
         const { allowed, ticket } = plannedCommand(query, signal, false);
         const { bytes, ...options } = taskTransactionOptions(allowed, sessionId);
         if (transactions.hasPending() || !allowed.rawOnly && !transactions.canBeginChecked({ bytes, ...options })) throw uncertain();
-        if (ticket) ticket.remaining--;
+        if (ticket && ticket.remaining !== null) ticket.remaining--;
         if (!allowed.rawOnly) return writeBytes(session, bytes, { ...options, leased: true });
         const observation = observeTaskReceive(owner, signal, writeTimeoutMs + 500, entry => entry.hex.length > 0);
         try {
@@ -587,7 +588,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
       waitForReport(query, signal) {
         const { allowed, ticket } = plannedCommand(query, signal, true);
         if (transactions.hasPending() || session.reportConflicts?.has(allowed.commandId)) throw uncertain();
-        ticket.remaining--;
+        if (ticket && ticket.remaining !== null) ticket.remaining--;
         return observeTaskReceive(owner, signal, allowed.timeoutMs, entry => entry.kind === 'frame' && entry.protocol === 'xbh' &&
           matchesSingleReport(allowed.commandId, entry.hex)).promise;
       },

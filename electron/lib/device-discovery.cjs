@@ -6,6 +6,9 @@ const { tr } = require('./localization.cjs');
 const { registerDiscoveredDevices, markDeviceDiscoveryUnconfirmed, resolveDeviceRef, knownDevices } = require('./device-registry.cjs');
 
 const transports = ['adb', 'hdc'];
+// "adb devices" also starts the daemon. Killing the client before its startup
+// acknowledgement closes the reply pipe and can make the new daemon exit.
+const ADB_LIST_TIMEOUT_MS = 15000;
 const nativeMetadata = new Map();
 const probeScript = [
   "printf '__AWB_MODEL__'; param get const.product.model 2>/dev/null; printf '\\n'",
@@ -42,10 +45,13 @@ function parseChannelRows(transport, result) {
   if (!result?.ok) throw new Error(result?.error || String(result?.stderr || '') || tr('无法读取设备列表，请运行环境自检。'));
   const stdout = String(result.stdout || '');
   if (transport === 'adb') {
-    if (!stdout.split(/\r?\n/).some(line => line.trim() === 'List of devices attached')) {
+    const lines = stdout.split(/\r?\n/);
+    const header = lines.findIndex(line => line.trim() === 'List of devices attached');
+    const rows = parseAdbDeviceRows(stdout);
+    if (header < 0 || (!rows.length && lines.slice(header+1).some(line => line.trim()))) {
       throw new Error(tr('无法读取设备列表，请运行环境自检。'));
     }
-    return parseAdbDeviceRows(stdout).map(({ id, status, detail }) => ({
+    return rows.map(({ id, status, detail }) => ({
       id, status, model: detail.match(/model:([^\s]+)/)?.[1] || '', transport: 'adb', platform: 'android'
     }));
   }
@@ -55,59 +61,117 @@ function parseChannelRows(transport, result) {
   }
   return rows;
 }
-async function readDeviceChannels(options, publish) {
+function issueCode(result) {
+  if (result?.timedOut || result?.code === 'ETIMEDOUT') return 'TIMEOUT';
+  if (result?.code === 'ENOENT') return 'NOT_FOUND';
+  if (result?.code === 'EACCES') return 'ACCESS_DENIED';
+  return result?.ok ? 'INVALID_INPUT' : 'UNAVAILABLE';
+}
+
+async function readDeviceChannels(options, publish, flight) {
   const known = knownDevices().filter(device => device.status !== 'disconnected');
   const devices = Object.fromEntries(transports.map(transport => [transport, known.filter(device => device.transport === transport)]));
+  flight.startingAdb = devices.adb.length === 0;
   const channels = { adb: 'pending', hdc: 'pending' };
   const errors = {};
+  const issues = {};
+  const stale = () => flight.replaced;
   let unconnectedTargets = [];
   const snapshot = () => ({
     devices: transports.flatMap(transport => devices[transport]), channels: { ...channels }, errors: { ...errors },
-    available: Object.values(channels).includes('ready'), unconnectedTargets
+    available: Object.values(channels).includes('ready'), unconnectedTargets, issues: { ...issues }
   });
+  async function probe(transport, read) {
+    for (let attempt = 0; ; attempt++) {
+      if (stale()) return;
+      let result;
+      const started = Date.now();
+      try {
+        result = await read();
+        if (stale()) return;
+        return parseChannelRows(transport, result);
+      } catch (error) {
+        if (stale()) return;
+        const code = issueCode(result || error);
+        if (transport === 'adb') {
+          flight.report?.(code, Date.now() - started);
+          if (attempt === 0 && !result?.cancelled && !['NOT_FOUND','ACCESS_DENIED'].includes(code)) {
+            // Block writes immediately, but don't replace the visible list until the second read settles.
+            markDeviceDiscoveryUnconfirmed(transport);
+            await new Promise(resolve => setTimeout(resolve, 180));
+            continue;
+          }
+        }
+        issues[transport] = code;
+        throw error;
+      }
+    }
+  }
   async function discoverChannel(transport, read) {
     try {
-      const parsed = parseChannelRows(transport, await read());
+      const parsed = await probe(transport, read);
+      if (stale()) return;
       if (transport === 'hdc') unconnectedTargets = parsed.filter(device => !['device', 'unauthorized'].includes(device.status));
       const rows = transport === 'hdc' ? parsed.filter(device => ['device', 'unauthorized'].includes(device.status)) : parsed;
       devices[transport] = registerDiscoveredDevices(transport, rows);
       channels[transport] = 'ready';
     } catch (failure) {
+      if (stale()) return;
       errors[transport] = failure.message;
       devices[transport] = markDeviceDiscoveryUnconfirmed(transport);
       channels[transport] = 'unconfirmed';
     }
+    if (transport === 'adb') flight.startingAdb = false;
     publish?.(snapshot());
     if (transport === 'hdc' && channels.hdc === 'ready') {
       const enriched = await Promise.all(devices.hdc.map(device => enrichHarmonyDevice(device, options).catch(() => device)));
+      if (stale()) return;
       devices.hdc = registerDiscoveredDevices('hdc', enriched);
       publish?.(snapshot());
     }
   }
   await Promise.all([
-    discoverChannel('adb', () => (options.readAdb || runAdb)(['devices', '-l'], { timeoutMs: 10000, queueGlobal: true })),
+    // Listing is read-only and already single-flight. A slow adb connect must not queue it for seconds.
+    discoverChannel('adb', () => (options.readAdb || runAdb)(['devices', '-l'], {
+      timeoutMs: ADB_LIST_TIMEOUT_MS, queue: false, isCancelled: stale
+    })),
     discoverChannel('hdc', () => (options.readHdcHost || runHdcHost)(['list', 'targets', '-v'], { timeoutMs: 8000 }))
   ]);
   return snapshot();
 }
-let currentDiscovery = null;
-async function discoverDevices(options = {}, onProgress) {
-  if (Object.keys(options).length) return readDeviceChannels(options, onProgress);
-  if (!currentDiscovery) {
-    const flight = { listeners: new Set(), latest: null };
-    currentDiscovery = flight;
-    flight.promise = readDeviceChannels(options, snapshot => {
-      flight.latest = snapshot;
-      for (const listener of flight.listeners) listener(snapshot);
-    }).finally(() => { currentDiscovery = null; });
-  }
-  const flight = currentDiscovery;
-  if (onProgress) {
-    flight.listeners.add(onProgress);
-    if (flight.latest) onProgress(flight.latest);
-  }
-  try { return await flight.promise; }
-  finally { if (onProgress) flight.listeners.delete(onProgress); }
+function createDiscovery(options = {}) {
+  let current;
+  return async (onProgress, manual = false, report) => {
+    if (!current || (manual && !current.manual && !current.startingAdb)) {
+      const previous = current;
+      if (previous) previous.replaced = true;
+      const { promise, resolve, reject } = Promise.withResolvers();
+      const next = { listeners:new Set(), manual, report, replaced:false, resolve };
+      current = next;
+      next.promise = promise.finally(() => {
+        if (current === next) current = null;
+      });
+      // Adopt the new promise before either read settles, including for non-UI callers.
+      previous?.resolve(next.promise);
+      readDeviceChannels(options, snapshot => {
+        next.latest = snapshot;
+        for (const listener of next.listeners) listener(snapshot);
+      }, next).then(resolve, reject);
+    }
+    const flight = current;
+    flight.report ||= report;
+    if (onProgress) {
+      flight.listeners.add(onProgress);
+      if (flight.latest) onProgress(flight.latest);
+    }
+    try { return await flight.promise; }
+    finally { if (onProgress) flight.listeners.delete(onProgress); }
+  };
+}
+const sharedDiscovery = createDiscovery();
+async function discoverDevices(options = {}, onProgress, manual = false, report) {
+  const discover = Object.keys(options).length ? createDiscovery(options) : sharedDiscovery;
+  return discover(onProgress, manual, report);
 }
 async function listDevices(options) { return (await discoverDevices(options)).devices; }
-module.exports = { discoverDevices, listDevices, enrichHarmonyDevice };
+module.exports = { discoverDevices, listDevices, enrichHarmonyDevice, createDiscovery };

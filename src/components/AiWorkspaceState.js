@@ -1,3 +1,5 @@
+import { validAiSelectionDeviceId } from '../shared/aiSelectionDraft.js';
+
 export const AI_WORKSPACE_MODES = ['diagnose', 'analysis', 'task'];
 export const AI_WORKSPACE_TURN_LIMIT = 6;
 export const workspaceSelection = () => ({ keywords: '', from: '', to: '', contextLines: 3, maxLines: 2000 });
@@ -49,7 +51,8 @@ export function prepareWorkspaceContext(current, reportView, kind, findingIndex 
 
 export function prepareWorkspaceHandoff(current, metadata) {
   const targets = metadata.taskTargets || [];
-  const prepared = editWorkspaceCase(current, { question: metadata.question || metadata.title || '', deviceId: metadata.deviceId || targets[0]?.deviceId || current.deviceId, contextRef: null, context: null, sourceIds: [], text: '',
+  const deviceId = [metadata.deviceId, targets[0]?.deviceId, current.deviceId].find(id => id && validAiSelectionDeviceId(id)) || '';
+  const prepared = editWorkspaceCase(current, { question: metadata.question || metadata.title || '', deviceId, contextRef: null, context: null, sourceIds: [], text: '',
     preview: null, reportView: null, handoffId: metadata.id || metadata.handoffId, handoff: metadata, basketItemIds: [],
     selection: workspaceSelection(), selectionChanged: false,
     targetSelection: { tokens: targets.map(target => target.token) }, targets, findingIndex: null });

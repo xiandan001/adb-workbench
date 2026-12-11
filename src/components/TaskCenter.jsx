@@ -27,6 +27,7 @@ import { isSerialOnlyTask, prepareSavedTaskRun } from '../shared/taskQuickRun';
 import { getTaskReadiness, getTaskRequiredFields, TASK_PACKAGE_PLACEHOLDER } from '../shared/taskLibrary.js';
 import TaskCenterRecordingWorkspace from './TaskCenterRecordingWorkspace';
 import TaskCenterResultDrawer from './TaskCenterResultDrawer';
+import TaskStressProgress from './TaskStressProgress';
 import TaskAiTargets from './TaskAiTargets';
 import TaskCenterDraftDialog from './TaskCenterDraftDialog';
 import TaskRunComparisonDialog from './TaskRunComparisonDialog';
@@ -558,6 +559,23 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       setEditorMode('simple');
       setWorkspaceView('editor');
       setConfigurationFocus({ key: 'targets' });
+    });
+  };
+
+  const openProtocolDraft = script => {
+    if (runInFlightRef.current || recordingRunInFlightRef.current || starting) {
+      showToast?.(tr('请等待当前操作结束。'));
+      return;
+    }
+    setSelectedTaskId('');
+    replaceDraft(() => {
+      const next = cloneScript(script);
+      editReviewOrigin.current = null;
+      defaultTargetChosen.current = true;
+      setSelectedScriptId(next.id); setDraft(next); setSavedFingerprint('');
+      setSavedRun(null); setSelectedDeviceIds([]);
+      setEditorMode('advanced'); setWorkspaceView('editor'); setConfigurationFocus({ key:'targets' });
+      showToast?.(tr('仅载入新草稿，不会发送。请重新核对串口或 IP 对端，运行前需再次确认。'));
     });
   };
 
@@ -1449,7 +1467,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           initialError={onboardingLoadError}
         />
       )}
-      {selectedTask && <TaskCenterResultDrawer key={selectedTask.id} task={selectedTask} savedRun={history.some(item => item.id === selectedTask.id)} theme={t} onClose={() => setSelectedTaskId('')} onCancel={cancelTask} onOpenPath={openTaskPath}
+      {selectedTask && <TaskCenterResultDrawer key={selectedTask.id} task={selectedTask} history={history} onProtocolDraft={openProtocolDraft} savedRun={history.some(item => item.id === selectedTask.id)} theme={t} onClose={() => setSelectedTaskId('')} onCancel={cancelTask} onOpenPath={openTaskPath}
         onOpenAnalysis={onOpenAnalysis}
         onCompareParent={task => { setComparisonSelection({ beforeId: task.parentTaskId, afterId: task.id }); setSelectedTaskId(''); setComparisonOpen(true); }}
         onRerun={task => { if (task) { setActiveTasks(items => [task, ...items.filter(item => item.id !== task.id)]); setSelectedTaskId(task.id); } }} />}
@@ -1697,7 +1715,6 @@ function StressConfig({ script, isDark, softClass, onChange }) {
   const acceptance = script.acceptance || {};
   const thresholds = acceptance.thresholds || {};
   const report = script.report || {};
-  const queries = script.steps.filter(step => step.type === 'rs232Query').length;
   const serialOnly = isSerialOnlyTask(script);
   const setLoop = (patch) => onChange({ loop: { ...loop, ...patch } });
   const setAcceptance = (patch) => onChange({ acceptance: { ...acceptance, ...patch } });
@@ -1707,7 +1724,7 @@ function StressConfig({ script, isDark, softClass, onChange }) {
   return (
     <div className={`rounded-xl border p-4 ${softClass}`}>
       <div className={`font-semibold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("自动化压测")}</div>
-      <p className={`text-xs mt-1 ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{script.steps.some(s => s.type === 'ipControlQuery') ? tr('协议任务最多发送 100 条，压测需要固定轮数，多轮间隔为 1–60 秒。') : queries ? tr('含 RS232 命令时仅按固定轮数运行：最长时长填 0，整次最多发送 100 条；多轮间隔 1–60 秒。') : tr("本地 ADB/UIAutomator 执行，AI 只允许参与报告总结。")}</p>
+      <p className={`text-xs mt-1 ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{tr('仅按时长运行时，循环次数填 0；不需要轮次等待时，间隔填 0。')}</p>
 
       <div className="mt-4 grid gap-3 lg:grid-cols-4">
         <NumberField label={tr("循环次数")} value={loop.count ?? 1} onChange={(value) => setLoop({ count: value })} isDark={isDark} />
@@ -2651,7 +2668,9 @@ function TaskCard({ task, theme, onCancel, onOpenTask }) {
   const isDark = isDarkTheme(theme);
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
-  const progress = task.totalSteps ? Math.round(((task.completedSteps + task.failedSteps) / task.totalSteps) * 100) : 0;
+  const timed = task.mode === 'stress' && task.stressDurationMs > 0;
+  const timeOnly = task.mode === 'stress' && !task.totalSteps;
+  const progress = task.totalSteps ? Math.min(100, Math.round(((task.completedSteps + task.failedSteps) / task.totalSteps) * 100)) : 0;
   const running = task.status === 'running' || task.status === 'queued';
   return (
     <div className={`rounded-lg border p-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
@@ -2662,13 +2681,14 @@ function TaskCard({ task, theme, onCancel, onOpenTask }) {
         </div>
         <StatusPill status={task.interrupted ? 'interrupted' : task.status} />
       </div>
-      {running && <div className={`mt-3 h-2 rounded-full overflow-hidden ${isDark ? 'bg-[#2D2F33]' : 'bg-slate-200'}`}>
+      {timed && <TaskStressProgress task={task} />}
+      {running && !timed && !timeOnly && <div className={`mt-3 h-2 rounded-full overflow-hidden ${isDark ? 'bg-[#2D2F33]' : 'bg-slate-200'}`}>
         <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progress}%` }} />
       </div>}
-      <div className={`mt-2 text-xs ${muted}`}>{tr("完成 ")}{task.completedSteps || 0}{tr("，失败 ")}{task.failedSteps || 0}{tr("，总计 ")}{task.totalSteps || 0}</div>
+      <div className={`mt-2 text-xs ${muted}`}>{tr("完成 ")}{task.completedSteps || 0}{tr("，失败 ")}{task.failedSteps || 0}{!timeOnly && <>{tr("，总计 ")}{task.totalSteps || 0}</>}</div>
       {task.error && <p className="mt-2 text-xs text-red-500 break-words">{tr(task.error)}</p>}
       <button type="button" onClick={() => onOpenTask?.(task)} className="mt-2 text-xs text-emerald-500 hover:underline">{tr("查看设备、步骤与日志")}</button>
-      {task.mode === 'stress' && task.stressSummary && (
+      {!timed && task.mode === 'stress' && task.stressSummary && (
         <div className={`mt-2 text-xs ${task.stressSummary.passed ? 'text-emerald-400' : 'text-red-400'}`}>{tr("压测轮次 ")}{task.stressSummary.successRounds || 0}/{task.stressSummary.totalRounds || 0}{tr("，成功率 ")}{task.stressSummary.successRate || 0}%
         </div>
       )}

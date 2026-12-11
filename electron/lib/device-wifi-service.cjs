@@ -2,7 +2,7 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { wifiStatusScope, readStatusLink, readCurrentNetworkLink, sameWifiLink } = require('./device-wifi-details.cjs');
-const { isFreshWrongPassword } = require('./device-wifi-password.cjs');
+const { freshConnectionFailure } = require('./device-wifi-password.cjs');
 const { validPassword } = require('./wifi-password-format.mjs');
 
 const CONNECT_POLL_LIMIT = 18;
@@ -169,15 +169,16 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
     return response;
   }
 
-  async function readDetails(target) {
+  async function readDetails(target, addressOnly = false) {
     const first = openingLink;
-    const reuse = first && first.id === target.id && target.transportId && first.transportId === target.transportId &&
+    const reuse = !addressOnly && first && first.id === target.id && target.transportId && first.transportId === target.transportId &&
       performance.now() - first.at < 1500 && !pending.has(target.id);
     openingLink = null;
     const before = reuse ? first.status : await readStatus(target, true, true);
     if (!before.ok) return before;
     if (!before.link) return failures(before.connectionKnown ? 'NOT_CONNECTED' : 'DETAILS_FAILED');
     const basic = { ok: true, details: before.link.details };
+    if (addressOnly && basic.details.ipv4?.length) return basic;
     if (!before.link.details.bssid || !readWifiConnectivity) return basic;
     let result;
     try { result = await readWifiConnectivity(target); } catch { /* basic status is still available */ }
@@ -219,17 +220,27 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
     return networks.length ? annotateSavedNetworks(networks, await listSavedProfiles(target)) : networks;
   }
 
-  async function confirmNetwork(target, ssid, security) {
+  async function confirmNetwork(target, ssid, security, checkFailure) {
     const deadline = performance.now() + 18000;
     let matchingReads = 0;
+    let checkedLastRead = false, missingAddress = false;
     for (let attempt = 0; attempt < CONNECT_POLL_LIMIT && performance.now() < deadline; attempt++) {
       await sleep(attempt === 0 ? 500 : 800);
-      const after = await readStatus(target);
+      const { link, ...after } = await readStatus(target, true);
       if (!after.ok && after.code === 'DEVICE_UNAVAILABLE') return after;
-      matchingReads = matchesNetwork(after, ssid, security) ? matchingReads + 1 : 0;
+      if (after.ok && !after.enabled) return failures('WIFI_DISABLED');
+      const matches = matchesNetwork(after, ssid, security);
+      missingAddress = matches && link?.missingAddress;
+      matchingReads = matches && !missingAddress ? matchingReads + 1 : 0;
       if (matchingReads >= 2) return after;
+      // A full Wi-Fi dump is relatively expensive. Probe only stalled joins at
+      // 1.3 s and 4.5 s, never during the two consecutive success reads.
+      checkedLastRead = !matchingReads && (attempt === 1 || attempt === 5);
+      const reason = checkedLastRead && await checkFailure?.();
+      if (reason) return failures(reason);
     }
-    return failures('CONNECTION_UNCONFIRMED');
+    const reason = !matchingReads && !checkedLastRead && await checkFailure?.();
+    return failures(reason || (missingAddress ? 'IP_UNAVAILABLE' : 'CONNECTION_UNCONFIRMED'));
   }
 
   async function passwordState(target, ssid, security) {
@@ -273,7 +284,11 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
       } catch { return { ...status, scanError: 'SCAN_FAILED' }; }
     }),
     status: args => withTarget(args, false, 'STATUS_FAILED', target => readStatus(target, false, true)),
-    details: args => withTarget(args, false, 'DETAILS_FAILED', readDetails),
+    details: args => withTarget(args, false, 'DETAILS_FAILED', async target => {
+      if (args.expectedTransportId && (!target.canWrite || target.transportId !== args.expectedTransportId)) return failures('DEVICE_UNAVAILABLE');
+      const result = await readDetails(target, Boolean(args.expectedTransportId));
+      return result.ok && target.canWrite ? { ...result, transportId: target.transportId } : result;
+    }),
     openSettings: args => withTarget(args, true, 'UNSUPPORTED', async target => {
       const code = commandFailure(await openWifiSettings?.(target), 'UNSUPPORTED');
       return code ? failures(code) : { ok: true };
@@ -324,20 +339,28 @@ function createDeviceWifiService({ resolveTarget, runWifi, runPrivateWifi, runSa
       if (useSaved !== undefined && typeof useSaved !== 'boolean') return failures('INVALID_NETWORK');
       if (!validPassword(useSaved ? 'open' : security, password)) return failures('INVALID_PASSWORD');
       return withTarget(args, true, useSaved ? 'SAVED_CONNECT_UNAVAILABLE' : 'CONNECT_FAILED', async target => {
-        const before = await readStatus(target);
+        const { link, ...before } = await readStatus(target, true);
         if (!before.ok) return before;
         if (!before.enabled) return failures('WIFI_DISABLED');
+        if (link?.missingAddress && matchesNetwork(before, ssid, security)) return failures('IP_UNAVAILABLE');
         if (useSaved) return connectSaved(target, ssid, security, before);
         if (matchesNetwork(before, ssid, security)) return { ...before, alreadyConnected: true };
-        const passwordBefore = await passwordState(target, ssid, security);
+        let baseline = await passwordState(target, ssid, security);
+        const checkFailure = baseline && (async () => {
+          const current = await passwordState(target, ssid, security);
+          const reason = freshConnectionFailure(baseline, current);
+          // Once Android creates a new profile, do not attribute a replacement
+          // profile's counters to the original attempt.
+          if (baseline.networkId === null && Number.isInteger(current?.networkId)) baseline = current;
+          return reason;
+        });
         const reply = await runPrivateWifi(target, ['connect-network', ssid, security, ...(security === 'open' ? [] : [password])]);
         const code = commandFailure(reply, 'CONNECT_FAILED');
-        if (code || /^\s*Connection failed\b/im.test(reply.stdout || '')) return failures(code || 'CONNECT_FAILED');
-
-        const result = await confirmNetwork(target, ssid, security);
-        if (result.code === 'CONNECTION_UNCONFIRMED' && passwordBefore &&
-            isFreshWrongPassword(passwordBefore, await passwordState(target, ssid, security))) return failures('WRONG_PASSWORD');
-        return result;
+        if (code && code !== 'CONNECT_FAILED') return failures(code);
+        if (code || /^\s*Connection failed\b/im.test(reply.stdout || '')) {
+          return failures(await checkFailure?.() || 'CONNECT_FAILED');
+        }
+        return confirmNetwork(target, ssid, security, checkFailure);
       });
     }
   };

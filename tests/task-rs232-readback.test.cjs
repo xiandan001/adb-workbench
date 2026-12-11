@@ -17,13 +17,13 @@ function fakeLease(makeRead, makeWrite) {
     } };
 }
 
-test('each parameter row consumes a distinct reviewed write and read ticket against the existing send cap', async () => {
+test('each parameter row consumes a distinct reviewed write and read ticket beyond 100 sends', async () => {
   const plan = validateSerialPlan(stress(10));
   assert.equal(plan.commands.length, 10);
   assert.equal(new Set(plan.commands.map(c => c.stepId)).size, 10);
   assert.equal(plan.commands.filter(c => c.requiresConfirmation).length, 5);
   assert.ok(plan.commands.every(c => c.attempts === 10));
-  assert.throws(() => validateSerialPlan(stress(11)), { code: 'TASK_RS232_LIMIT' });
+  assert.ok(validateSerialPlan(stress(11)).commands.every(c => c.attempts === 11));
   const script = stress(1); script.steps.push({ type: 'rs232Query', id: 'step:case:1:read', rs232CommandId: 'lango-043' });
   assert.throws(() => validateSerialPlan(script), { code: 'TASK_RS232_STEP_IDS' });
   const result = await inspectTaskRun({ script: stress(1), deviceIds: [], serialSessionId: 's' }, {

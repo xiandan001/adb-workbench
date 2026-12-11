@@ -1,5 +1,5 @@
 import { useCallback, useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import { RefreshCw, Smartphone, Settings, Camera, RotateCcw, Wifi, Loader2, FolderOpen, Download, Folder, Package, Copy, X, Trash2, Palette, History, Video, DownloadCloud, CheckCircle2, AlertCircle, Lock, ClipboardCheck, Gauge, ClipboardList, ShieldCheck, ArrowLeft, Search, Star, MessageSquare } from 'lucide-react';
+import { RefreshCw, Smartphone, Settings, Camera, RotateCcw, Wifi, Loader2, FolderOpen, Download, Folder, Package, X, Palette, History, Video, DownloadCloud, CheckCircle2, AlertCircle, Lock, ClipboardCheck, Gauge, ClipboardList, ShieldCheck, ArrowLeft, Search, Star, MessageSquare } from 'lucide-react';
 import './index.css';
 import './styles/workbenchLayout.css';
 import './styles/mainWindowDivider.css';
@@ -8,6 +8,7 @@ import brandIcon from '../assets/brand/icon-128.png';
 import themes from './data/themes';
 import { getChangelog } from './data/changelogs';
 import DeviceCard from './components/DeviceCard';
+import ConnectionHistoryPage from './components/ConnectionHistoryPage';
 import { MemberCenter, PerformanceDashboard, TaskCenter, TroubleshootingWizard, ArtifactCenter, QualityCenter, SerialPanel, warmWorkbenchPage } from './components/deferredWorkbenchPages.jsx';
 import MembershipDialog from './components/MembershipDialog';
 import { canUseMembershipFeature } from './shared/membershipEntitlements';
@@ -36,7 +37,7 @@ import SettingsSoftwareDirectory from './components/SettingsSoftwareDirectory';
 import StartupPreferences from './components/StartupPreferences';
 import LanguagePreferences from './components/LanguagePreferences';
 import InitialLanguageDialog from './components/InitialLanguageDialog';
-import { tr, useLocale, getLocale, useLanguageSelectionPending } from './shared/i18n.js';
+import { tr, useLocale, useLanguageSelectionPending } from './shared/i18n.js';
 import FeedbackSection, { FeedbackDialog } from './components/FeedbackSection';
 import ApplicationLogSection from './components/ApplicationLogSection';
 import DiagnosticCaptureButton from './components/DiagnosticCaptureButton.jsx';
@@ -101,7 +102,7 @@ function App() {
   const selectedApplication = navigationContext?.deviceId === activeDeviceId ? navigationContext.packageName || '' : applicationForDevice(applicationMemory, activeDeviceId);
   const applicationContext = { deviceId: activeDeviceId, packageName: selectedApplication };
   const [loading, setLoading] = useState(false);
-  const [discoveryNotice, setDiscoveryNotice] = useState({ channels: [], failure: '' });
+  const [discoveryNotice, setDiscoveryNotice] = useState({ channels: [], failure: '', initial: true });
   const { errors: deviceOperationErrors, showError: showDeviceOperationError, dismissError: dismissDeviceOperationError } = useDeviceOperationErrors();
   const [navigation, setNavigation] = useState(readInitialNavigation);
   const { activeTab, sshVisited, aiToolsVisited, aiVisited } = navigation;
@@ -531,8 +532,15 @@ function App() {
 
   const fetchDevices = useMemo(() => {
     let activeRequest = null;
-    const applyDiscovery = snapshot => {
-      const { devices: nextDevices, channels } = Array.isArray(snapshot) ? { devices: snapshot } : snapshot;
+    const applyDiscovery = (request, snapshot) => {
+      if (activeRequest !== request) return;
+      const { devices: reported, channels, adbIssue } = Array.isArray(snapshot) ? { devices: snapshot } : snapshot;
+      // HDC can report while the user is replacing a failed ADB read. A pending
+      // channel is not a fresh device observation and must not repaint prior rows.
+      const nextDevices = channels?.adb === 'pending' ? reported.map(device =>
+        device.transport === 'adb' && device.status === 'unconfirmed'
+          ? devicesRef.current.find(previous => previous.id === device.id) || device : device
+      ) : reported;
       devicesRef.current = nextDevices;
       setDevices(previous => JSON.stringify(previous) === JSON.stringify(nextDevices) ? previous : nextDevices);
       setActiveDeviceId(previous => {
@@ -544,37 +552,56 @@ function App() {
         if (row) return ['device', 'unconfirmed'].includes(row.status) ? target : '';
         return previous === target && resolveActiveDeviceId(target, nextDevices, channels) === target ? target : '';
       });
-      // A channel can recover before another channel returns; do not keep its old manual warning.
+      // Progress and completion can carry the same failed probe; stamp it only once.
+      if (adbIssue) request.checkedAt ||= Date.now();
       setDiscoveryNotice(previous => {
         const remaining = channels ? previous.channels.filter(channel => channels[channel] !== 'ready') : [];
-        return remaining.length === previous.channels.length && !previous.failure ? previous : { channels: remaining, failure: '' };
+        if (channels?.adb === 'pending') {
+          return remaining.length === previous.channels.length ? previous : { ...previous, channels:remaining };
+        }
+        if (adbIssue) return { channels:remaining, failure:'', adbIssue, checkedAt:request.checkedAt };
+        const initial = previous.initial && channels?.hdc === 'pending' && !nextDevices.length;
+        if (initial) return previous;
+        return remaining.length === previous.channels.length && !previous.failure && !previous.initial && !previous.adbIssue
+          ? previous : { channels:remaining, failure:'' };
       });
       return channels;
     };
     const run = async request => {
       try {
-        const snapshot = window.electronAPI ? await window.electronAPI.getDevices(applyDiscovery) : [];
-        const channels = applyDiscovery(snapshot);
+        const snapshot = window.electronAPI ? await window.electronAPI.getDevices(
+          value => applyDiscovery(request, value), { manual: request.manual, retry: true }
+        ) : [];
+        if (activeRequest !== request) return;
+        const channels = applyDiscovery(request, snapshot);
         if (request.manual) {
-          const unavailable = Object.keys(channels || {}).filter(channel => channels[channel] === 'unconfirmed');
-          setDiscoveryNotice({ channels: unavailable, failure: '' });
+          const unavailable = Object.keys(channels || {}).filter(channel => channels[channel] === 'unconfirmed' && !(channel === 'adb' && snapshot.adbIssue));
+          setDiscoveryNotice(previous => ({ ...previous, channels:unavailable, failure:'' }));
         }
       } catch (err) {
+        if (activeRequest !== request) return;
         devicesRef.current = devicesRef.current.map(device => ({ ...device, status: 'unconfirmed' }));
         setDevices(previous => previous.map(device => ({ ...device, status: 'unconfirmed' })));
         if (request.manual) setDiscoveryNotice({ channels: [], failure: err?.message || tr("请检查 ADB 环境") });
+        else {
+          const checkedAt = Date.now();
+          setDiscoveryNotice(previous => previous.initial || previous.adbIssue
+            ? { channels:[], failure:'', adbIssue:'UNAVAILABLE', checkedAt } : previous);
+        }
       } finally {
-        activeRequest = null;
-        if (request.manual) setLoading(false);
+        if (activeRequest === request) {
+          activeRequest = null;
+          if (request.manual) setLoading(false);
+        }
       }
     };
     return ({ manual = false } = {}) => {
-      if (!activeRequest) {
-        const request = { manual: false, promise: null };
+      if (!activeRequest || (manual && !activeRequest.manual && Date.now() - activeRequest.startedAt >= 500)) {
+        const request = { manual: false, promise: null, startedAt: Date.now() };
         activeRequest = request;
         request.promise = Promise.resolve().then(() => run(request));
       }
-      // A user refresh joins the existing probe without launching a competing request.
+      // Coalesce rapid clicks, but let a user replace a stalled background read.
       if (manual && !activeRequest.manual) {
         activeRequest.manual = true;
         setLoading(true);
@@ -1460,15 +1487,17 @@ function App() {
     }
   };
 
-  const connectDevice = async (address, historyEntry, { adbOnly = false } = {}) => {
+  const connectDevice = async (address, historyEntry, { adbOnly = false, source } = {}) => {
     const target = address.trim();
     const key = historyEntry?.deviceId || target;
     if (!target || connectingAddressesRef.current.has(key)) return null;
     connectingAddressesRef.current.add(key);
     setConnectionResults(prev => ({ ...prev, [key]: { status: 'loading', address: target, message: tr("正在连接…") } }));
     try {
-      const result = await connectWirelessDevice(target, { api: window.electronAPI, refreshDevices: fetchDevices, historyEntry, adbOnly });
-      if (result.history) void refreshConnectionHistory();
+      const result = await connectWirelessDevice(target, {
+        api: window.electronAPI, refreshDevices: fetchDevices, refreshHistory: () => refreshConnectionHistory(),
+        historyEntry, adbOnly, source, onWarning: showToast
+      });
       setConnectionResults(prev => ({ ...prev, [key]: { ...result, address: target, status: result.success ? 'success' : 'error' } }));
       if (!adbOnly) {
         showToast(result.message);
@@ -1480,7 +1509,7 @@ function App() {
     }
   };
 
-  const connectFromWifiDetails = address => connectDevice(address, undefined, { adbOnly: true });
+  const connectFromWifiDetails = (address, source) => connectDevice(address, undefined, { adbOnly: true, source });
 
   const handleWifiConnect = async (e) => {
     e.preventDefault();
@@ -1552,6 +1581,17 @@ function App() {
   const error = discoveryNotice.failure
     ? tr("设备状态刷新失败：{0}。已保留设备选择，请运行环境自检。", { 0: discoveryNotice.failure })
     : discoveryNotice.channels.length ? tr('{0} 探测未完成，已保留原设备选择。请等待自动刷新或运行环境自检。', { 0: discoveryNotice.channels.map(channel => channel.toUpperCase()).join(' / ') }) : '';
+  const discoveryHint = discoveryNotice.adbIssue && ({
+    TIMEOUT: tr('ADB 响应超时，正在自动重试。'),
+    INVALID_INPUT: tr('ADB 返回的列表不完整，正在自动重试。'),
+    NOT_FOUND: tr('未找到 ADB，请运行环境自检。'),
+    ACCESS_DENIED: tr('ADB 访问受限，请运行环境自检。')
+  }[discoveryNotice.adbIssue] || tr('ADB 连接异常，正在自动重试。'));
+  const discoveryStatus = discoveryHint && tr('{0} 上次检查：{1}', {
+    0: discoveryHint, 1: new Date(discoveryNotice.checkedAt).toLocaleTimeString(locale, {hour12:false})
+  });
+  const listPlaceholder = !deviceCards.length && (discoveryNotice.initial
+    ? tr('正在读取设备列表…') : discoveryStatus ? tr('设备列表读取失败') : '');
   const isVipOrLoading = canUseMembershipFeature(vipStatus, 'devices') || vipStatus.reason === 'loading';
   const eligibleDevices = isVipOrLoading ? deviceCards : [activeDevice || deviceCards[0]].filter(Boolean);
   const visibleDevices = filterDeviceCards(eligibleDevices, { query: deviceQuery, names: deviceNames, pinnedIds: pinnedDeviceIds });
@@ -1839,7 +1879,7 @@ function App() {
             <h2 className={`text-xl font-bold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>
               {activeCenter?.title || (activeTab === 'devices' ? tr("已连接设备") : activeTab === 'firmware' ? tr('固件刷机') : activeTab === 'serial' ? tr("串口 / RS232") : activeTab === 'ssh' ? tr("SSH 工作区") : activeTab === 'history' ? tr("连接历史") : activeTab === 'member' ? tr("会员中心") : activeTab === 'settings' ? tr('偏好设置') : tr("全局设置"))}
             </h2>
-            {activeTab === 'devices' && <p className={`text-xs mt-1 ${t.textMuted}`}>{tr("每 5 秒自动刷新 · 当前设备断开后自动选用在线设备")}</p>}
+            {activeTab === 'devices' && <p role="status" className={`text-xs mt-1 ${discoveryStatus ? (isDark ? 'text-amber-300' : 'text-amber-700') : t.textMuted}`}>{discoveryStatus || tr("每 5 秒自动刷新 · 当前设备断开后自动选用在线设备")}</p>}
             {activeTab === 'serial' && <p className={`text-xs mt-1 ${t.textMuted}`}>{tr('通过串口或网络连接设备，收发调试数据。')}</p>}
             {activeTab === 'ssh' && <p className={`text-xs mt-1 ${t.textMuted}`}>{tr("多台主机 · 多个终端 · 文件与终端同屏操作")}</p>}
             {activeTab === 'ai-tools' && <p className={`text-xs mt-1 ${t.textMuted}`}>{tr("供应商配置 · 额度查询 · 安全切换与恢复")}</p>}
@@ -1873,7 +1913,7 @@ function App() {
           )}
           <LanguageLoadNotice />
           {['devices', 'troubleshoot', 'quality', 'tasks', 'performance', 'artifacts'].includes(activeTab) &&
-            <WorkbenchContextBar devices={deviceCards} activeDevice={activeDevice} deviceNames={deviceNames} onDeviceChange={chooseDevice}
+            <WorkbenchContextBar devices={deviceCards} activeDevice={activeDevice} deviceNames={deviceNames} onDeviceChange={chooseDevice} listPlaceholder={listPlaceholder}
               packageName={selectedApplication} onApplicationChange={chooseApplication} theme={t} onEnvironment={() => setEnvironmentCheckModalOpen(true)} />}
           {centerTabs && <div className="w-full min-w-0"><WorkbenchCenterTabs center={centerTabs} activeTab={currentCenterTab} onIntent={warmWorkbenchPage} onChange={page => {
             if (page === 'ai-analysis' || page === 'ai-task') {
@@ -1991,7 +2031,16 @@ function App() {
                 </div>
               </div>}
               <div className="workbench-device-grid"><div className="workbench-device-list">
-                {deviceCards.length === 0 && !loading && !error ? (
+                {listPlaceholder && !error ? (
+                  <div className={`col-span-full flex flex-col items-center justify-center gap-3 py-20 text-sm ${t.textMuted}`} role="status">
+                    {discoveryNotice.initial || loading
+                      ? <Loader2 className="animate-spin text-emerald-500" size={30} aria-hidden="true" />
+                      : <AlertCircle className="text-amber-500" size={30} aria-hidden="true" />}
+                    <p>{loading ? tr('正在读取设备列表…') : listPlaceholder}</p>
+                    {discoveryStatus && !loading && <button type="button" onClick={() => setEnvironmentCheckModalOpen(true)}
+                      className={`rounded-lg px-3 py-2 ${t.button.secondary}`}>{tr('打开环境自检')}</button>}
+                  </div>
+                ) : deviceCards.length === 0 && !loading && !error ? (
                   <div className={`col-span-full flex flex-col items-center justify-center py-20 ${isDarkTheme(t) ? 'text-[#9AA0A6]' : 'text-[#9AA0A6]'}`}>
                     <Smartphone size={48} className={`mb-4 opacity-50 ${t.primary === 'cyan' || t.primary === 'blue' ? 'text-cyan-400' : t.primary === 'pink' ? 'text-pink-400' : t.primary === 'green' ? 'text-green-400' : t.primary === 'orange' ? 'text-orange-400' : 'text-emerald-400'}`} />
                     <p className="text-lg">{tr("未发现设备")}</p>
@@ -2176,132 +2225,18 @@ function App() {
           )}
 
           {activeTab === 'history' && (
-            <div className="space-y-6">
-              {/* 连接历史记录页面 */}
-              <div className={`p-6 rounded-xl border shadow-sm ${isDarkTheme(t) ? 'bg-slate-800/80 border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('devices')}
-                      className={`inline-flex w-fit items-center gap-2 px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${isDarkTheme(t) ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
-                    >
-                      <ArrowLeft size={16} />{tr("返回设备列表")}</button>
-                    <h3 className={`text-lg font-semibold flex items-center gap-2 ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-800'}`}>
-                      <History size={20} className={t.primary === 'cyan' || t.primary === 'blue' ? 'text-blue-400' : t.primary === 'pink' ? 'text-pink-400' : t.primary === 'green' ? 'text-green-400' : t.primary === 'orange' ? 'text-orange-400' : 'text-emerald-500'} />{tr("连接历史")}<span className={`text-sm font-normal ml-2 px-2 py-0.5 rounded-full ${isDarkTheme(t) ? 'bg-[#3E4145] text-[#9AA0A6]' : 'bg-slate-100 text-[#80868B]'}`}>
-                        {connectionHistory.length}{tr(" 条")}</span>
-                    </h3>
-                  </div>
-                  {connectionHistory.length > 0 && (
-                    <button
-                      onClick={() => {
-                        showConfirm({
-                          title: tr("清除连接历史"),
-                          message: tr("确定要清除所有连接历史吗？"),
-                          confirmLabel: tr("清除历史"),
-                          rememberKey: 'history.clearConnections',
-                          onConfirm: () => changeConnectionHistory(null)
-                        });
-                      }}
-                      disabled={historyChanging}
-                      className={`text-sm px-4 py-2 rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 ${isDarkTheme(t) ? 'text-[#9AA0A6] hover:text-red-400 hover:bg-red-900/30' : 'text-[#80868B] hover:text-red-600 hover:bg-red-50'}`}
-                    >
-                      <RotateCcw size={14} />{tr("一键清除")}</button>
-                  )}
-                </div>
-                {connectionHistory.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-16">
-                    <History size={48} className={`mb-4 opacity-30 ${t.primary === 'cyan' || t.primary === 'blue' ? 'text-cyan-400' : t.primary === 'pink' ? 'text-pink-400' : t.primary === 'green' ? 'text-green-400' : t.primary === 'orange' ? 'text-orange-400' : 'text-emerald-400'}`} />
-                    <p className={`text-lg ${isDarkTheme(t) ? 'text-[#80868B]' : 'text-[#9AA0A6]'}`}>{tr("暂无连接历史")}</p>
-                    <p className={`text-sm mt-1 ${isDarkTheme(t) ? 'text-slate-600' : 'text-[#9AA0A6]'}`}>{tr("通过 Wi-Fi 连接设备后会显示在这里")}</p>
-                  </div>
-                ) : (
-                  <div className="workbench-history-grid">
-                    {(() => {
-                      const isVipOrLoading = canUseMembershipFeature(vipStatus, 'connection-history') || vipStatus.reason === 'loading';
-                      const storedHistory = connectionHistory.slice(0, membershipLimits.storedConnectionHistoryLimit);
-                      const visibleHistory = isVipOrLoading ? storedHistory : storedHistory.slice(0, membershipLimits.freeConnectionHistoryLimit);
-                      const lockedHistoryCount = storedHistory.length - visibleHistory.length;
-                      return (
-                        <>
-                          {visibleHistory.map((item) => {
-                            const address = historyConnectionAddress(item);
-                            const connectionResult = connectionResults[item.deviceId || address];
-                            return (
-                      <div
-                        key={JSON.stringify([item.id, item.deviceId])}
-                        className={`workbench-history-card p-4 rounded-xl border transition-all hover:shadow-md group ${isDarkTheme(t) ? 'bg-slate-700/50 border-[#5F6368] hover:border-slate-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}
-                      >
-                        <div className="flex flex-1 items-start justify-between gap-3">
-                          <div className="flex-1 min-w-0">
-                            <div className="mb-3 grid grid-cols-[2rem_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5">
-                              <div className={`row-span-2 flex size-8 items-center justify-center rounded-lg ${isDarkTheme(t) ? 'bg-slate-600' : 'bg-slate-200'}`}>
-                                {item.type === 'wifi' ? (
-                                  <Wifi size={16} className="text-emerald-500" />
-                                ) : (
-                                  <Smartphone size={16} className="text-slate-500" />
-                                )}
-                              </div>
-                              <span title={item.deviceName} className={`workbench-history-name line-clamp-2 font-semibold leading-5 ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-700'}`}>
-                                {item.deviceName}
-                              </span>
-                              <span className={`workbench-history-platform col-start-2 text-xs ${t.textMuted}`}>{platformLabel(item.deviceId)}</span>
-                            </div>
-                            {item.ip && (
-                              <div className="workbench-history-address flex items-center gap-2 mb-2">
-                                <code className={`text-sm px-2 py-1 rounded ${isDarkTheme(t) ? 'bg-slate-600 text-[#E8EAED]' : 'bg-slate-200 text-slate-600'}`}>{item.ip}</code>
-                                <button
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(item.ip);
-                                    showToast(tr("IP 已复制"));
-                                  }}
-                                  className={`p-1.5 rounded-lg transition-colors ${isDarkTheme(t) ? 'hover:bg-slate-600 text-[#9AA0A6] hover:text-[#E8EAED]' : 'hover:bg-slate-200 text-[#9AA0A6] hover:text-slate-600'}`}
-                                  title={tr("复制 IP")}
-                                >
-                                  <Copy size={14} />
-                                </button>
-                              </div>
-                            )}
-                            <div className={`text-xs ${isDarkTheme(t) ? 'text-[#80868B]' : 'text-[#9AA0A6]'}`}>
-                              {new Date(item.timestamp).toLocaleString(getLocale(), { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                            </div>
-                          </div>
-                          <button type="button" disabled={historyChanging} onClick={() => void changeConnectionHistory(item)}
-                            aria-label={tr('删除连接记录 {0}', { 0: item.deviceId })} title={tr('删除连接记录 {0}', { 0: item.deviceId })}
-                            className={`inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-red-500/10 hover:text-red-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500 disabled:opacity-50 ${t.textMuted}`}>
-                            <Trash2 size={15} aria-hidden="true" />
-                          </button>
-                        </div>
-                        <div className={`mt-3 pt-3 border-t flex gap-2 ${isDarkTheme(t) ? 'border-[#5F6368]' : 'border-slate-200'}`}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveTab('devices');
-                              void connectDevice(address, item);
-                            }}
-                            disabled={!address || connectionResult?.status === 'loading'}
-                            className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 ${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''}`}
-                          >
-                            {connectionResult?.status === 'loading' && <Loader2 size={14} className="animate-spin" />}
-                            {!address ? tr("USB 设备请重新插拔") : connectionResult?.status === 'loading' ? tr("连接中…") : tr("连接")}
-                          </button>
-                        </div>
-                        {connectionResult && <p role={connectionResult.status === 'error' ? 'alert' : 'status'} className={`mt-2 break-words text-xs ${connectionResult.status === 'error' ? 'text-red-500' : connectionResult.status === 'success' ? 'text-emerald-500' : t.textMuted}`}>{connectionResult.message}</p>}
-                      </div>
-                    ); })}
-                    {lockedHistoryCount > 0 && (
-                      <div className={`col-span-full flex items-center justify-center gap-3 p-5 rounded-xl border-2 border-dashed ${isDarkTheme(t) ? 'border-[#3E4145] bg-slate-800/40' : 'border-slate-300 bg-slate-50'}`}>
-                        <Lock size={18} className="text-amber-400" />
-                        <span className={`text-sm ${t.textMuted}`}>{tr('基础版可查看最近 {0} 条连接记录。本机还保存了 {1} 条。', { 0: membershipLimits.freeConnectionHistoryLimit, 1: lockedHistoryCount })}{' '}<button type="button" onClick={() => openMembership({ deviceId: '', feature: tr('连接历史记录'), capability: 'connection-history' })} className="text-amber-500 hover:underline font-medium">{tr('查看会员权益')}</button></span>
-                      </div>
-                    )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                )}
-              </div>
-            </div>
+            <ConnectionHistoryPage entries={connectionHistory} membership={vipStatus} names={deviceNames} results={connectionResults}
+              theme={t} changing={historyChanging} showToast={showToast} onRemove={changeConnectionHistory}
+              onBack={() => setActiveTab('devices')} onConnect={(address, item) => {
+                setActiveTab('devices');
+                void connectDevice(address, item);
+              }}
+              onClear={() => showConfirm({
+                title: tr("清除连接历史"), message: tr("确定要清除所有连接历史吗？"),
+                confirmLabel: tr("清除历史"), rememberKey: 'history.clearConnections',
+                onConfirm: () => changeConnectionHistory(null)
+              })}
+              onMembership={() => openMembership({ deviceId: '', feature: tr('连接历史记录'), capability: 'connection-history' })} />
           )}
 
           {(activeTab === 'tasks' || (activeTab === 'serial' && taskRepair)) && <div hidden={activeTab !== 'tasks'}>

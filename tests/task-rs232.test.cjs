@@ -28,7 +28,7 @@ function tclResponse(body) {
   return Buffer.from(body + crc.toString(16).padStart(4, '0'), 'hex');
 }
 
-test('allowlist compiles only documented checked reads; stress requires fixed bounded rounds', () => {
+test('allowlisted RS232 stress uses standard count/duration schedules without a combined send cap', () => {
   const ids = require('../electron/lib/task-rs232-queries.json');
   assert.ok(ids.every(id => compileQuery(id)));
   assert.equal(compileQuery('tcl-015').hex, 'AA0657002395');
@@ -36,7 +36,11 @@ test('allowlist compiles only documented checked reads; stress requires fixed bo
   for (const id of ['lango-001', 'lango-045', 'tcl-001', 'tcl-044', 'custom-b', '']) assert.equal(compileQuery(id), null);
   const script = { mode: 'stress', loop: { count: 2, intervalMs: 1000 }, steps: [step()] };
   assert.equal(validateSerialPlan(script).serialOnly, true);
-  for (const loop of [{ count: 1, durationMs: 1000 }, { count: 101 }, { count: 100.5 }, { count: 2, intervalMs: 100 }]) {
+  for (const [loop, attempts] of [[{ count: 1, durationMs: 1000 }, 1], [{ count: 101, intervalMs: 0 }, 101],
+    [{ count: 250, intervalMs: 61000 }, 250], [{ count: 0, durationMs: 1000, intervalMs: 10 }, null], [{ count: 0 }, 1]]) {
+    assert.equal(validateSerialPlan({ ...script, loop }).commands[0].attempts, attempts);
+  }
+  for (const loop of [{ count: -1 }, { count: 100.5 }, { intervalMs: -1 }, { intervalMs: 600001 }, { durationMs: 86400001 }]) {
     assert.throws(() => validateSerialPlan({ ...script, loop }), error => error.code === 'TASK_RS232_LIMIT');
   }
   assert.throws(() => validateSerialPlan({ ...script, steps: [step('tcl-001')] }), error => error.code === 'TASK_RS232_QUERY');
@@ -142,4 +146,31 @@ test('real stress worker archives raw attempts and stops remaining rounds on pro
   assert.deepEqual(report.devices[0].rounds.map(round => round.steps[0].rs232Outcome), ['pass', 'timeout']);
   const firstEvidence = await fs.readFile(result.deviceRuns[0].steps[0].artifact, 'utf8');
   assert.match(firstEvidence, /TX: FE08\nRX: FE09/);
+});
+
+test('a duration-only RS232 run completes without waiting out an interval longer than the deadline', { timeout: 10000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-rs232-duration-'));
+  const worker = new Worker(require.resolve('../electron/lib/task-center-worker.cjs'), { workerData: { defaultArtifactBaseDir: dir } });
+  t.after(async () => { await worker.terminate(); await fs.rm(dir, { recursive: true, force: true }); });
+  let calls = 0;
+  const final = new Promise((resolve, reject) => {
+    worker.on('error', reject);
+    worker.on('message', message => {
+      if (message.type === 'workerError') reject(new Error(message.error));
+      if (message.type === 'bridge:request') {
+        if (message.action !== 'rs232Query') return reject(new Error(`Unexpected bridge action ${message.action}`));
+        calls++;
+        worker.postMessage({ type: 'bridge:response', id: message.id, ok: true, result: { ok: true, status: 'pass', output: 'PASS' } });
+      }
+      if (message.type === 'done') resolve(message.task);
+    });
+  });
+  worker.postMessage({ action: 'run', task: { id: 'rs232-duration', scriptName: 'RS232', status: 'queued', artifactBaseDir: dir,
+    continueOnError: false, concurrency: 1, completedSteps: 0, failedSteps: 0, totalSteps: 1, serialTarget: { path: 'TEST', serialOnly: true },
+    script: { mode: 'stress', name: 'RS232', steps: [step()], loop: { count: 0, durationMs: 300, intervalMs: 61000 }, acceptance: { minSuccessRate: 100 } },
+    deviceRuns: [{ deviceId: 'RS232 TEST', steps: [] }] } });
+  const result = await final;
+  assert.equal(result.status, 'success');
+  assert.equal(calls, 1);
+  assert.equal(result.deviceRuns[0].completedRounds, 1);
 });

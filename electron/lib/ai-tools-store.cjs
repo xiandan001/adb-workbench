@@ -121,8 +121,16 @@ function createAiToolsStore({ directory, canEncrypt = () => false, encrypt, decr
       throw fail('AI_TOOLS_STORE_SAVE', tr("AI 工具数据保存失败，原有数据未修改"));
     }
   }
-  function getProvider(id) {
-    const found = load().providers.find(value => value.id === id);
+  function getProvider(id, { fresh = false } = {}) {
+    let current = load();
+    if (fresh) {
+      try {
+        const bytes = readDisk();
+        if (persistent && !cryptoAvailable()) throw new Error('Encryption unavailable');
+        if ((bytes ? hash(bytes) : null) !== observedHash) current = decodeState(bytes);
+      } catch { throw fail('AI_TOOLS_STORE_READ', tr("AI 工具加密数据无法读取，已保留原文件；请检查系统加密与数据文件")); }
+    }
+    const found = current.providers.find(value => value.id === id);
     if (!found) throw fail('AI_TOOLS_PROVIDER_MISSING', tr("供应商不存在或已删除"));
     return clone(found);
   }

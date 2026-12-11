@@ -22,11 +22,14 @@ test('foreign windows and frames cannot probe membership, storage or execute req
   assert.equal((await h.controller.execute({ sender: h.event.sender, senderFrame: {} }, { command: 'snapshot' })).success, false);
   assert.deepEqual(h.calls, []);
 });
-test('membership is main-process authoritative and opening a snapshot makes no external requests', async t => {
+test('basic users can configure external models while CLI configuration still checks membership', async t => {
   const h = fixture(t); h.member(false);
-  const result = await h.run('snapshot'); assert.equal(result.result.membership.activated, false); assert.deepEqual(result.result.providers, []); assert.deepEqual(h.calls, []);
-  assert.equal((await h.run('provider_save', { provider: {}, membership: true, grants: ['all'] })).error.code, 'AI_TOOLS_MEMBERSHIP_REQUIRED');
-  h.member(true); assert.equal((await h.run('snapshot')).result.providers[0].hasCredential, true);
+  const result = await h.run('snapshot');
+  assert.equal(result.result.membership.activated, false);
+  assert.equal(result.result.providers[0].hasCredential, true);
+  assert.deepEqual(h.calls, ['snapshot']);
+  assert.equal((await h.run('provider_save', { provider: {} })).success, true);
+  assert.equal((await h.run('config_preview', { providerId: 'p', membership: true, grants: ['all'] })).error.code, 'AI_TOOLS_MEMBERSHIP_REQUIRED');
   assert.ok(!JSON.stringify(await h.run('snapshot')).includes('fixture-only'));
 });
 test('configuration application uses only issued service tokens, not renderer file paths', async t => {
@@ -55,21 +58,22 @@ test('configuration status obtains provider identities only from the vault and r
   assert.equal(calls.length, 1);
 });
 
-test('inference needs native confirmation, revalidates membership/provider and ignores renderer prompt/approval', async t => {
+test('external model testing needs native confirmation and ignores renderer prompt/approval', async t => {
   let mode = 'cancel'; let calls = 0; let modal;
   const h = fixture(t, { probe: { describe: () => ({ endpoint: 'https://fixture.invalid/v1/messages', model: 'fixture', maxOutputTokens: 16 }), run: async () => { calls++; return { inferenceVerified: true }; } }, confirmProbe: async plan => { modal = plan; return mode; } });
   assert.equal((await h.run('provider_probe', { providerId: 'p', confirmed: true, prompt: 'injected', maxOutputTokens: 999 })).result.cancelled, true);
   assert.equal(calls, 0); assert.equal(Object.hasOwn(modal, 'apiKey'), false); assert.equal(Object.hasOwn(modal, 'prompt'), false);
+  h.member(false);
   mode = 'inference'; assert.equal((await h.run('provider_probe', { providerId: 'p' })).result.inferenceVerified, true); assert.equal(calls, 1);
   mode = 'read-only'; assert.equal((await h.run('provider_probe', { providerId: 'p' })).result.reachable, true); assert.equal(calls, 1);
 });
 
-test('provider/key or membership changes during a native prompt prevent a paid probe', async t => {
-  let calls = 0; let version = 0; let loseMembership = false;
-  const h = fixture(t, { probe: { describe: () => ({ model: 'fixture' }), run: async () => { calls++; } }, confirmProbe: async () => { if (loseMembership) h.member(false); else version++; return 'inference'; } });
+test('provider changes during a native prompt prevent an external model probe', async t => {
+  let calls = 0; let version = 0;
+  const h = fixture(t, { probe: { describe: () => ({ model: 'fixture' }), run: async () => { calls++; } }, confirmProbe: async () => { version++; return 'inference'; } });
   h.store.getProvider = () => ({ id: 'p', apiKey: `fixture-${version}` });
   assert.equal((await h.run('provider_probe', { providerId: 'p' })).error.code, 'AI_TOOLS_PROVIDER_CHANGED');
-  loseMembership = true; assert.equal((await h.run('provider_probe', { providerId: 'p' })).error.code, 'AI_TOOLS_MEMBERSHIP_REQUIRED'); assert.equal(calls, 0);
+  assert.equal(calls, 0);
 });
 test('unknown commands, injected authority and malformed JSON never reach domain services', async t => {
   const h = fixture(t);
@@ -120,7 +124,7 @@ test('router consumers prevent changing live provider credentials and expired me
 test('a frame destroyed during membership or a native picker cannot authorize a late mutation', async t => {
   let resolveMembership;
   const h = fixture(t, { getMembership: () => new Promise(resolve => { resolveMembership = resolve; }) });
-  const saving = h.run('provider_save', { provider: {} }); h.event.senderFrame = null; resolveMembership({ activated: true, scope: 'vip' });
+  const saving = h.run('config_preview', { providerId: 'p' }); h.event.senderFrame = null; resolveMembership({ activated: true, scope: 'vip' });
   assert.equal((await saving).error.code, 'AI_TOOLS_OWNER_REQUIRED'); assert.deepEqual(h.calls, []);
   let resolvePicker; let imports = 0;
   const pick = fixture(t, { pickDirectory: () => new Promise(resolve => { resolvePicker = resolve; }), skills: { importDirectory: () => { imports++; } } });
@@ -146,4 +150,98 @@ test('migration reservation waits for an existing model query to observe cancell
   const query = h.run('models_list', { providerId: 'p' }); await started;
   const release = await h.controller.reserveForMigration();
   assert.equal((await query).success, false); release(); assert.equal((await h.run('snapshot')).success, true);
+});
+
+test('app model selection is main-window-only and external selection is available without membership', async t => {
+  const calls = [];
+  const h = fixture(t, { appModel: {
+    get: () => { calls.push('get'); return { ok: true, appModel: { unavailable: true } }; },
+    apply: args => { calls.push(['apply', args]); return { ok: true, appModel: args }; },
+    restore: () => { calls.push('restore'); return { ok: true, appModel: null }; },
+  } });
+  const selection = { providerId: 'p', model: 'app-model' };
+  assert.equal((await h.controller.execute({ sender: h.event.sender, senderFrame: {} }, { command: 'app_model_get' })).error.code, 'AI_TOOLS_OWNER_REQUIRED');
+  h.member(false);
+  assert.deepEqual((await h.run('app_model_apply', selection)).result, { ok: true, appModel: selection });
+  assert.deepEqual((await h.run('app_model_get')).result, { ok: true, appModel: { unavailable: true } });
+  assert.deepEqual((await h.run('app_model_restore')).result, { ok: true, appModel: null });
+  h.member(true);
+  assert.deepEqual((await h.run('app_model_apply', selection)).result, { ok: true, appModel: selection });
+  assert.deepEqual(calls, [['apply', selection], 'get', 'restore', ['apply', selection]]);
+});
+
+test('only the main window can request local accounts and the lookup does not check membership', async t => {
+  const calls = [];
+  const h = fixture(t, {
+    getMembership: async () => { calls.push('membership'); return { activated: false }; },
+    localAccounts: { list: async ({ force, signal }) => {
+      assert.ok(signal instanceof AbortSignal);
+      calls.push(force);
+      return { ok: true, tools: [], checkedAt: 100 };
+    } },
+  });
+  const snapshot = await h.run('snapshot');
+  assert.ok(snapshot.result.capabilities.includes('local_accounts_list'));
+  assert.deepEqual(calls, ['membership']);
+  assert.equal((await h.controller.execute({ sender: h.event.sender, senderFrame: {} },
+    { command: 'local_accounts_list' })).error.code, 'AI_TOOLS_OWNER_REQUIRED');
+  assert.equal((await h.run('local_accounts_list', { force: true, executable: 'renderer-controlled' })).error.code, 'AI_TOOLS_INVALID_REQUEST');
+  assert.equal((await h.run('local_accounts_list', { force: 'true' })).error.code, 'AI_TOOLS_INVALID_REQUEST');
+  assert.deepEqual((await h.run('local_accounts_list', { force: true })).result, { ok: true, tools: [], checkedAt: 100 });
+  assert.deepEqual(calls, ['membership', true]);
+});
+
+test('removing a ChatGPT registration is main-window only and updates the model source without membership', async t => {
+  let notifications = 0;
+  const args = { profileId: 'a1b2c3d4-1234-4abc-8def-123456789abc', restoreBuiltin: true };
+  const h = fixture(t, { chatGptCommands: { names: ['chatgpt_remove'], run(command, input) {
+    assert.equal(command, 'chatgpt_remove');
+    assert.deepEqual(input, args);
+    return { ok: true, profiles: [] };
+  } }, getMembership: () => assert.fail('Membership must not gate removal'), onSourceChanged: () => notifications++ });
+  const foreign = await h.controller.execute({ sender: h.event.sender, senderFrame: {} }, { command: 'chatgpt_remove', args });
+  assert.equal(foreign.error.code, 'AI_TOOLS_OWNER_REQUIRED');
+  assert.equal(notifications, 0);
+  assert.deepEqual((await h.run('chatgpt_remove', args)).result, { ok: true, profiles: [] });
+  assert.equal(notifications, 1);
+});
+
+test('native Codex card only invokes its fixed quota and model readers on explicit requests', async t => {
+  const calls = [];
+  const h = fixture(t, {
+    codexAccount: {
+      quota({ signal }) {
+        assert.ok(signal instanceof AbortSignal);
+        calls.push('quota');
+        return { ok: true, windows: [], checkedAt: 100 };
+      },
+      models({ signal }) {
+        assert.ok(signal instanceof AbortSignal);
+        calls.push('models');
+        return { ok: true, models: [{ id: 'catalog-model', displayName: 'Catalog model', isDefault: true }] };
+      },
+    },
+    localAccounts: { list: async () => ({ ok: true, tools: [], checkedAt: 100 }) },
+  });
+  assert.ok((await h.run('snapshot')).result.capabilities.includes('codex_account_models'));
+  assert.equal((await h.run('local_accounts_list')).success, true);
+  assert.equal((await h.controller.execute({ sender: h.event.sender, senderFrame: {} },
+    { command: 'codex_account_quota' })).error.code, 'AI_TOOLS_OWNER_REQUIRED');
+  assert.equal((await h.run('codex_account_models', { modelProvider: 'renderer-value' })).error.code, 'AI_TOOLS_INVALID_REQUEST');
+  assert.equal((await h.run('codex_account_quota', { cursor: 'renderer-value' })).error.code, 'AI_TOOLS_INVALID_REQUEST');
+  assert.deepEqual(calls, []);
+  assert.equal((await h.run('codex_account_quota')).result.ok, true);
+  assert.equal((await h.run('codex_account_models')).result.models[0].id, 'catalog-model');
+  assert.deepEqual(calls, ['quota', 'models']);
+});
+
+test('Claude account usage opens the official page only from the main window with no URL argument', async t => {
+  let opened = 0;
+  const h = fixture(t, { openClaudeUsage: async () => { opened++; } });
+  assert.equal((await h.controller.execute({ sender: h.event.sender, senderFrame: {} },
+    { command: 'claude_account_usage' })).error.code, 'AI_TOOLS_OWNER_REQUIRED');
+  assert.equal((await h.run('claude_account_usage', { url: 'renderer-value' })).error.code, 'AI_TOOLS_INVALID_REQUEST');
+  assert.equal(opened, 0);
+  assert.deepEqual((await h.run('claude_account_usage')).result, { ok: true });
+  assert.equal(opened, 1);
 });

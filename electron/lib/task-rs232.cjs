@@ -14,12 +14,10 @@ const { tclRequestContract } = require('./serial-tcl-transactions.cjs');
 const { resolveBuiltinXbh, resolveBuiltinTcl } = require('./rs232-builtin-reply-rules.cjs');
 const { serialTimeoutKind } = require('./serial-response-observation.mjs');
 const protocolReview = require('./task-protocol-review.cjs');
+const { stressPlan } = require('./task-stress-loop.cjs');
 
 const COMMANDS = new Map([...xbh, ...tcl].map(item => [item.id, item]));
 const CUSTOM_ID = /^custom-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const MAX_QUERY_ATTEMPTS = 100;
-const MIN_ROUND_INTERVAL_MS = 1000;
-const MAX_ROUND_INTERVAL_MS = 60000;
 const MAX_REVIEWED_WIRE_CHARS = 32768;
 const MAX_REPORT_WAIT_MS = 25000;
 const ACTIVE_STATES = new Set(['writing', 'waiting', 'accepted', 'reply-before-write']);
@@ -169,18 +167,14 @@ function validateSerialPlan(script) {
     throw Object.assign(taskSerialError('TASK_RS232_QUERY', tr('这条 RS232 命令不可用于自动任务，请重新选择并核对参数或回包规则。')),
       { stepIndex: sourceIndex(commands[invalid]) });
   }
-  const loop = script.mode === 'stress' ? script.loop : null;
-  const count = Number(loop?.count ?? 1), interval = Number(loop?.intervalMs ?? 1000);
-  const singleOnly = script.mode === 'stress' ? commands.findIndex(command => command.singleOnly) : -1;
+  const schedule = stressPlan(script);
+  if (!schedule) throw taskSerialError('TASK_RS232_LIMIT', tr('请核对压测轮数、最长时长和轮次间隔。'));
+  const singleOnly = schedule.stress ? commands.findIndex(command => command.singleOnly) : -1;
   if (singleOnly >= 0) {
     throw Object.assign(taskSerialError('TASK_RS232_SINGLE_ONLY', tr('该 RS232 步骤仅允许单次任务，不能加入循环压测。')),
       { stepIndex: sourceIndex(commands[singleOnly]) });
   }
-  if (commands.length * count > MAX_QUERY_ATTEMPTS || loop && (!Number.isInteger(count) || count < 1 || Number(loop.durationMs || 0) !== 0 ||
-    count > 1 && (!Number.isInteger(interval) || interval < MIN_ROUND_INTERVAL_MS || interval > MAX_ROUND_INTERVAL_MS))) {
-    throw taskSerialError('TASK_RS232_LIMIT', tr('RS232 压测最多发送 100 条查询；请设置固定轮数，轮次间隔为 1–60 秒。'));
-  }
-  return { ...plan, commands: commands.map(command => ({ ...command, attempts: count })) };
+  return { ...plan, commands: commands.map(command => ({ ...command, attempts: schedule.attempts })) };
 }
 
 function resultStatus(evidence, command) {

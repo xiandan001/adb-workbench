@@ -214,6 +214,47 @@ test('a confirmed stress lease binds each write to its exact step, bytes and pla
   lease.release();
 });
 
+test('a confirmed fixed-round lease can send more than 100 frames without exceeding its exact count', async t => {
+  const { service, sessionId, port } = await portFixture(t);
+  const query = step({ id: 'lango-005', hex: 'FE08584248434D440208CF' });
+  const command = { ...compileTaskCommand(query), stepId: query.id, attempts: 101 };
+  const lease = service.reserveProtocolTask(sessionId, [command]);
+  port.response = 'FE09584248434D44020801CF';
+  for (let attempt = 0; attempt < 101; attempt++) assert.equal((await runSerialQuery(lease, query)).status, 'pass');
+  assert.equal((await runSerialQuery(lease, query)).ok, false);
+  assert.equal(port.writes.length, 101);
+  lease.release();
+});
+
+test('a duration-only lease repeats only approved bytes until cancellation or release; single-only stays fixed', async t => {
+  const { service, sessionId, port } = await portFixture(t);
+  const volume = setter();
+  const single = step({ id: 'lango-007', hex: 'FE08584248434D440144CF' });
+  const report = { ...step({ id: 'lango-report-1', hex: '' }, 'timer-report'), timeoutMs: 1000 };
+  const command = { ...compileTaskCommand(volume), stepId: volume.id };
+  for (const attempts of [undefined, 0, -1, 1.5, Infinity]) assert.throws(() => service.reserveProtocolTask(sessionId, [{ ...command, attempts }]));
+  assert.throws(() => service.reserveProtocolTask(sessionId, [{ ...compileTaskCommand(single), stepId: single.id, attempts: null }]));
+  const lease = service.reserveProtocolTask(sessionId, [{ ...command, attempts: null },
+    { ...compileTaskCommand(report), stepId: report.id, attempts: null }]);
+  assert.throws(() => service.reserveProtocolTask(sessionId));
+  port.response = 'FE0A584248434D4403032A01CF';
+  assert.equal((await runSerialQuery(lease, setter('29'))).ok, false);
+  assert.equal((await runSerialQuery(lease, setter('2A', 'wrong-step'))).ok, false);
+  for (let attempt = 0; attempt < 3; attempt++) assert.equal((await runSerialQuery(lease, volume)).status, 'pass');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const received = runSerialQuery(lease, report);
+    port.emit('data', Buffer.from('FE09584248434D44050103CF', 'hex'));
+    assert.equal((await received).status, 'pass');
+  }
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal((await runSerialQuery(lease, volume, controller.signal)).status, 'cancelled');
+  lease.release();
+  assert.equal((await runSerialQuery(lease, volume)).ok, false);
+  assert.equal(service.protocolTaskConnection().busy, false);
+  assert.deepEqual(port.writes, Array(3).fill(volume.rs232Command.hex));
+});
+
 test('custom snapshots use the same lease, correlation and final-reply validation', async t => {
   const { service, sessionId, port } = await portFixture(t);
   const request = tcl('AA06A101'), final = tcl('AB06A216'), ack = tcl('AB050A');

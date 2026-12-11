@@ -4,7 +4,9 @@ const { randomUUID } = require('node:crypto');
 const { tr } = require('./localization.cjs');
 
 const ROOT = 'task-center-recovery';
-const JOURNAL = 'stress-rounds.jsonl';
+const { JOURNAL, INDEX, MAX_LINE, parseMeta, appendIndex, flushIndex, ensurePrefix, openIndex } = require('./task-round-index.cjs');
+const checkpointAt = new WeakMap();
+const MAX_PENDING = 32, MAX_PENDING_BYTES = 1024 * 1024;
 const STATE = 'checkpoint.json';
 const OWNER = 'stress-run-id.json';
 const ID = /^task-[\d]+-[a-f0-9]{1,32}$/i;
@@ -12,6 +14,15 @@ const MAX_FAILURES = 120;
 const protocolReview = require('./task-protocol-review.cjs');
 const text = (value, n = 256) => String(value || '').slice(0, n);
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+function addFailureGroup(task, targetIndex, round, step, reason) {
+  const groups = task.failureGroups ||= [];
+  const stepId = text(step.id), label = text(step.label), error = text(reason,512);
+  const existing = groups.find(g => g.targetIndex === targetIndex && g.stepId === stepId && g.step === label && g.error === error);
+  if (existing) { existing.count++; existing.lastRound = round; }
+  else if (groups.length < 32) groups.push({ targetIndex, stepId, step:label, error, count:1, round, lastRound:round });
+  else task.ungroupedFailures = count(task.ungroupedFailures) + 1;
+}
 
 function summary(task) {
   const runs = task.deviceRuns || [], successRounds = runs.reduce((n, r) => n + count(r.completedRounds), 0);
@@ -26,7 +37,8 @@ function summary(task) {
   const passed = totalRounds > 0 && !task.cancelled && !task.protocolStopReason && !early && !cancelledRounds && rawRate >= minimum && (!strict || failedRounds === 0);
   const reason = task.protocolStopReason || (task.cancelled || cancelledRounds ? tr('已取消') : !totalRounds ? tr('未完成任何压测轮次') : early ? tr('未达到计划轮数，测试已提前停止。') :
     rawRate < minimum ? tr('成功率 {0}% 低于 {1}%', { 0: successRate, 1: minimum }) : strict && failedRounds ? tr('存在 {0} 个失败轮次', { 0: failedRounds }) : '');
-  return { scope: 'all-rounds', passed, reason, totalRounds, successRounds, failedRounds, cancelledRounds, successRate, failures: task.stressFailures || [] };
+  return { scope: 'all-rounds', passed, reason, totalRounds, successRounds, failedRounds, cancelledRounds, successRate, failures: task.stressFailures || [],
+    ...(task.failureGroups?.length && { failureGroups:task.failureGroups, ungroupedFailures:count(task.ungroupedFailures) }) };
 }
 
 function directory(root, id, create = false) {
@@ -68,19 +80,30 @@ function save(root, task) {
       }
     } catch { /* Keep checkpoint-only recovery if this optional ownership marker cannot be created. */ }
   }
+  const review = task.protocolReview || protocolReview.plan(task.script,task.deviceRuns.length);
+  // The journal is already durable at this point. Keep a small fallback preview, not a second
+  // full transaction window rewritten on every round. The completed record still gets the full preview.
+  const preview = review.journal && review.transactions.length > 4
+    ? { ...review, transactions:review.transactions.slice(0,4), truncated:true } : review;
+  if (review.journal) flushIndex(dir);
   atomicJson(path.join(dir, STATE), { version: 1, id: task.id, scriptName: text(task.scriptName),
     artifactBaseDir: task.artifactBaseDir, directoryNonce: task.stressDirectoryNonce,
-    protocolReview: task.protocolReview || protocolReview.plan(task.script,task.deviceRuns.length),
+    protocolReview: preview,
+    failureGroups:task.failureGroups, ungroupedFailures:count(task.ungroupedFailures),
     createdAt: task.createdAt, startedAt: task.startedAt, updatedAt: new Date().toISOString(),
     completedSteps: count(task.committedStressSteps), failedSteps: count(task.committedStressFailedSteps), offset: count(task.stressJournalOffset),
     devices: task.deviceRuns.map(run => ({ id: text(run.originalDeviceId || run.deviceId, 300), completed: count(run.completedRounds),
       failed: count(run.failedRounds), cancelled: count(run.cancelledRounds) })), failures: task.stressFailures || [] });
+  checkpointAt.set(task,{ time:Date.now(), offset:count(task.stressJournalOffset), round:review.journal?.rows || 0 });
 }
 
 function recordRound(root, task, run, round) {
   const targetIndex = task.deviceRuns.indexOf(run);
   if (round.status === 'cancelled') run.cancelledRounds = count(run.cancelledRounds) + 1;
   const failures = task.stressFailures ||= [];
+  for (const step of round.steps) if (step.status === 'failed') addFailureGroup(task,targetIndex,round.index,step,step.error);
+  for (const warning of round.warnings) if (warning.fail) addFailureGroup(task,targetIndex,round.index,warning,warning.detail || warning.type);
+  const transactions = protocolReview.takeRound(round.steps);
   for (const step of round.steps) if (step.status === 'failed' && failures.length < MAX_FAILURES) {
     failures.push({ deviceId: text(run.deviceId, 300), targetIndex, round: round.index, stepId:step.id, step: text(step.label), error: text(step.error, 512) });
   }
@@ -92,43 +115,73 @@ function recordRound(root, task, run, round) {
   task.committedStressFailedSteps = count(task.committedStressFailedSteps) + round.steps.filter(step => step.status === 'failed').length;
   const dir = directory(root, task.id), file = path.join(dir, JOURNAL);
   if (fs.existsSync(file) && (!fs.lstatSync(file).isFile() || fs.statSync(file).nlink !== 1)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
+  const indexed = task.deviceRuns.length === 1 && (transactions.length || task.protocolReview?.journal ||
+    task.script?.steps?.some(step => step.type === 'rs232Query' || step.type === 'ipControlQuery'));
   const fd = fs.openSync(file, 'a', 0o600);
   try {
-    const bytes = Buffer.from(JSON.stringify({ deviceId: run.deviceId, originalDeviceId: run.originalDeviceId || run.deviceId, index: round.index, startedAt: round.startedAt,
+    const row = { deviceId: run.deviceId, originalDeviceId: run.originalDeviceId || run.deviceId, targetIndex, index: round.index, startedAt: round.startedAt,
       endedAt: round.endedAt, status: round.status,
-      ...(task.protocolReview && { transactions:task.protocolReview.transactions.filter(t=>t.targetIndex === targetIndex && t.round === round.index), transactionTruncation:task.protocolReview.truncated }),
-      steps: round.steps.map(s => ({ id: s.id, status: s.status, label: text(s.label),
+      ...(indexed && { transactions, indexed:true, transactionTruncation:transactions.some(t=>t.truncated) }),
+      steps: round.steps.map(s => ({ id: s.id, status: s.status, label: text(s.label), index:s.index, type:s.type,
+        startedAt:s.startedAt, endedAt:s.endedAt,
         ...(s.error && { error: text(s.error, 512) }), ...(s.rs232Outcome && { rs232Outcome: s.rs232Outcome }),
         ...(Array.isArray(s.rs232Cases) && { rs232Cases: s.rs232Cases.slice(0, 50).map(c => ({ index: c.index, format: c.format,
           actionStatus: c.actionStatus, readStatus: c.readStatus, status: c.status, expected: text(c.expected, 744), actual: c.actual == null ? null : text(c.actual, 744) })) }) })),
-      warnings: round.warnings.map(w => ({ type: w.type, fail: w.fail, label: text(w.label) })) }) + '\n');
+      warnings: round.warnings.map(w => ({ type: w.type, fail: w.fail, label: text(w.label), detail:text(w.detail,512) })) };
+    const bytes = Buffer.from(JSON.stringify(row) + '\n');
+    if (bytes.length > MAX_LINE) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
     fs.writeFileSync(fd, bytes); fs.fsyncSync(fd);
+    if (indexed) {
+      const review = task.protocolReview ||= protocolReview.plan(task.script,1);
+      review.journal = appendIndex(dir,review.journal,row,bytes,count(task.stressJournalOffset));
+    }
     task.stressJournalOffset = count(task.stressJournalOffset) + bytes.length;
   } finally { fs.closeSync(fd); }
-  save(root, task);
+  const last = checkpointAt.get(task);
+  if (!indexed || !last?.round || task.cancelled || round.index - last.round >= MAX_PENDING ||
+      task.stressJournalOffset - last.offset >= MAX_PENDING_BYTES || Date.now() - last.time >= 1000) save(root, task);
 }
 
 function copyJournal(root, task, outputDir) {
   if (!root) return;
+  if (task.protocolReview?.journal && checkpointAt.get(task)?.offset !== task.stressJournalOffset) save(root,task);
   const source = path.join(directory(root, task.id), JOURNAL);
   if (fs.existsSync(source) && fs.lstatSync(source).isFile()) fs.copyFileSync(source, path.join(outputDir, JOURNAL), fs.constants.COPYFILE_EXCL);
 }
 
-// One worker synchronously appends, fsyncs, then atomically replaces STATE. If killed in
-// between, at most one new complete line needs replay. A partial last line has no verdict.
+// The journal is fsynced each round. Replay at most one bounded batch since the last
+// index + checkpoint flush. Never promote a partial trailing line to a verdict.
 function reconcileTail(dir, raw) {
   const file = path.join(dir, JOURNAL), offset = count(raw.offset);
   if (!fs.existsSync(file)) return;
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
   const length = stat.size - offset;
-  if (length < 0 || length > 2 * 1024 * 1024) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
+  if (length < 0 || length > MAX_LINE + MAX_PENDING_BYTES) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
   if (!length) return;
   const bytes = Buffer.alloc(length), fd = fs.openSync(file, 'r');
   try { if (fs.readSync(fd, bytes, 0, length, offset) !== length) throw new Error(tr('无法校验压测留存文件，已停止处理。')); } finally { fs.closeSync(fd); }
-  const newline = bytes.indexOf(10);
-  if (newline < 0) return;
-  const row = JSON.parse(bytes.subarray(0, newline).toString('utf8'));
+  let start=0, rows=0;
+  while (start < length) {
+    const newline=bytes.indexOf(10,start);
+    if (newline < 0) break;
+    if (++rows > MAX_PENDING) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
+    reconcileRow(dir,raw,bytes.subarray(start,newline+1),offset+start);
+    start=newline+1;
+  }
+  if (rows && raw.protocolReview?.journal) {
+    try { flushIndex(dir); } catch { discardIndex(raw); }
+  }
+}
+
+function discardIndex(raw) {
+  raw.indexUnavailable = true;
+  delete raw.protocolReview.journal;
+  raw.protocolReview.truncated = true;
+}
+
+function reconcileRow(dir,raw,bytes,offset) {
+  const row = JSON.parse(bytes.toString('utf8'));
   const device = raw.devices.find(d => d.id === (row.originalDeviceId || row.deviceId));
   const key = { success: 'completed', failed: 'failed', cancelled: 'cancelled' }[row.status];
   if (!key || !device || row.index !== device.completed + device.failed + device.cancelled + 1 || !Array.isArray(row.steps) || !Array.isArray(row.warnings)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
@@ -140,7 +193,13 @@ function reconcileTail(dir, raw) {
       if (tx?.targetIndex === targetIndex && tx.round === row.index) protocolReview.append(raw.protocolReview,tx);
     }
     if (row.transactionTruncation) raw.protocolReview.truncated = true;
+    if (row.indexed && targetIndex === 0 && raw.devices.length === 1 && !raw.indexUnavailable) {
+      try { raw.protocolReview.journal = appendIndex(dir,raw.protocolReview.journal,row,bytes,offset,true); }
+      catch { discardIndex(raw); }
+    }
   }
+  for (const step of row.steps) if (step.status === 'failed') addFailureGroup(raw,targetIndex,row.index,step,step.error);
+  for (const w of row.warnings) if (w.fail) addFailureGroup(raw,targetIndex,row.index,w,w.detail || w.type);
   raw.updatedAt = row.endedAt;
   raw.completedSteps = count(raw.completedSteps) + row.steps.filter(s => s.status === 'success').length;
   raw.failedSteps = count(raw.failedSteps) + row.steps.filter(s => s.status === 'failed').length;
@@ -191,7 +250,15 @@ function recovered(root, id, allowedBases) {
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (raw.version !== 1 || raw.id !== id || !Array.isArray(raw.devices) || !raw.devices.length || raw.devices.length > 32 ||
     !raw.devices.every(d => typeof d?.id === 'string' && d.id && ['completed', 'failed', 'cancelled'].every(k => d[k] === count(d[k])))) return null;
+  const journal = parseMeta(raw.protocolReview?.journal);
   raw.protocolReview = protocolReview.savedReview(raw.protocolReview, raw.devices.length);
+  if (journal && raw.protocolReview) {
+    try { ensurePrefix(dir,journal); raw.protocolReview.journal = journal; }
+    catch { discardIndex(raw); }
+  }
+  raw.failureGroups = Array.isArray(raw.failureGroups) ? raw.failureGroups.slice(0,32).filter(g => g && count(g.count)).map(g => ({
+    targetIndex:count(g.targetIndex), stepId:text(g.stepId), step:text(g.step), error:text(g.error,512), count:count(g.count),
+    round:count(g.round), lastRound:count(g.lastRound) })) : [];
   reconcileTail(dir, raw);
   const error = tr('压测已中断，仅保留已记录结果；未自动重发命令。');
   const deviceRuns = raw.devices.map(d => ({ deviceId: text(d.id, 300), status: 'cancelled', completedRounds: d.completed,
@@ -204,7 +271,8 @@ function recovered(root, id, allowedBases) {
     ...(raw.protocolReview?.version === 1 && {protocolReview:raw.protocolReview}),
     createdAt: text(raw.createdAt, 40), startedAt: text(raw.startedAt, 40), endedAt: text(raw.updatedAt, 40),
     completedSteps: count(raw.completedSteps), failedSteps: count(raw.failedSteps), deviceRuns, logs: [], artifactDir: output,
-    runResultPath: path.join(output, 'run-result.json'), stressSummary: { ...summary({ deviceRuns, cancelled: true, stressFailures: failures }), reason: error } };
+    runResultPath: path.join(output, 'run-result.json'), stressSummary: { ...summary({ deviceRuns, cancelled: true, stressFailures: failures,
+      failureGroups:raw.failureGroups, ungroupedFailures:raw.ungroupedFailures }), reason: error } };
   try { atomicJson(record.runResultPath, { schemaVersion: 1, ...record }); }
   catch (e) {
     if (output === dir) throw e;
@@ -227,10 +295,74 @@ function recover(root, exclude = new Set(), onlyId, allowedBases = []) {
 function acknowledge(root, id, retain) {
   if (!root || !ID.test(id) || !fs.existsSync(path.join(root, id))) return;
   const dir = directory(root, id);
-  for (const name of retain ? [STATE] : [STATE, JOURNAL]) {
-    try { fs.unlinkSync(path.join(dir, name)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  }
+  // Keep the application-owned journal for offline drill-down until history eviction.
+  try { fs.unlinkSync(path.join(dir, STATE)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   if (!retain) { try { fs.rmdirSync(dir); } catch (e) { if (e.code !== 'ENOTEMPTY') throw e; } }
 }
 
-module.exports = { ROOT, JOURNAL, save, recordRound, recover, acknowledge, copyJournal, summary, atomicJson };
+function openReview(root, record) {
+  if (!record?.protocolReview?.journal || record.deviceRuns?.length !== 1) return null;
+  try { return openIndex(directory(root,record.id), record.protocolReview.journal); }
+  catch { return null; } // A missing/corrupt index must not hide the bounded summary.
+}
+
+function forgetReview(root, id) {
+  if (!root || !ID.test(id) || !fs.existsSync(path.join(root,id))) return;
+  const dir = directory(root,id);
+  if (fs.existsSync(path.join(dir,STATE))) return;
+  if (fs.existsSync(path.join(dir,INDEX))) fs.unlinkSync(path.join(dir,INDEX));
+  if (fs.existsSync(path.join(dir,'run-result.json'))) return; // Recovery may use the journal itself as an artifact.
+  try { fs.unlinkSync(path.join(dir,JOURNAL)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try { fs.rmdirSync(dir); } catch (e) { if (e.code !== 'ENOTEMPTY') throw e; }
+}
+
+async function* readRows(root, record, round) {
+  if (!root || !ID.test(record?.id) || !fs.existsSync(path.join(root,record.id,JOURNAL))) return;
+  const dir = directory(root,record.id);
+  const archive = openIndex(dir,record.protocolReview?.journal);
+  if (archive) {
+    const end = round == null ? archive.rounds : Math.min(round,archive.rounds);
+    for (let i = round == null ? 0 : round-1; i<end; i+=8) {
+      yield* archive.rows(i,Math.min(8,end-i));
+      if (i%64 === 0) await new Promise(resolve=>setImmediate(resolve));
+    }
+    return;
+  }
+  const file = path.join(dir,JOURNAL), stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(file) !== file || record.protocolReview?.journal) throw Error('Invalid round journal');
+  const handle = await fs.promises.open(file,'r');
+  try {
+    const saved = await handle.stat();
+    if (saved.dev !== stat.dev || saved.ino !== stat.ino || saved.size !== stat.size || saved.nlink !== 1) throw Error('Changed round journal');
+    let pending = Buffer.alloc(0);
+    const next = record.deviceRuns.map(()=>1);
+    for await (const chunk of handle.createReadStream({autoClose:false})) {
+      const bytes = pending.length ? Buffer.concat([pending,chunk]) : chunk;
+      let from=0, end;
+      while ((end=bytes.indexOf(10,from)) !== -1) {
+        if (end-from >= MAX_LINE) throw Error('Invalid round record');
+        const row=JSON.parse(bytes.toString('utf8',from,end));
+        from=end+1;
+        if (!Number.isSafeInteger(row.targetIndex) || row.targetIndex < 0 || row.targetIndex >= next.length || row.index !== next[row.targetIndex]++ ||
+            !Array.isArray(row.steps) || !Array.isArray(row.warnings) ||
+            !['success','failed','cancelled'].includes(row.status)) throw Error('Invalid round record');
+        if (round == null || row.index===round) {
+          const transactions = (row.transactions || []).map(t=>protocolReview.copyTransaction(t));
+          if (transactions.some(t=>!t || t.targetIndex!==row.targetIndex || t.round!==row.index)) throw Error('Invalid protocol transaction');
+          yield { ...row,transactions };
+        }
+      }
+      pending=bytes.subarray(from);
+      if (pending.length >= MAX_LINE) throw Error('Invalid round record');
+    }
+    if (pending.length && !record.interrupted) throw Error('Incomplete round record');
+  } finally { await handle.close(); }
+}
+
+async function readRound(root,record,round) {
+  if (!Number.isSafeInteger(round) || round<1) return [];
+  const rows=[];
+  for await (const row of readRows(root,record,round)) rows.push(row);
+  return rows;
+}
+module.exports = { ROOT, JOURNAL, save, recordRound, recover, acknowledge, copyJournal, summary, atomicJson, openReview, forgetReview, readRows, readRound };

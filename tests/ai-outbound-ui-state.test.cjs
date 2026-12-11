@@ -41,3 +41,33 @@ test('workspace evidence action explains the final confirmation rather than clai
     assert.ok(catalog['继续后将显示最终发送预览；确认前不会联网。']); assert.ok(catalog['查看并确认发送']);
   }
 });
+
+test('final send waits for the active preview recipient and allows explicit built-in routing', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/components/AiOutboundPreviewHost.jsx'), 'utf8');
+  const declarations = {};
+  traverse(parse(source, { sourceType: 'module', plugins: ['jsx'] }), {
+    VariableDeclarator({ node }) {
+      if (node.id.name === 'previewReady') declarations.ready = source.slice(node.init.start, node.init.end);
+    },
+    FunctionDeclaration({ node }) {
+      if (node.id.name === 'decide') declarations.decide = source.slice(node.start, node.end);
+    }
+  });
+  const requests = [];
+  const send = async preview => {
+    const decide = vm.runInNewContext('const previewReady = ' + declarations.ready + '; ' + declarations.decide + '; decide', {
+      preview, selectedId: 'current', selected: { requestCount: 1 }, confirmed: 'current', visited: new Set([0]), loading: false,
+      busy: false, setBusy() {}, setError(error) { if (error) assert.fail(error); }, refresh() {}, alive: { current: true },
+      window: { electronAPI: { async aiOutboundDecide(value) { requests.push(value); return { ok: true }; } } }
+    });
+    await decide('send');
+  };
+  await send({ id: 'current' });
+  await send({ id: 'old', destination: null });
+  assert.equal(requests.length, 0);
+  await send({ id: 'current', destination: { name: 'External', host: 'example.com', model: 'demo', protocol: 'gemini' } });
+  await send({ id: 'current', destination: null });
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(value => value.previewId === 'current' && value.decision === 'send'));
+  assert.match(source, /0: preview\.destination\.name, 1: preview\.destination\.host, 2: preview\.destination\.model/);
+});

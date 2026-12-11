@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parse } from '@babel/parser';
+import { runInNewContext } from 'node:vm';
+import { aiToolsCan } from '../src/components/ai-tools/aiToolsModel.js';
 import { tr, preloadLanguage } from '../src/shared/i18n.js';
 
-const message = '此处的供应商与模型配置仅用于外部 AI 工具，不影响卓控台内置 AI。';
+const message = '选择「应用于本应用」可切换卓控台的 AI 模型。「使用」会应用到当前所选的外部工具。';
 const source = readFileSync(new URL('../src/components/ai-tools/AiToolsWorkspace.jsx', import.meta.url), 'utf8');
 
-test('AI tools scope notice is permanent, before all tabs, loading and membership branches', () => {
+test('AI tools explains the app model action and the external tool action before all tabs', () => {
   const ast = parse(source, { sourceType: 'module', plugins: ['jsx'] });
   const workspace = ast.program.body.find(node => node.type === 'ExportDefaultDeclaration').declaration;
   const section = workspace.body.body.find(node => node.type === 'ReturnStatement').argument;
@@ -27,10 +29,54 @@ test('AI tools scope notice uses all five app languages and the localized brand'
   await Promise.all(['en-US', 'zh-TW', 'ja-JP', 'ko-KR'].map(preloadLanguage));
   assert.equal(tr(message, {}, 'zh-CN'), message);
   const expected = {
-    'en-US': 'Provider and model settings here apply only to external AI tools, not to Veylo’s built-in AI.',
-    'zh-TW': '此處的供應商與模型設定僅用於外部 AI 工具，不影響卓控臺內建 AI。',
-    'ja-JP': 'ここでのプロバイダーとモデルの設定は外部 AI ツールのみに適用され、Veylo 内蔵の AI には影響しません。',
-    'ko-KR': '여기의 제공업체 및 모델 설정은 외부 AI 도구에만 적용되며, Veylo 내장 AI에는 영향을 주지 않습니다.',
+    'en-US': 'Choose “Use in this app” to switch Veylo’s AI model. “Use” applies the provider to the selected external tool.',
+    'zh-TW': '選擇「套用於本應用程式」可切換卓控臺的 AI 模型。「使用」會套用至目前選取的外部工具。',
+    'ja-JP': '「このアプリで使用」で Veylo の AI モデルを切り替えられます。「使用」は選択中の外部ツールに適用します。',
+    'ko-KR': '“이 앱에서 사용”으로 Veylo의 AI 모델을 전환할 수 있습니다. “사용”은 현재 선택한 외부 도구에 적용됩니다.',
   };
   for (const [locale, translation] of Object.entries(expected)) assert.equal(tr(message, {}, locale), translation, locale);
+});
+
+test('a model switch and recovery ignore stale reads and do not change external tool defaults', async () => {
+  const workspace = parse(source, { sourceType: 'module', plugins: ['jsx'] }).program.body
+    .find(node => node.type === 'ExportDefaultDeclaration').declaration;
+  const names = ['readAppModel', 'changeAppModel', 'applyAppModel'];
+  const declarations = workspace.body.body.flatMap(node => node.declarations || [])
+    .filter(node => names.includes(node.id.name)).map(node => source.slice(node.start, node.end));
+  const requests = [];
+  const values = [];
+  const errors = [];
+  const pending = [];
+  const provider = { providerId: 'p1', model: 'gemini-model', name: 'Gemini', protocol: 'gemini', host: 'example.com' };
+  const snapshotRef = { current: { membership: { activated: true }, capabilities: ['app_model_get', 'app_model_apply', 'app_model_restore'] } };
+  const request = (command, args) => {
+    requests.push({ command, ...args });
+    return new Promise(resolve => pending.push(resolve));
+  };
+  const callbacks = runInNewContext('const ' + declarations.join(', ') + '; ({ ' + names.join(', ') + ' });', {
+    tr: text => text, useCallback: callback => callback, request, requestRef: { current: request }, snapshotRef, aiToolsCan,
+    activeRef: { current: true }, alive: { current: true }, appModelMutation: { current: false }, appModelLoadingTicket: { current: { value: 0 } },
+    setAppModel: value => values.push(value), setAppModelError: error => errors.push(error), setAppModelBusy() {}
+  });
+  const staleRead = callbacks.readAppModel();
+  const apply = callbacks.applyAppModel(provider.providerId, provider.model);
+  await callbacks.applyAppModel(provider.providerId, 'different-model');
+  pending[1]({ ok: true, appModel: provider });
+  await apply;
+  pending[0]({ ok: true, appModel: null });
+  await staleRead;
+  assert.deepEqual(values, [provider]);
+  assert.deepEqual(requests, [{ command: 'app_model_get' }, { command: 'app_model_apply', providerId: 'p1', model: 'gemini-model' }]);
+
+  snapshotRef.current.membership.activated = false;
+  const basicApply = callbacks.applyAppModel(provider.providerId, provider.model);
+  assert.equal(requests.at(-1).command, 'app_model_apply');
+  pending.at(-1)({ ok: true, appModel: provider });
+  await basicApply;
+  const restore = callbacks.changeAppModel('app_model_restore');
+  assert.equal(requests.at(-1).command, 'app_model_restore');
+  pending.at(-1)({ ok: true, appModel: null });
+  await restore;
+  assert.deepEqual(values, [provider, provider, null]);
+  assert.ok(errors.every(error => error === ''));
 });

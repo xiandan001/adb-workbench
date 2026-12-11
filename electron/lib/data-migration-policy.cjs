@@ -1,5 +1,6 @@
 const { tr } = require('./localization.cjs');
 const { supportedLocales } = require('../locales/locale-config.json');
+const { storedConnectionHistoryLimit } = require('./membership-limits.json');
 const { normalizeSession } = require('./log-sessions.cjs');
 const { normalizeOnboardingState } = require('./task-center-onboarding-state.cjs');
 const { normalizeDeviceShortcuts, normalizeDeviceShortcutOverrides } = require('./device-shortcuts-policy.cjs');
@@ -273,7 +274,7 @@ function sanitizeThemes(value) {
   return themes;
 }
 function sanitizeConnections(value) {
-  return array(value, 20, tr("连接历史")).map(entry => {
+  return array(value, storedConnectionHistoryLimit, tr("连接历史")).map(entry => {
     object(entry, tr("连接历史"));
     if (!['usb', 'wifi'].includes(entry.type)) invalid(tr("连接类型"));
     return { id: text(entry.id, 200, tr("连接 ID"), false), deviceId: text(entry.deviceId, 300, tr("设备 ID"), false),

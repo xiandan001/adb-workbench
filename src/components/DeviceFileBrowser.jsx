@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Copy, Download, File, Folder, RefreshCw, Search, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
+import WindowedDeviceList from './WindowedDeviceList';
 
 const androidShortcuts = ['/sdcard', '/system/app', '/system_ext/app', '/product/priv-app', '/data/app'];
 const harmonyShortcuts = ['/data/local/tmp'];
@@ -86,20 +87,21 @@ export default function DeviceFileBrowser({ theme, isOnline, isHarmony, path, it
       <span className="min-w-0 break-words">{error}</span><button type="button" className={button} disabled={!isOnline || loading}
         onClick={() => browse(requested.current || path)}>{tr('重试')}</button>
     </div>}
-    <div aria-busy={!!loading} className={`max-h-72 overflow-auto rounded-lg border ${border} ${dark ? 'divide-[#3e4145]' : 'divide-slate-100'} divide-y`}>
-      {!loaded || !matches.length ? <p role="status" className={`p-4 text-center text-sm ${theme.textMuted}`}>{!isOnline && !loaded ? tr('设备未连接')
+    <WindowedDeviceList key={JSON.stringify([path, filter])} aria-busy={!!loading} className={`max-h-72 overflow-auto rounded-lg border ${border}`}
+      items={loaded ? matches : []} itemHeight={44} itemKey={item => item.path} separators={`${dark ? 'divide-[#3e4145]' : 'divide-slate-100'} divide-y`}
+      empty={<p role="status" className={`p-4 text-center text-sm ${theme.textMuted}`}>{!isOnline && !loaded ? tr('设备未连接')
         : !loaded ? (error ? tr('无法读取设备目录。') : loading ? tr('加载中...') : tr('待读取目录'))
-        : filter.trim() ? tr('没有匹配的文件或目录') : tr('目录为空')}</p>
-        : matches.map(item => item.isDirectory ? <button key={item.path} type="button" disabled={!isOnline} onClick={() => browse(item.path)}
-          title={item.name} className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-current/5 disabled:opacity-50 ${theme.text}`}>
+        : filter.trim() ? tr('没有匹配的文件或目录') : tr('目录为空')}</p>}>
+      {item => item.isDirectory ? <button data-file-row="" type="button" disabled={!isOnline} onClick={() => browse(item.path)}
+          title={item.name} className={`flex h-full w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-current/5 disabled:opacity-50 ${theme.text}`}>
           <Folder size={15} className="shrink-0 text-amber-500" /><span className="min-w-0 flex-1 truncate">{item.name}</span><ChevronRight size={14} className={theme.textMuted} />
-        </button> : <div key={item.path} className="flex items-center gap-2 px-3 py-1.5">
+        </button> : <div data-file-row="" className="flex h-full items-center gap-2 px-3 py-1.5">
           <File size={15} className={`shrink-0 ${theme.textMuted}`} /><span title={item.name} className={`min-w-0 flex-1 truncate text-sm ${theme.text}`}>{item.name}</span>
           <button type="button" title={tr('复制路径')} className={iconButton} onClick={() => copyPath(item.path)}><Copy size={12} />{tr('复制')}</button>
           <button type="button" disabled={!isOnline || isPulling(item.path)} onClick={() => onPullFile?.(item.path)} className={iconButton}>
             {isPulling(item.path) ? <RefreshCw size={12} className="animate-spin" /> : <Download size={12} />}{isPulling(item.path) ? tr('拉取中') : tr('拉取')}
           </button>
-        </div>)}
-    </div>
+        </div>}
+    </WindowedDeviceList>
   </section>;
 }

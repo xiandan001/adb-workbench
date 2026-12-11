@@ -3,7 +3,7 @@ import { tr, useLocale } from '../shared/i18n';
 
 function describePreflightIssue(issue) {
   switch (issue.code) {
-    case 'TASK_IP_LIMIT': return [tr('协议任务最多发送 100 条，压测需要固定轮数，多轮间隔为 1–60 秒。'), tr('返回编辑器核对步骤，再开始运行。')];
+    case 'TASK_IP_LIMIT': case 'TASK_RS232_LIMIT': return [tr('请核对压测轮数、最长时长和轮次间隔。'), tr('请在高级设置中调整压测参数。')];
     case 'TASK_IP_QUERY': return [tr('请选择内置的 IP Control 只读查询。'), tr('返回编辑器核对步骤，再开始运行。')];
     case 'TASK_IP_BUSY': return [tr('IP Control 正忙，请等待当前收发完成。'), tr('查看 IP Control 连接')];
     case 'TASK_IP_UDP_AMBIGUOUS': return [tr('UDP 无法区分同码迟到回包。请更换本地端口，重复压测请使用 TCP。'), tr('查看 IP Control 连接')];
@@ -29,7 +29,6 @@ function describePreflightIssue(issue) {
     case 'TASK_RS232_READBACK': return [tr('读回参数表无效，请核对每行的动作、只读查询和期望值。'), tr('返回编辑器核对步骤，再开始运行。')];
     case 'TASK_RS232_SINGLE_ONLY': return [tr('此 RS232 步骤只能单次运行'), tr('在高级设置关闭自动化压测，再重新检查。')];
     case 'TASK_RS232_STEP_IDS': return [tr('RS232 步骤标识重复，请删除重复步骤后重新添加。'), tr('返回编辑器核对步骤，再开始运行。')];
-    case 'TASK_RS232_LIMIT': return [tr('RS232 压测最多发送 100 条查询；请设置固定轮数，轮次间隔为 1–60 秒。'), tr('请在高级设置中调整压测参数。')];
     case 'TASK_FILE_REQUIRED': return [tr('缺少输入文件'), tr('打开该步骤，选择本次要用的文件。')];
     case 'TASK_FILE_LOCAL': return [tr('不是可核对的本地文件路径'), tr('打开该步骤，重新选择本机文件。')];
     case 'TASK_FILE_MISSING': return [tr('输入文件不存在'), tr('恢复原文件，或在该步骤中选择替代文件。')];

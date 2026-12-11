@@ -6,6 +6,7 @@ const { compileQuery,validateSerialPlan } = require('./task-rs232.cjs');
 const { pendingCheckSteps } = require('./task-rs232-readback.cjs');
 const { validateIpPlan,binding:ipBinding } = require('./task-ip-control.cjs');
 const { inspectTaskRun } = require('./task-preflight.cjs');
+const { STRESS_LOOP_LIMITS } = require('./task-stress-loop.cjs');
 const { loadCatalog,descriptor,buildSerial,readDesktopPreferences,fail,safeLabel } = require('./mcp-draft-catalog.cjs');
 
 const MAX_STEPS=32, TTL=15*60_000, PORT_AGE=60_000;
@@ -21,7 +22,9 @@ const tools = [
   schema('protocol_catalog_search',
     obj({query:text,medium,commandId,offset:integer(0,10000),limit:integer(1,30)})),
   schema('test_draft_prepare',
-    obj({name:text,mode:{type:'string',enum:['replay','stress']},rounds:integer(1,100),intervalMs:integer(1000,60000),steps:{type:'array',items:step,minItems:1,maxItems:MAX_STEPS}},['steps']),false),
+    obj({name:text,mode:{type:'string',enum:['replay','stress']},rounds:integer(0,STRESS_LOOP_LIMITS.count),
+      durationMs:integer(0,STRESS_LOOP_LIMITS.durationMs),intervalMs:integer(0,STRESS_LOOP_LIMITS.intervalMs),
+      steps:{type:'array',items:step,minItems:1,maxItems:MAX_STEPS}},['steps']),false),
   schema('station_preflight',
     obj({draftRef:text,stationId:text,expectedTargetRef:text})),
 ];
@@ -54,7 +57,7 @@ const fixes={
   DRAFT_IP_UNKNOWN:()=>tr('暂时没有 IP Control 连接信息，请在卓控台检查对应连接后重试。'),
   DRAFT_INVALID_ARGUMENT:()=>tr('请按工具说明传参。只接受协议目录中的命令和声明类型的参数，不接受脚本路径、Shell 指令或原始报文。'),
   DRAFT_INVALID_STEP:()=>tr('从 protocol_catalog_search 选择命令 ID 和对应通道，再填写目录声明的参数。'),
-  DRAFT_INVALID_LOOP:()=>tr('单次任务只运行一轮；压测请设置固定轮数及 1–60 秒的轮次间隔。'),
+  DRAFT_INVALID_LOOP:()=>tr('请核对压测轮数、最长时长和轮次间隔。'),
   DRAFT_COMMAND_UNKNOWN:()=>tr('请重新搜索协议目录。要使用本机自定义命令，请打开卓控台主窗口。'),
   DRAFT_COMMAND_NOT_REVIEWED:()=>tr('在卓控台的协议面板核对该命令及最终回包规则；仅支持手动发送的命令不能加入草案。'),
   DRAFT_COMMAND_NOT_ALLOWED:()=>tr('请选择测试中心支持的协议命令，不能直接传入原始报文。'),
@@ -62,16 +65,17 @@ const fixes={
   TASK_IP_QUERY:()=>tr('IP Control 请选择标记为 ipQuery 的内置命令；参数表可用于 RS232。'),
   RS232_PARAMETER_INVALID:()=>tr('请按目录返回的参数键、范围、类型和选项填写。'),
   TASK_RS232_SINGLE_ONLY:()=>tr('请改为单次任务，或移除只能单次执行的步骤。'),
-  TASK_RS232_LIMIT:()=>tr('请减少固定轮数或参数行数；动作与读回均计入 100 条发送上限。'),
-  TASK_IP_LIMIT:()=>tr('请减少固定轮数或查询数，最多发送 100 条。'),
-  DRAFT_SEND_BUDGET:()=>tr('请减少轮数或步骤；串口与 IP Control 合计最多发送 100 条。'),
+  TASK_RS232_LIMIT:()=>tr('请核对压测轮数、最长时长和轮次间隔。'),
+  TASK_IP_LIMIT:()=>tr('请核对压测轮数、最长时长和轮次间隔。'),
 };
 function makeScript(args,catalog) {
-  if (!keys(args,['name','mode','rounds','intervalMs','steps'],['steps']) || !Array.isArray(args.steps) || !num(args.steps.length,1,MAX_STEPS) ||
+  if (!keys(args,['name','mode','rounds','durationMs','intervalMs','steps'],['steps']) || !Array.isArray(args.steps) || !num(args.steps.length,1,MAX_STEPS) ||
       Object.hasOwn(args,'name') && (!string(args.name,120)||!args.name.trim()) ||
       Object.hasOwn(args,'mode') && !['replay','stress'].includes(args.mode)) fail('DRAFT_INVALID_ARGUMENT');
-  const mode=args.mode??'replay', rounds=args.rounds??1, intervalMs=args.intervalMs??1000;
-  if (!num(rounds,1,100) || !num(intervalMs,1000,60000) || mode==='replay' && (rounds!==1 || args.intervalMs!==undefined)) fail('DRAFT_INVALID_LOOP');
+  const {mode='replay',durationMs=0,intervalMs=1000,rounds=durationMs>0?0:1}=args;
+  if (!num(rounds,0,STRESS_LOOP_LIMITS.count) || !num(durationMs,0,STRESS_LOOP_LIMITS.durationMs) ||
+      !num(intervalMs,0,STRESS_LOOP_LIMITS.intervalMs) || (!rounds && !durationMs) ||
+      mode==='replay' && (rounds!==1 || Object.hasOwn(args,'intervalMs') || Object.hasOwn(args,'durationMs'))) fail('DRAFT_INVALID_LOOP');
   const steps=args.steps.map((s,index)=>{
     try {
       if (!keys(s,['medium','commandId','parameters','readback'],['medium','commandId']) || !idValid(s.commandId) ||
@@ -95,10 +99,10 @@ function makeScript(args,catalog) {
       return {...head,type:'rs232Query',rs232CommandId:c.id,rs232Command:rows[0].action,rs232Readback:{queryId:r.queryId,format:r.format,rows}};
     } catch(e) {throw Object.assign(e,{stepIndex:index});}
   });
-  const script={name:args.name?.trim()||'Agent protocol draft',mode,loop:{count:rounds,intervalMs,durationMs:0,continueOnError:false},
+  const script={name:args.name?.trim()||'Agent protocol draft',mode,loop:{count:rounds,intervalMs,durationMs,continueOnError:false},
     continueOnError:false,steps,report:{includeAiSummary:false,includePerformance:false},acceptance:{failOnCrash:false,failOnAnr:false}};
-  const serial=validateSerialPlan(script).commands||[],ip=validateIpPlan(script);
-  if([...serial,...ip].reduce((sum,c)=>sum+c.attempts,0)>100)fail('DRAFT_SEND_BUDGET');
+  const serial=validateSerialPlan(script).commands||[];
+  validateIpPlan(script);
   return {script,requiresWriteConfirmation:serial.some(c=>c.requiresConfirmation)};
 }
 
@@ -136,6 +140,7 @@ function createDraftTools({now=Date.now,preferences=readDesktopPreferences,
     const item={...result,draftRef,expiresAt,definitions,sources};
     drafts.set(draftRef,item);
     return {ok:true,draftRef,expiresAt,executed:false,saved:false,mode:item.script.mode,name:safeLabel(item.script.name),rounds:item.script.loop.count,
+      ...(item.script.mode==='stress' && {durationMs:item.script.loop.durationMs,intervalMs:item.script.loop.intervalMs}),
       definitionSources:sources,requiresWriteConfirmation:item.requiresWriteConfirmation,steps:a.steps.map((s,i)=>({number:i+1,medium:s.medium,commandId:s.commandId,
         ...(s.parameters && {parameters:{...s.parameters}}),
         ...(s.readback && {readback:{queryId:s.readback.queryId,format:s.readback.format,rows:s.readback.rows.map((r,j)=>({row:j+1,parameters:r.parameters,expected:r.expected}))}})})),

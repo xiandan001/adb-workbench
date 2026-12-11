@@ -8,7 +8,7 @@ import { validateMaterialPlan } from '../shared/aiMaterialBudget.js';
 const newCase = (mode, deviceId = '') => createWorkspaceCase(mode, deviceId, crypto.randomUUID());
 const api = () => window.electronAPI;
 
-export default function useAiWorkspace({ active, devices = [], activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, modeRequest, onModeChange, onOpenTasks, showToast }) {
+export default function useAiWorkspace({ active, devices = [], activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, modeRequest, onModeChange, onOpenTasks, showToast, membershipActive }) {
   const locale = useLocale();
   const [restoration] = useState(() => {
     try { return { ...restoreAiSelectionDraft(readAiSelectionDraft(window.localStorage), newCase), error: '' }; }
@@ -21,6 +21,8 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
   const [draftPersistenceError, setDraftPersistenceError] = useState(restoration.error);
   const [draftNotice, setDraftNotice] = useState(Boolean(restoration.cases && Object.values(restoration.cases).some(value => value.restoredSelection)));
   const [sources, setSources] = useState({ sources: [], checks: [], entitled: false });
+  const memberEntitled = (membershipActive ?? sources.entitled) === true;
+  const entitled = Boolean(sources.externalModel) || memberEntitled;
   const [loading, setLoading] = useState(false);
   const [sourceError, setSourceError] = useState('');
   const [history, setHistory] = useState([]);
@@ -147,6 +149,9 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
     };
   }, []);
   useEffect(() => { if (active) void refresh(); }, [active, locale, refresh]);
+  useEffect(() => {
+    if (active) return api()?.onAiOutboundSourceChanged?.(() => void refresh());
+  }, [active, refresh]);
   const acceptHandoff = useCallback(async (metadata, force = false) => {
     const ticket = ++handoffTicket.current;
     if (metadata.basketItem) {
@@ -280,7 +285,7 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
     const key = mode, current = casesRef.current[key], token = { caseId: current.caseId, revision: current.revision };
     const response = await prepare(token);
     // The existing outbound transport still requires its complete frozen-batch review and explicit send decision.
-    if (response?.preview && sources.entitled === true && activeRef.current && modeRef.current === key
+    if (response?.preview && entitled && activeRef.current && modeRef.current === key
       && collectedPreviewCanReview(casesRef.current[key], token, response.preview.id)) return analyze();
   };
   const collectAndReview = () => prepareAndReview(collect);
@@ -414,7 +419,7 @@ export default function useAiWorkspace({ active, devices = [], activeDeviceId, a
   });
   const materialBudget = materialBudgets[mode];
   const currentBudget = materialBudget?.caseId === cases[mode].caseId && materialBudget.revision === cases[mode].revision && materialBudget.previewId === cases[mode].preview?.id ? materialBudget : null;
-  return { mode, setMode, cases, current: cases[mode], materialBudget: currentBudget, sources, loading, sourceError, refresh, edit, cancel, reset, plan, collect, collectAndReview, retryOriginal, analyze, generate, save,
+  return { mode, setMode, cases, current: cases[mode], materialBudget: currentBudget, sources, entitled, memberEntitled, loading, sourceError, refresh, edit, cancel, reset, plan, collect, collectAndReview, retryOriginal, analyze, generate, save,
     draftPersistenceError, draftNotice, retryDraftPersistence, dismissDraftNotice: () => setDraftNotice(false),
     openSavedTask: () => { const task = casesRef.current[mode].savedTask; if (task?.id) onOpenTasks?.(task.id); },
     editDraft: draftEdits => update('task', value => value.busy || !value.draft ? value : { ...value, draftEdits }),

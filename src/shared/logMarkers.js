@@ -6,6 +6,18 @@ export function logEntryIdentity(entry, deviceId = '') {
   return JSON.stringify([entry.id, entry.raw, entry.ts ?? null, entry.source || '', entry.deviceId || deviceId]);
 }
 
+export function markersForSnapshot(scope, markers, rows, deviceId) {
+  if (scope === 'loaded' || !markers.length) return markers;
+  // Only marked IDs need a full identity comparison; don't index every raw log line.
+  const candidates = new Set(markers.map(marker => marker.entry.id));
+  const wanted = new Set(markers.map(marker => logEntryIdentity(marker.entry, deviceId)));
+  for (const row of rows) {
+    if (candidates.has(row.id)) wanted.delete(logEntryIdentity(row, deviceId));
+    if (!wanted.size) return markers;
+  }
+  return markers.filter(marker => !wanted.has(logEntryIdentity(marker.entry, deviceId)));
+}
+
 export function captureLogMarker(entry, entries, deviceId, note, id, createdAt = Date.now()) {
   const title = note.trim();
   if (!title || title.length > 240) throw new Error(tr("请输入 1–240 字的问题备注"));

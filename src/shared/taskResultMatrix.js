@@ -54,6 +54,7 @@ function orderedColumns(task, reported) {
 function absentStatus(run, steps, column, roundIndex) {
   if (roundIndex === null) return 'not-run';
   const earliestRetained = collectRounds([run]).at(-1);
+  if (!earliestRetained && (run.completedRounds || run.failedRounds)) return 'unavailable';
   if (earliestRetained && roundIndex < earliestRetained) return 'unavailable';
   // Flattened stress step records are bounded to 600, so a partially retained
   // earliest round may be missing prefixes that did in fact execute.
@@ -66,7 +67,8 @@ export function buildTaskResultMatrix(task, { onlyAbnormal = false, requestedRou
   const runs = task?.deviceRuns || [];
   const stress = task?.mode === 'stress';
   const rounds = stress ? collectRounds(runs) : [];
-  const roundIndex = rounds.includes(requestedRound) ? requestedRound : (rounds[0] ?? null);
+  const roundIndex = stress ? roundNumber(requestedRound) ?? rounds[0] ?? null : null;
+  if (roundIndex !== null && !rounds.includes(roundIndex)) rounds.push(roundIndex);
   const reported = runs.map(run => roundSteps(run, roundIndex, stress));
   const { columns, keyFor } = orderedColumns(task || {}, reported.flat());
   const rows = runs.map((run, index) => {
@@ -92,6 +94,12 @@ export function buildTaskResultMatrix(task, { onlyAbnormal = false, requestedRou
 export function findFirstTaskFailure(task) {
   const rounds = new Set();
   if (task?.mode === 'stress') {
+    const summary = task.stressSummary;
+    const candidates = [...(summary?.failureGroups || []), ...(summary?.failures || [])]
+      .filter(f => roundNumber(f.round) && f.stepId && task.deviceRuns?.[f.targetIndex])
+      .sort((a,b) => a.round - b.round || a.targetIndex - b.targetIndex);
+    const earliest = candidates[0];
+    if (earliest) return reviewSelection(task, { hit:earliest, round:earliest.round });
     for (const run of task.deviceRuns || []) {
       for (const round of run.stressRounds || []) {
         if (roundNumber(round.index) && (round.steps || []).some(step => taskMatrixStepStatus(step) === 'failed')) rounds.add(round.index);
@@ -111,6 +119,37 @@ export function findFirstTaskFailure(task) {
     }
   }
   return null;
+}
+
+// Replace, never append, the selected round. Flattened recent steps can be a
+// partial tail and must not override an older, complete journal observation.
+export function reviewMatrixTask(task, review) {
+  if (!review?.rows) return task;
+  const deviceRuns = task.deviceRuns.map((run, targetIndex) => {
+    const saved = review.rows.find(row => row.targetIndex === targetIndex);
+    if (!saved) return run;
+    const current = roundSteps(run, review.round, task.mode === 'stress');
+    const steps = saved.steps.map(step => ({
+      ...current.find(other => other.id === step.id), ...step,
+      transactions:saved.transactions.filter(tx => tx.stepId === step.id),
+    }));
+    if (task.mode !== 'stress') return { ...run, steps };
+    return { ...run, steps:(run.steps || []).filter(s => s.roundIndex !== review.round),
+      stressRounds:[...(run.stressRounds || []).filter(row => row.index !== review.round), { index:review.round, steps }] };
+  });
+  return { ...task, deviceRuns };
+}
+
+export function reviewSelection(task, review) {
+  const hit = review?.hit;
+  const target = hit?.targetIndex ?? review?.rows?.[0]?.targetIndex;
+  const run = task.deviceRuns[target];
+  if (!run) return null;
+  const stepId = hit?.stepId || review.rows.find(row => row.targetIndex === target)?.steps[0]?.id;
+  if (!stepId) return null;
+  const index = task.scriptSteps?.findIndex(s => s.id === stepId) ?? -1;
+  return { row:deviceKey(run) + ':' + target, column:index < 0 ? 'step:' + stepId : 'index:' + index,
+    roundIndex:task.mode === 'stress' ? review.round : null };
 }
 
 export function buildTaskStepEvidenceReference(taskId, row, cell, roundIndex) {

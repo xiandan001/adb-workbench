@@ -66,7 +66,8 @@ function readStatusLink(stdout, state) {
   const linkSpeedMbps = numericField(info.fields, 'Link speed', /^(\d+)\s*Mbps$/i, 1, 1000000);
   return {
     details: { ...details, ...(rssi !== undefined ? { rssi } : {}), ...(frequencyMHz ? { frequencyMHz } : {}), ...(linkSpeedMbps ? { linkSpeedMbps } : {}) },
-    netId: info.netId
+    netId: info.netId,
+    missingAddress: /^(?:\/?0\.0\.0\.0|null|<none>)$/i.test(info.fields.get('IP') || '')
   };
 }
 

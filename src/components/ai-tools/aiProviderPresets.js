@@ -1,4 +1,6 @@
 import { tr } from '../../shared/i18n.js';
+
+export const NATIVE_ACCOUNT_PRESETS = Object.freeze({ codex: 'openai', claude: 'anthropic', gemini: 'gemini' });
 // Endpoints match the pinned upstream provider catalog; models are deliberately not guessed.
 export const AI_PROVIDER_PRESETS = Object.freeze([
   { value: 'anthropic', label: 'Anthropic 官方', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', targetApps: ['claude'] },

@@ -128,6 +128,9 @@ test('one listener serves translated MCP tools and recovery steps in the current
   assert.equal(zh.get('station_preflight').annotations.readOnlyHint,true);
   const draftSchema=zh.get('test_draft_prepare').inputSchema.properties;
   assert.equal(draftSchema.mode.type,'string');
+  assert.deepEqual(draftSchema.rounds,{type:'integer',minimum:0,maximum:10000});
+  assert.deepEqual(draftSchema.intervalMs,{type:'integer',minimum:0,maximum:600000});
+  assert.deepEqual(draftSchema.durationMs,{type:'integer',minimum:0,maximum:86400000});
   assert.equal(draftSchema.steps.items.properties.medium.type,'string');
   assert.equal(draftSchema.steps.items.properties.readback.properties.format.type,'string');
   for(const [name,code] of [['evidence_timeline','EVIDENCE_NO_OPEN_PACKAGE'],['test_run_review','REVIEW_SOURCE_UNAVAILABLE']]) {

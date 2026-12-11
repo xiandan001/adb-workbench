@@ -22,7 +22,7 @@ function sameDevice(left, right) {
   return matched;
 }
 
-function matchDevices(before, after, allowSubset) {
+export function matchDevices(before, after, allowSubset) {
   if (!before.length || !after.length || (allowSubset ? after.length > before.length : before.length !== after.length)) return null;
   const matches = after.map(run => ({ after: run, before: before.filter(other => sameDevice(run, other)) }));
   if (matches.some(pair => pair.before.length !== 1)) return null;
@@ -98,7 +98,9 @@ export function recommendTaskComparison(history, selectedAfterId = '') {
   const after = selectedAfterId ? history.find(run => run.id === selectedAfterId) : history[0];
   if (!after) return { beforeId: '', afterId: selectedAfterId };
   const parent = after.parentTaskId && history.find(run => run.id === after.parentTaskId);
-  const before = parent || history.find(run => run.id !== after.id && compareTaskRuns(run, after).comparable);
+  const before = after.mode === 'stress'
+    ? history.find(run => run.id !== after.id && run.mode === 'stress' && after.scriptHash && run.scriptHash === after.scriptHash)
+    : parent || history.find(run => run.id !== after.id && compareTaskRuns(run, after).comparable);
   return { beforeId: before?.id || '', afterId: after.id };
 }
 

@@ -5,6 +5,8 @@ export const AI_DRAFT_CHECKS = ['device_info', 'logcat_snapshot', 'performance_s
 const modes = ['diagnose', 'analysis', 'task'];
 const PACKAGE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
 export const validAiDiagnosticPackage = value => typeof value === 'string' && value.length <= 200 && (!value || PACKAGE.test(value));
+export const validAiSelectionDeviceId = value => typeof value === 'string' && value.length <= 300 && !/\s/u.test(value)
+  && !Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 const plain = value => value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const exact = (value, keys) => plain(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const invalid = () => { throw new Error(tr('AI 选择草稿无效，原内容已保留。')); };
@@ -12,8 +14,7 @@ export function normalizeAiSelectionDraft(value) {
   if (!exact(value, ['version', 'mode', 'cases']) || value.version !== 1 || !modes.includes(value.mode) || !exact(value.cases, modes)) invalid();
   const cases = Object.fromEntries(modes.map(mode => {
     const item = value.cases[mode];
-    if (!exact(item, ['deviceId', 'checks', 'diagnostic']) || typeof item.deviceId !== 'string' || item.deviceId.length > 300
-      || /\s/u.test(item.deviceId) || Array.from(item.deviceId).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) || !Array.isArray(item.checks) || item.checks.length > 7
+    if (!exact(item, ['deviceId', 'checks', 'diagnostic']) || !validAiSelectionDeviceId(item.deviceId) || !Array.isArray(item.checks) || item.checks.length > 7
       || new Set(item.checks).size !== item.checks.length || item.checks.some(id => !AI_DRAFT_CHECKS.includes(id))
       || !exact(item.diagnostic, ['packageName', 'symptom']) || !validAiDiagnosticPackage(item.diagnostic.packageName)
       || !['', 'crash', 'launch', 'slow'].includes(item.diagnostic.symptom)) invalid();

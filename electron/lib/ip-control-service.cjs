@@ -292,9 +292,16 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
       usedKeys:[...(owner?.usedKeys || [])] };
   }
   function reserveTask(target, commands) {
+    const tickets = new Map();
+    if (!Array.isArray(commands) || !commands.length) throw ipTask.invalid();
+    for (const command of commands) {
+      const compiled = compileQuery(command?.commandId);
+      if (!compiled || compiled.hex !== command.hex || typeof command.stepId !== 'string' || !command.stepId || tickets.has(command.stepId) ||
+          command.attempts !== null && (!Number.isSafeInteger(command.attempts) || command.attempts < 1)) throw ipTask.invalid();
+      tickets.set(command.stepId, { id:command.commandId, remaining:command.attempts });
+    }
     const actual = ipTask.checkIpTarget(taskTarget(), commands);
     if (ipTask.binding(actual) !== ipTask.binding(target)) throw ipTask.changed();
-    const tickets = new Map(commands.map(c => [c.stepId, { id:c.commandId, remaining:c.attempts }]));
     const session = owner, token = {}; taskLease = token;
     const isCurrent = () => taskLease === token && owner === session && ipTask.binding(state) === ipTask.binding(target) &&
       (state.mode === 'udp' ? state.status === 'ready' : state.status === 'connected');
@@ -304,9 +311,10 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
       async send(stepId, id, signal) {
         const ticket = tickets.get(stepId), command = compileQuery(id);
         if (!isCurrent() || signal?.aborted) throw ipTask.changed();
-        if (!command || ticket?.id !== id || !(ticket.remaining > 0)) throw ipTask.invalid();
+        if (!command || ticket?.id !== id || ticket.remaining === 0) throw ipTask.invalid();
         if (!session.transactions.canBegin(command)) throw ipTask.changed();
-        ticket.remaining--;
+        // The runner releases time-limited leases; finite leases also enforce their exact count here.
+        if (ticket.remaining !== null) ticket.remaining--;
         const result = await send({ sessionId:state.sessionId, peerId:state.peerId, hex:command.hex }, token);
         if (!result.ok || !result.transactionId) throw ipTask.changed();
         return result.transactionId;

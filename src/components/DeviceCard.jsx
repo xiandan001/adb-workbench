@@ -1039,7 +1039,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
         onConfirm={closeSuWarning}
       />
     </div>
-    {wifiOpen && !harmony && <DeviceWifiDialog key={JSON.stringify([device.id, device.generation])} deviceId={device.id} deviceName={deviceName || device.model || device.id}
+    {wifiOpen && !harmony && <DeviceWifiDialog key={JSON.stringify([device.id, device.generation])} deviceId={device.id} generation={device.generation} deviceName={deviceName || device.model || device.id}
       online={isOnline} connectionUnconfirmed={device.status === 'unconfirmed'} theme={t} onClose={() => setWifiOpen(false)} onConnectNetworkAdb={onConnectNetworkAdb} />}
     </>
   );

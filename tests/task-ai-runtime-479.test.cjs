@@ -65,6 +65,28 @@ test('input snapshot persists in manifest but never leaks into frequent public w
   assert.equal(evidence.contextRef, undefined); assert.deepEqual(evidence.originSnapshot, analysisOrigin);
 });
 
+test('task AI handoff retains protocol run labels as evidence but never as a device selection', () => {
+  const record = (deviceId, fields) => ({ id: 'fixture-run', scriptName: 'protocol stress', status: 'failed',
+    deviceRuns: [{ deviceId, status: 'failed', steps: [{ type: 'rs232Query', label: 'Query', status: 'failed', error: 'timeout' }] }], ...fields });
+  for (const [label, fields] of [
+    ['RS232 COM4', { serialTarget: { serialOnly: true } }],
+    ['tcp-client 192.0.2.89:8192', { ipTarget: { protocolOnly: true } }],
+    ['RS232 COM4 / tcp-client 192.0.2.89:8192', { serialTarget: { serialOnly: true }, ipTarget: { protocolOnly: true } }],
+    ['RS232 COM4', {}], ['tcp-client 192.0.2.89:8192', {}],
+    ['RS232\u00a0COM4', {}], ['test\x7fdevice', {}], ['x'.repeat(161), {}],
+    ['valid-looking-label', { ipTarget: { protocolOnly: true } }],
+  ]) {
+    const evidence = runEvidence(record(label, fields));
+    assert.equal(evidence.deviceId, '', label);
+    assert.ok(evidence.text.includes(label), label);
+    assert.match(evidence.text, /timeout/);
+  }
+  assert.equal(runEvidence(record('fixture-online-device', { serialTarget: { serialOnly: false }, ipTarget: { protocolOnly: false } })).deviceId,
+    'fixture-online-device');
+  assert.equal(runEvidence(record('192.0.2.91:5555')).deviceId, '192.0.2.91:5555');
+  assert.equal(runEvidence(record('unused', { deviceRuns: [{ deviceId: 'one' }, { deviceId: 'two' }] })).deviceId, '');
+});
+
 test('a rerun step whose input changed after final confirmation fails before issuing its device command', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-task-step-'));
   t.after(() => { assert.equal(path.dirname(path.resolve(directory)), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('awb-task-step-')); fs.rmSync(directory, { recursive: true, force: true }); });

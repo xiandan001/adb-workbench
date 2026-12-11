@@ -267,11 +267,12 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     if (!sessionId || !term) return undefined;
     let disposed = false;
     term.reset();
+    actionsRef.current?.search.reset();
     live.current.readFailed = false;
     const reader = createSerialTerminalReader({ sessionId,
       read: args => window.electronAPI.serialTerminalRead(args),
       write: data => new Promise(resolve => { if (disposed) resolve(); else term.write(data, resolve); }),
-      onTruncated: () => { if (!disposed) { term.reset(); syncInputRef.current?.(); setTruncated(true); } },
+      onTruncated: () => { if (!disposed) { term.reset(); actionsRef.current?.search.reset(); syncInputRef.current?.(); setTruncated(true); } },
       onError: message => { if (!disposed) { live.current.readFailed = true; writerRef.current?.clearPending(); setReadError(tr("{0}；未发送输入已清除", { 0: message })); syncInputRef.current?.(); } },
       onReplayChange: value => { if (!disposed) { live.current.replaying = value; setReplaying(value); syncInputRef.current?.(); } },
     });
@@ -353,7 +354,7 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     actionsRef.current?.search.clear();
     setSearchQuery(value);
     setSearchResult('');
-    if (value.trim()) searchTimer.current = setTimeout(() => void actionsRef.current?.search.find(value), 120);
+    if (value.trim()) searchTimer.current = setTimeout(() => actionsRef.current?.search.start(value), 120);
   };
 
   return <section aria-label={tr("串口终端")} className="space-y-3" onKeyDownCapture={event => {

@@ -1,5 +1,6 @@
 // Frozen observations for offline review. Never compile a command or re-evaluate a verdict here.
 const MAX_TRANSACTIONS = 128, MAX_BYTES = 128 * 1024;
+const pending = new WeakMap(), budgets = new WeakMap();
 const text = (v, n = 256) => typeof v === 'string' ? v.slice(0, n) : null;
 const integer = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
 const hex = v => typeof v === 'string' && /^(?:[0-9a-f]{2})+$/i.test(v) ? v.slice(0, 1024).toUpperCase() : null;
@@ -48,14 +49,18 @@ function plan(script, targetCount) {
 function append(review, entry) {
   const size = Buffer.byteLength(JSON.stringify(entry));
   const retained = review.transactions;
-  // The total serial/IP task budget is small, and this also bounds imported/checkpoint data.
-  let total = retained.reduce((n, r)=>n + Buffer.byteLength(JSON.stringify(r)), 0);
-  while (retained.length >= MAX_TRANSACTIONS || total + size > MAX_BYTES) {
+  let budget = budgets.get(review);
+  if (!budget) {
+    budget = { total:retained.reduce((n, r)=>n + Buffer.byteLength(JSON.stringify(r)), 0) };
+    budgets.set(review,budget);
+  }
+  while (retained.length >= MAX_TRANSACTIONS || budget.total + size > MAX_BYTES) {
     review.truncated = true;
     const i = retained.findIndex(r => r.status === 'pass' && (!r.caseStatus || r.caseStatus === 'pass'));
     if (i < 0) return;
-    total -= Buffer.byteLength(JSON.stringify(retained[i])); retained.splice(i,1);
+    budget.total -= Buffer.byteLength(JSON.stringify(retained[i])); retained.splice(i,1);
   }
+  budget.total += size;
   retained.push(entry);
 }
 
@@ -91,8 +96,19 @@ function retain(task, run, step, result) {
   const review = task.protocolReview ||= plan(task.script, task.deviceRuns.length);
   const targetIndex = task.deviceRuns.indexOf(run);
   if (targetIndex < 0) return;
-  for (const tx of result.transactions) append(review, { ...tx, targetIndex, round:step.roundIndex || 1, stepId:step.id,
-    caseIndex:tx.caseIndex ?? null, role:tx.role || 'command', medium: step.type === 'ipControlQuery' ? 'ip-control' : 'rs232' });
+  const rows = result.transactions.map(tx => ({ ...tx, targetIndex, round:step.roundIndex || 1, stepId:step.id,
+    caseIndex:tx.caseIndex ?? null, role:tx.role || 'command', medium: step.type === 'ipControlQuery' ? 'ip-control' : 'rs232' }));
+  // A step belongs to exactly one round. Never expose an unbounded transaction array on its public DTO.
+  if (step.roundIndex) pending.set(step, rows);
+  for (const row of rows) append(review, row);
+}
+
+function takeRound(steps) {
+  return steps.flatMap(step => {
+    const rows = pending.get(step);
+    pending.delete(step);
+    return rows ? rows.map(copyTransaction).filter(Boolean) : [];
+  });
 }
 
 function reviewRecord(record) {
@@ -164,4 +180,4 @@ function legacyObservations(step,targetIndex,round) {
     caseIndex:null,role:'command',rule:null}];
 }
 
-module.exports = { capture, plan, retain, append, copyTransaction, savedReview, reviewRecord };
+module.exports = { capture, plan, retain, takeRound, append, copyTransaction, savedReview, reviewRecord };

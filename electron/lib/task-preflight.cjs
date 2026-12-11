@@ -70,7 +70,7 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
     try {
       ipCommands = ipProtocol.validateIpPlan(script);
       ipTarget = ipProtocol.checkIpTarget(await getIpTarget(), ipCommands);
-    } catch (error) { issues.push({ code:error.code || 'TASK_IP_CHANGED', section:'ip' }); }
+    } catch (error) { issues.push({ code:error.code || 'TASK_IP_CHANGED', section:error.code === 'TASK_IP_LIMIT' ? 'stress' : 'ip' }); }
   }
   const requiredInputs = steps.map(inputField).filter(Boolean).length;
   if (!steps.length) issues.push({ code: 'TASK_STEPS_REQUIRED', section: 'steps' });
@@ -78,8 +78,7 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
   if (steps.some(serialStep)) {
     try {
       const serial = require('./task-rs232.cjs').validateSerialPlan(script);
-      const attempts = script.mode === 'stress' ? Number(script.loop?.count ?? 1) : 1;
-      rs232Commands = (serial.commands || []).map(({ stepId, commandId, hex, title, requiresConfirmation, finalCheck, singleOnly, receiveOnly, transition, parentStepId, caseNumber, expected, format, readbackId }) => ({
+      rs232Commands = (serial.commands || []).map(({ stepId, commandId, hex, title, requiresConfirmation, finalCheck, attempts, singleOnly, receiveOnly, transition, parentStepId, caseNumber, expected, format, readbackId }) => ({
         stepId, commandId, hex, title, requiresConfirmation, finalCheck, attempts, singleOnly: Boolean(singleOnly), receiveOnly: Boolean(receiveOnly),
         transition: Boolean(transition), stepIndex: steps.findIndex(step => step.id === (parentStepId || stepId)),
         ...(caseNumber ? { caseNumber, expected, format, readbackId } : {}),
@@ -90,9 +89,6 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
   if (issues.length) return { ok: false, issues, checked, fingerprint: '' };
 
   const needsSerial = steps.some(serialStep), needsDevice = !ipProtocol.protocolOnly(steps);
-  if (ipCommands.length && rs232Commands.reduce((sum,c) => sum + c.attempts, 0) + ipCommands.reduce((sum,c) => sum + c.attempts, 0) > 100) {
-    issues.push({code:'TASK_IP_LIMIT', section:'stress'});
-  }
   const inputs = await taskInputFacts(steps, io);
 
   const deviceIdentity = [];

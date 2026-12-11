@@ -16,6 +16,7 @@ import AiProjectsPanel from './AiProjectsPanel';
 import AiSkillsPanel from './AiSkillsPanel';
 import AiPortablePanel from './AiPortablePanel';
 import AiProviderHome from './AiProviderHome';
+import { NATIVE_ACCOUNT_PRESETS } from './aiProviderPresets';
 import { aiToolsCan, providerDraft, providerInput } from './aiToolsModel';
 import { connectionCompletionNotice, connectionFeedback, providerFeedbackCurrent, providerFeedbackToken } from './aiProviderHomeModel';
 
@@ -26,6 +27,10 @@ export default function AiToolsWorkspace({ active = true, incomingTabRequest, th
   const openedRequest = useRef('');
   const [form, setForm] = useState(null); const [remove, setRemove] = useState(null); const [removing, setRemoving] = useState(false);
   const [preview, setPreview] = useState(null); const [models, setModels] = useState(null);
+  const [appModel, setAppModel] = useState(undefined);
+  const [appModelError, setAppModelError] = useState('');
+  const [appModelBusy, setAppModelBusy] = useState(null);
+  const appModelLoadingTicket = useRef({ value: 0 }); const appModelMutation = useRef(false);
   const [configurationRevision, setConfigurationRevision] = useState(0);
   const [snapshotRevision, setSnapshotRevision] = useState(0); const [snapshotReady, setSnapshotReady] = useState(false); const [providerToolId, setProviderToolId] = useState('');
   const [busy, setBusy] = useState({}); const pending = useRef(new Set());
@@ -39,21 +44,35 @@ export default function AiToolsWorkspace({ active = true, incomingTabRequest, th
   const invalidateFeedback = useCallback(() => { feedbackEpoch.current++; setQuotaErrors({}); setQuotaResults({}); }, []);
   const accept = useCallback(data => {
     if (!data || typeof data.membership?.activated !== 'boolean' || !Array.isArray(data.providers) || !Array.isArray(data.tools) || !Array.isArray(data.capabilities)) throw new Error(tr("AI 工具状态格式无效，请刷新后重试"));
-    const state = { ...data, membership: { ...data.membership, reason: typeof data.membership.reason === 'string' && /[\u3400-\u9fff]/.test(data.membership.reason) ? data.membership.reason : tr("会员状态尚未通过验证，请在已有会员中心检查。此功能沿用本软件 VIP，无需额外账号。") } };
+    const state = data;
     if (snapshotRef.current && snapshotRef.current.membership.activated !== state.membership.activated) invalidateFeedback();
     snapshotRef.current = state; setSnapshot(state); setSnapshotReady(true); setSnapshotRevision(value => value + 1);
     setQuotaResults(Object.fromEntries((Array.isArray(data.quota) ? data.quota : []).map(item => [item.providerId, item])));
   }, [invalidateFeedback]);
+  const readAppModel = useCallback(async () => {
+    if (appModelMutation.current || !aiToolsCan(snapshotRef.current, 'app_model_get')) return;
+    const ticket = ++appModelLoadingTicket.current.value;
+    try {
+      const result = await requestRef.current('app_model_get', {});
+      if (!result?.ok || !Object.hasOwn(result, 'appModel')) throw new Error(tr("本应用模型状态无效，请刷新后重试。"));
+      if (alive.current && ticket === appModelLoadingTicket.current.value) { setAppModel(result.appModel); setAppModelError(''); }
+    } catch (failure) {
+      if (alive.current && ticket === appModelLoadingTicket.current.value) setAppModelError(failure.message);
+    }
+  }, []);
   const refresh = useCallback(async () => {
     const ticket = ++loadTicket.current; setSnapshotReady(false); setLoading(true); setError('');
     try {
       if (typeof requestRef.current !== 'function') throw new Error(tr("AI 工具接口尚未连接"));
       const data = await requestRef.current('snapshot', {});
-      if (alive.current && ticket === loadTicket.current) accept(data);
+      if (alive.current && ticket === loadTicket.current) { accept(data); void readAppModel(); }
     } catch (failure) { if (alive.current && ticket === loadTicket.current) setError(failure.message); }
     finally { if (alive.current && ticket === loadTicket.current) setLoading(false); }
-  }, [accept]);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  }, [accept, readAppModel]);
+  useEffect(() => {
+    alive.current = true; const ticket = appModelLoadingTicket.current;
+    return () => { alive.current = false; ticket.value++; };
+  }, []);
   useEffect(() => { if (active) void refresh(); }, [active, membershipActive, refresh]);
   useEffect(() => { const focus = () => { if (activeRef.current && !document.hidden) void refresh(); }; window.addEventListener('focus', focus); return () => window.removeEventListener('focus', focus); }, [refresh]);
   const request = useCallback(async (command, args = {}, options) => {
@@ -61,6 +80,25 @@ export default function AiToolsWorkspace({ active = true, incomingTabRequest, th
     return requestRef.current(command, args);
   }, []);
   const can = (command, options) => aiToolsCan(snapshot, command, options);
+  const changeAppModel = async (command, args = {}) => {
+    if (!activeRef.current || appModelMutation.current || !aiToolsCan(snapshotRef.current, command)) return;
+    appModelMutation.current = true; appModelLoadingTicket.current.value++; setAppModelBusy({ command, ...args }); setAppModelError('');
+    try {
+      const result = await request(command, args);
+      if (!result?.ok || !Object.hasOwn(result, 'appModel')) throw new Error(tr("本应用模型状态无效，请刷新后重试。"));
+      if (alive.current) setAppModel(result.appModel);
+    } catch (failure) {
+      if (command === 'chatgpt_apply' && failure.code?.startsWith('AI_TOOLS_CHATGPT_')) {
+        return { code: failure.code, message: failure.message };
+      }
+      if (alive.current) setAppModelError(failure.message);
+    } finally {
+      appModelMutation.current = false;
+      if (alive.current) setAppModelBusy(null);
+    }
+  };
+  const applyAppModel = (providerId, model) => changeAppModel('app_model_apply', { providerId, model });
+  const applyChatGptModel = (profileId, model) => changeAppModel('chatgpt_apply', { profileId, model });
   const providers = snapshot?.providers || []; const tools = snapshot?.tools || [];
   const tabs = [{ id: 'providers', label: tr("供应商"), enabled: true }, { id: 'projects', label: tr("项目启动"), enabled: can('projects_snapshot') }, { id: 'sessions', label: tr("会话与本机用量"), enabled: can('sessions_list') }, { id: 'quota', label: tr("额度与余额"), enabled: can('quota_query') },
     { id: 'config', label: tr("配置应用"), enabled: can('config_preview') }, { id: 'backups', label: tr("配置备份"), enabled: can('backups_list') },
@@ -149,30 +187,49 @@ export default function AiToolsWorkspace({ active = true, incomingTabRequest, th
   const imported = async () => { invalidateFeedback(); setConfigurationRevision(value => value + 1); await refresh(); };
   const changeQuotaAutoRefresh = (id, enabled) => setQuotaAutoRefresh(previous => ({ ...previous, [id]: enabled }));
 
+  let appModelLabel;
+  if (appModel?.unavailable) appModelLabel = tr("本应用选用的模型不可用，请重新选择或恢复内置 AI。");
+  else if (appModel?.source === 'chatgpt') appModelLabel = tr('当前生效：{0} · {1}', { 0: appModel.name, 1: appModel.model });
+  else if (appModel) appModelLabel = tr("本应用 AI：{0} · {1}", { 0: appModel.name, 1: appModel.model });
+  else if (appModel === null) appModelLabel = snapshot?.membership.activated ? tr("本应用 AI：内置 AI") : tr("本应用 AI：内置 AI（需要会员）");
+  else appModelLabel = appModelError ? tr("无法读取本应用模型。") : tr("正在读取本应用模型…");
+
+  const providerHome = snapshot && selectedTab === 'providers' && <AiProviderHome active={active} ready={snapshotReady && !loading} revision={configurationRevision + snapshotRevision} choice={providerToolId} onToolChange={setProviderToolId} providers={providers} tools={tools} onRequest={request} can={can} theme={theme} isDark={isDark} onPreview={result => openPreview(result)} onEdit={(provider, toolId) => setForm({ provider, toolId })} onModels={provider => { setAppModelError(''); setModels({ provider, items: [] }); }} appModel={appModel} appModelBusy={appModelBusy} onAppModelApply={applyAppModel} onApplyChatGpt={applyChatGptModel} onChatGptSessionChanged={readAppModel} onRemove={setRemove} onAdd={toolId => setForm({ provider: null, toolId })} onProjects={() => setTab('projects')} networkAction={networkAction} busy={busy} quotaResults={quotaResults} quotaErrors={quotaErrors} quotaBusy={quotaBusy} quotaRevision={configurationRevision} quotaAutoRefresh={quotaAutoRefresh} onQuotaAutoRefresh={changeQuotaAutoRefresh} member={snapshot.membership.activated} onConfigureAccount={(toolId, model) => setForm({ provider: null, toolId, preset: NATIVE_ACCOUNT_PRESETS[toolId], model })} />;
+
   return <section aria-label={tr("AI 工具工作区")} className={`min-w-0 space-y-4 ${theme.text}`}>
-    <div className={`flex flex-wrap items-center gap-3 rounded-xl border p-4 ${theme.card}`}><Boxes size={21} className="text-emerald-500" /><div className="min-w-0 flex-1"><h2 className="text-base font-semibold">{tr("AI 工具")}</h2><p className={`mt-1 text-xs ${theme.textMuted}`}>{tr("选择当前工具，直接配置模型、切换供应商并核验使用状态。")}</p></div><button type="button" aria-label={tr("刷新 AI 工具状态")} title={tr("刷新本地状态及当前工具配置；额度遵循自动刷新开关，不发送模型推理请求")} disabled={loading} onClick={refresh} className={button}>{loading ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}</button></div>
-    <p role="note" className={`flex items-start gap-2 rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 text-xs leading-5 ${isDark ? 'text-sky-200' : 'text-sky-900'}`}><Info size={16} aria-hidden="true" className="mt-0.5 shrink-0" /><span className="min-w-0 break-words">{tr("此处的供应商与模型配置仅用于外部 AI 工具，不影响卓控台内置 AI。")}</span></p>
+    <div className={`flex flex-wrap items-center gap-3 rounded-xl border p-4 ${theme.card}`}><Boxes size={21} className="text-emerald-500" /><div className="min-w-0 flex-1"><h2 className="text-base font-semibold">{tr("AI 工具")}</h2><p className={`mt-1 text-xs ${theme.textMuted}`}>{tr("管理供应商、账户和本应用的 AI 模型。")}</p></div><button type="button" aria-label={tr("刷新 AI 工具状态")} title={tr("刷新本地状态及当前工具配置；额度遵循自动刷新开关，不发送模型推理请求")} disabled={loading} onClick={refresh} className={button}>{loading ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}</button></div>
+    <p role="note" className={`flex items-start gap-2 rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 text-xs leading-5 ${isDark ? 'text-sky-200' : 'text-sky-900'}`}><Info size={16} aria-hidden="true" className="mt-0.5 shrink-0" /><span className="min-w-0 break-words">{tr("选择「应用于本应用」可切换卓控台的 AI 模型。「使用」会应用到当前所选的外部工具。")}</span></p>
+    {can('app_model_get') && <div className={`flex flex-wrap items-center gap-2 rounded-xl border p-3 ${theme.card}`}>
+      <p role="status" className="min-w-0 flex-1 break-words text-xs">{appModelLabel}</p>
+      {Boolean(appModel || appModel === undefined && appModelError) && can('app_model_restore') && <button type="button" disabled={!active || Boolean(appModelBusy)} onClick={() => changeAppModel('app_model_restore')} className={button}>{appModelBusy?.command === 'app_model_restore' && <Loader2 size={13} className="animate-spin" />}{tr("恢复内置 AI")}</button>}
+      {appModelError && <p role="alert" className="basis-full break-words text-xs text-red-500">{tr(appModelError)}</p>}
+    </div>}
     {error && <p role="alert" className="break-words rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs text-red-500">{tr(error)}</p>}
     {(snapshot?.warning || snapshot?.storage?.warning) && <p role="status" className="rounded-lg border border-amber-500/25 px-3 py-2 text-xs text-amber-500">{snapshot.warning || snapshot.storage.warning}</p>}
-    {snapshot && !snapshot.membership.activated ? <><div className={`rounded-xl border p-6 text-center ${theme.card}`}><ShieldCheck size={30} className="mx-auto mb-3 text-emerald-500" /><h3 className="text-base font-semibold">{tr("使用现有会员权限")}</h3><p className={`mt-2 text-sm ${theme.textMuted}`}>{tr(snapshot.membership.reason) || tr("此功能沿用本软件 VIP，无需额外账号或购买服务。")}</p><button type="button" onClick={onOpenMembership} disabled={!onOpenMembership} className={`mt-4 rounded-lg px-4 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}>{tr("打开会员中心")}</button>{can('backups_list') && <button type="button" onClick={() => setTab('backups')} className={`ml-2 mt-4 rounded-lg px-4 py-2 text-sm ${theme.button.secondary}`}>{tr("恢复此前配置")}</button>}{can('router_stop') && <button type="button" onClick={() => { void request('router_stop', {}).then(() => showToast?.(tr("本地路由已停止")), failure => setError(failure.message)); }} className={`ml-2 mt-4 rounded-lg px-4 py-2 text-sm ${theme.button.secondary}`}>{tr("停止本地路由")}</button>}{can('resources_backups_list') && <button type="button" onClick={() => setTab('resourceBackups')} className={`ml-2 mt-4 rounded-lg px-4 py-2 text-sm ${theme.button.secondary}`}>{tr("恢复 MCP / 提示词配置")}</button>}</div>{selectedTab === 'backups' && can('backups_list') && <AiBackupsPanel refreshKey={configurationRevision} onRequest={request} onPreview={result => openPreview(result, true)} canRestore={can('backup_preview_restore') && aiToolsCan(snapshot, 'config_apply', { restoring: true })} theme={theme} />}{selectedTab === 'resourceBackups' && can('resources_backups_list') && <AiBackupsPanel resourceMode refreshKey={configurationRevision} onRequest={request} onPreview={result => openPreview(result, true, true)} canRestore={can('resources_backup_preview_restore') && aiToolsCan(snapshot, 'resources_apply', { restoring: true })} theme={theme} />}</> : snapshot && <>
+    {snapshot && <>
       <div role="tablist" aria-label={tr("AI 工具功能")} className="flex flex-wrap gap-1">{primaryTabs.map(item => <button key={item.id} type="button" role="tab" aria-selected={selectedTab === item.id} onClick={() => setTab(item.id)} className={`rounded-lg px-4 py-2 text-sm ${selectedTab === item.id ? (isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-500/15 text-emerald-600') : theme.button.secondary}`}>{item.label}</button>)}</div>
       {advancedTabs.length > 0 && <details open={!primaryIds.includes(selectedTab) || undefined} className={`rounded-lg border px-3 py-2 ${theme.card}`}><summary className={`cursor-pointer text-xs ${theme.textMuted}`}>{tr("高级工具与恢复")}</summary><div role="tablist" aria-label={tr("AI 高级工具")} className="mt-2 flex flex-wrap gap-1">{advancedTabs.map(item => <button key={item.id} type="button" role="tab" aria-selected={selectedTab === item.id} onClick={() => setTab(item.id)} className={`rounded-lg px-3 py-2 text-xs ${selectedTab === item.id ? (isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-500/15 text-emerald-700') : theme.button.secondary}`}>{item.label}</button>)}</div></details>}
-      {selectedTab === 'providers' && <AiProviderHome active={active} ready={snapshotReady && !loading} revision={configurationRevision + snapshotRevision} choice={providerToolId} onToolChange={setProviderToolId} providers={providers} tools={tools} onRequest={request} can={can} theme={theme} isDark={isDark} onPreview={result => openPreview(result)} onEdit={(provider, toolId) => setForm({ provider, toolId })} onModels={provider => setModels({ provider, items: [] })} onRemove={setRemove} onAdd={toolId => setForm({ provider: null, toolId })} onProjects={() => setTab('projects')} networkAction={networkAction} busy={busy} quotaResults={quotaResults} quotaErrors={quotaErrors} quotaBusy={quotaBusy} quotaRevision={configurationRevision} quotaAutoRefresh={quotaAutoRefresh} onQuotaAutoRefresh={changeQuotaAutoRefresh} />}
+      {providerHome}
       {selectedTab === 'quota' && <><p className={`text-xs ${theme.textMuted}`}>{tr("服务商额度与余额，不等于本机调用量。默认每 60 秒自动刷新，可分别关闭；页面、窗口或卡片不可见时暂停。")}</p><div className="grid gap-3 md:grid-cols-2">{providers.map(provider => <AiQuotaCard key={provider.id} provider={provider} result={quotaResults[provider.id]} error={quotaErrors[provider.id]} busy={Boolean(quotaBusy[provider.id])} canQuery={can('quota_query')} onQuery={() => networkAction(provider, 'quota_query')} theme={theme} active={active && selectedTab === 'quota' && snapshotReady && !loading} revision={configurationRevision} autoRefresh={quotaAutoRefresh[provider.id]} onAutoRefresh={enabled => changeQuotaAutoRefresh(provider.id, enabled)} />)}{!providers.length && <p className={`rounded-lg border border-dashed border-slate-400/25 p-6 text-center text-xs ${theme.textMuted}`}>{tr("请先添加供应商并设置额度适配器。")}</p>}</div></>}
       {selectedTab === 'config' && <AiConfigPanel providers={providers} tools={tools} theme={theme} isDark={isDark} canPreview={can('config_preview')} onPreview={async args => openPreview(await request('config_preview', args))} />}
-      {selectedTab === 'backups' && <AiBackupsPanel refreshKey={configurationRevision} onRequest={request} onPreview={result => openPreview(result, true)} canRestore={can('backup_preview_restore') && can('config_apply')} theme={theme} />}
+      {selectedTab === 'backups' && <AiBackupsPanel refreshKey={configurationRevision} onRequest={request} onPreview={result => openPreview(result, true)} canRestore={can('backup_preview_restore') && can('config_apply', { restoring: true })} theme={theme} />}
       {selectedTab === 'sessions' && <AiSessionsPanel onRequest={request} tools={tools} canScan={can('sessions_scan')} canOpen={can('sessions_open')} theme={theme} isDark={isDark} />}
       {selectedTab === 'router' && <AiRouterPanel active={active} providers={providers} tools={tools} onRequest={request} can={can} onProvidersChanged={refresh} theme={theme} isDark={isDark} showToast={showToast} />}
       {['mcp', 'prompts'].includes(selectedTab) && <AiResourcesPanel key={selectedTab} kind={selectedTab === 'mcp' ? 'mcp' : 'prompt'} active={active} refreshKey={configurationRevision} onRequest={request} can={can} onPreview={result => openPreview(result, false, true)} theme={theme} isDark={isDark} showToast={showToast} />}
-      {selectedTab === 'resourceBackups' && <AiBackupsPanel resourceMode refreshKey={configurationRevision} onRequest={request} onPreview={result => openPreview(result, true, true)} canRestore={can('resources_backup_preview_restore') && can('resources_apply')} theme={theme} />}
+      {selectedTab === 'resourceBackups' && <AiBackupsPanel resourceMode refreshKey={configurationRevision} onRequest={request} onPreview={result => openPreview(result, true, true)} canRestore={can('resources_backup_preview_restore') && can('resources_apply', { restoring: true })} theme={theme} />}
       {selectedTab === 'projects' && <AiProjectsPanel active={active} providers={providers} tools={tools} onRequest={request} can={can} theme={theme} isDark={isDark} showToast={showToast} />}
-      {selectedTab === 'skills' && <AiSkillsPanel active={active} onRequest={request} can={can} theme={theme} isDark={isDark} showToast={showToast} />}
-      {selectedTab === 'portable' && <AiPortablePanel active={active} onRequest={request} can={can} theme={theme} showToast={showToast} onImported={imported} />}
+      {selectedTab === 'skills' && <AiSkillsPanel recoveryOnly={!snapshot.membership.activated} active={active} onRequest={request} can={can} theme={theme} isDark={isDark} showToast={showToast} />}
+      {selectedTab === 'portable' && <AiPortablePanel recoveryOnly={!snapshot.membership.activated} active={active} onRequest={request} can={can} theme={theme} showToast={showToast} onImported={imported} />}
     </>}
-    {snapshot && !snapshot.membership.activated && <div className="space-y-3"><div className="flex flex-wrap gap-2">{can('skills_backups_list') && <button type="button" onClick={() => setTab('skills')} className={button}>{tr("恢复 Skills 配置")}</button>}{can('portable_recoveries_list') && <button type="button" onClick={() => setTab('portable')} className={button}>{tr("检查中断导入恢复")}</button>}</div>{selectedTab === 'skills' && can('skills_backups_list') && <AiSkillsPanel recoveryOnly active={active} onRequest={request} can={can} theme={theme} isDark={isDark} showToast={showToast} />}{selectedTab === 'portable' && can('portable_recoveries_list') && <AiPortablePanel recoveryOnly active={active} onRequest={request} can={can} theme={theme} showToast={showToast} onImported={imported} />}</div>}
+    {snapshot && !snapshot.membership.activated && <div className={`flex flex-wrap items-center gap-2 rounded-xl border p-3 text-xs ${theme.card}`}>
+      <ShieldCheck size={16} aria-hidden="true" className="text-emerald-500" />
+      <p className="min-w-0 flex-1">{tr("外部工具配置、Skills 和本地路由等高级功能需要会员。")}</p>
+      {onOpenMembership && <button type="button" onClick={onOpenMembership} className={button}>{tr("打开会员中心")}</button>}
+      {can('router_stop') && <button type="button" onClick={() => { void request('router_stop', {}).then(() => showToast?.(tr("本地路由已停止")), failure => setError(failure.message)); }} className={button}>{tr("停止本地路由")}</button>}
+    </div>}
     {!snapshot && loading && <p role="status" className={`p-8 text-center text-sm ${theme.textMuted}`}>{tr("正在读取 AI 工具本地状态…")}</p>}
-    {active && form && can('provider_save') && <AiProviderForm key={form.provider?.id || `new:${form.toolId || ''}`} provider={form.provider} defaultToolId={form.toolId} focusModels={form.focusModels} tools={tools} theme={theme} isDark={isDark} onReadModels={form.provider && can('models_list') ? () => readModels(form.provider.id) : undefined} onSave={saveProvider} onClose={() => setForm(null)} />}
-    {active && models && <AiModelsDialog key={models.provider.id} provider={models.provider} models={models.items} theme={theme} isDark={isDark} canSave={can('provider_save')} onReadModels={can('models_list') ? () => readModels(models.provider.id) : undefined} onClose={() => setModels(null)} onSave={saveModels} />}
+    {active && form && can('provider_save') && <AiProviderForm key={form.provider?.id || `new:${form.toolId || ''}`} provider={form.provider} defaultToolId={form.toolId} initialPreset={form.preset} initialModel={form.model} focusModels={form.focusModels} tools={tools} theme={theme} isDark={isDark} onReadModels={form.provider && can('models_list') ? () => readModels(form.provider.id) : undefined} onSave={saveProvider} onClose={() => setForm(null)} />}
+    {active && models && <AiModelsDialog key={models.provider.id} provider={models.provider} models={models.items} theme={theme} isDark={isDark} canSave={can('provider_save')} onReadModels={can('models_list') ? () => readModels(models.provider.id) : undefined} onClose={() => setModels(null)} onSave={saveModels} appModel={appModel} appModelBusy={appModelBusy} appModelError={appModelError} canApplyToApp={can('app_model_apply')} onAppModelApply={applyAppModel} />}
     {active && preview && aiToolsCan(snapshot, preview.resourceMode ? 'resources_apply' : 'config_apply', { restoring: preview.restoring }) && <AiConfigPreview preview={preview.value} restoring={preview.restoring} theme={theme} onApply={applyPreview} onClose={() => setPreview(null)} />}
     {active && remove && <AiToolsDialog title={tr("删除 AI 供应商？")} theme={theme} busy={removing} onClose={() => setRemove(null)}><p className="text-sm">{remove.name}</p><p className={`mt-2 text-xs leading-5 ${theme.textMuted}`}>{tr("只删除本软件保存的供应商和密钥，不删除或还原任何工具的现有配置。")}</p>{error && <p role="alert" className="mt-3 text-xs text-red-500">{tr(error)}</p>}<div className="mt-4 flex justify-end gap-2"><button type="button" disabled={removing} onClick={() => setRemove(null)} className={button}>{tr("取消")}</button><button type="button" disabled={removing || !can('provider_remove')} onClick={removeProvider} className="inline-flex items-center gap-2 rounded-lg bg-red-500 px-4 py-2 text-sm text-white disabled:opacity-50">{removing && <Loader2 size={14} className="animate-spin" />}{tr("确认删除供应商")}</button></div></AiToolsDialog>}
   </section>;

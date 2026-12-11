@@ -5,7 +5,7 @@ const { pendingReviewBytes } = require('./ai-context-limits.json');
 const { canUseMembershipFeature } = require('./membership-entitlements.cjs');
 
 const cancelled = () => Object.assign(fail('AI_SEND_CANCELLED', tr('AI 发送已取消。')), { name: 'AbortError', cancelled: true });
-function createOutboundGate({ prepare, membership, publish = () => {}, activity = {}, now = Date.now } = {}) {
+function createOutboundGate({ prepare, membership, resolveDestination, validateDestination, usesExternalModel, publish = () => {}, activity = {}, now = Date.now } = {}) {
   const operations = new Map(), previews = new Map();
   let closed = false, reviewBytes = 0;
   function releaseReview(value) { reviewBytes -= value.reviewBytes || 0; value.reviewBytes = 0; }
@@ -98,6 +98,8 @@ function createOutboundGate({ prepare, membership, publish = () => {}, activity 
       if (operation.controller.signal.aborted || !live(operation.owner)) throw cancelled();
       if (previews.size >= LIMITS.pendingBatches) throw fail('AI_SEND_QUEUE', tr('待处理 AI 请求过多，请先取消或完成现有请求。'));
       previews.set(value.id, value);
+      value.destination = await resolveDestination?.(operation) ?? null;
+      if (operation.controller.signal.aborted || !live(operation.owner)) throw cancelled();
       const prepared = await prepare(value.tasks.map(task => task.body), { locale: operation.locale, signal: operation.controller.signal, contentFormat: operation.contentFormat });
       if (operation.controller.signal.aborted || !live(operation.owner)) throw cancelled();
       if (reviewBytes - (value.reviewBytes || 0) + prepared.bytes > pendingReviewBytes) throw fail('AI_SEND_QUEUE', tr('待确认 AI 预览总量超过 64 MiB，请先确认或取消现有预览；未发送。'));
@@ -157,8 +159,10 @@ function createOutboundGate({ prepare, membership, publish = () => {}, activity 
     if (!Number.isInteger(index) || index < 0 || index >= value.prepared.requests.length) throw fail('AI_SEND_INPUT', tr('AI 请求内容无效，未发送。'));
     const request = value.prepared.requests[index];
     value.viewed ||= new Set(); value.viewed.add(index);
-    return { ...metadata(value), selectedRequest: { index, messages: request.messages.map(message => ({ ...message })),
-      parameters: { ...request.parameters }, digest: request.digest, bytes: request.bytes, redactions: request.redactions,
+    return { ...metadata(value), destination: value.destination, selectedRequest: { index, messages: request.messages.map(message => ({ ...message })),
+      parameters: { ...request.parameters, ...(value.destination ? { model: value.destination.model, thinking: false } : {}),
+        ...(value.destination?.source === 'chatgpt' ? { maxTokens: null, temperature: null } : {}) },
+      digest: request.digest, bytes: request.bytes, redactions: request.redactions,
       estimatedInputTokens: request.estimatedInputTokens } };
   }
   async function decide(owner, { previewId, decision } = {}) {
@@ -168,8 +172,10 @@ function createOutboundGate({ prepare, membership, publish = () => {}, activity 
     if (value.viewed?.size !== value.prepared.requests.length) throw fail('AI_SEND_CONSENT', tr('请明确确认完整发送预览。'));
     value.state = 'deciding';
     try {
-      const entitled = await membership();
-      if (!canUseMembershipFeature(entitled, 'ai-analysis')) throw fail('AI_SEND_VIP', tr('AI 分析需要有效会员授权。'));
+      if (!await usesExternalModel?.(value.operation) && !canUseMembershipFeature(await membership(), 'ai-analysis')) {
+        throw fail('AI_SEND_VIP', tr('AI 分析需要有效会员授权。'));
+      }
+      await validateDestination?.(value.operation);
       if (value.operation.controller.signal.aborted || !live(owner) || now() >= value.expiresAt) throw cancelled();
       value.state = 'authorized'; previews.delete(value.id); clearTimeout(value.timer); releaseReview(value);
       drain(value); notice(owner); return { ok: true, operationId: value.operation.id };

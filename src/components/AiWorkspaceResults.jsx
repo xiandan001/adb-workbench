@@ -82,6 +82,7 @@ export function AiWorkspaceTask({ draft, editedDraft, onEditDraft, busy, onSave,
     </div>}
     <AiWorkspaceTaskEditor value={edited} onChange={onEditDraft} targets={draft.targets} platform={draft.targetPlatform} disabled={Boolean(busy) || !fresh} theme={theme} />
     <p className={`rounded-lg bg-amber-500/5 p-3 text-xs leading-5 ${theme.textMuted}`}>{tr('请核对坐标、输入内容和验证条件；保存后仍需选择设备并明确执行，不会自动运行。')}</p>
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-400/15 pt-3"><AiWorkspaceUsage usage={usage} theme={theme} /><button type="button" onClick={() => onSave(edited)} disabled={Boolean(busy) || !fresh} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.primary}`}><Save size={15} />{tr('保存到任务中心')}</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-400/15 pt-3"><AiWorkspaceUsage usage={usage} theme={theme} /><button type="button" onClick={() => onSave?.(edited)} disabled={Boolean(busy) || !fresh || !onSave} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.primary}`}><Save size={15} />{tr('保存到任务中心')}</button></div>
+    {!onSave && <p className={`text-xs ${theme.textMuted}`}>{tr('此功能使用现有会员权益，请先在会员中心激活。')}</p>}
   </section>;
 }

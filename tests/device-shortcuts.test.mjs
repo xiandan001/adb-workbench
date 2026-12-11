@@ -83,3 +83,28 @@ test('connection failure does not save history and a failed history save does no
   assert.equal(connected.success, true);
   assert.match(connected.message, /连接历史未保存/);
 });
+
+test('Wi-Fi details verify the selected USB source and return before optional discovery, with one history load', async () => {
+  const address = '192.0.2.18:5555';
+  const source = { deviceId: 'fixture', generation: 4, transportId: '17', ssid: 'Office' };
+  const gate = Promise.withResolvers();
+  let saves = 0, loads = 0, valid = false, discovers = 0;
+  const options = { source, adbOnly: true, api: {
+    adbConnect: async (value, options) => {
+      assert.equal(value, address);
+      assert.deepEqual(options, { adbOnly: true, source });
+      return valid ? { success: true, deviceId: value } : { success: false, code: 'NETWORK_ADB_IDENTITY_MISMATCH' };
+    },
+    saveConnectionHistory: async () => { saves++; return { success: true }; },
+    loadConnectionHistory: () => assert.fail('the app already reloads the history')
+  }, refreshHistory: async () => { loads++; }, refreshDevices: () => { discovers++; return gate.promise; } };
+  assert.equal((await connectWirelessDevice(address, options)).code, 'NETWORK_ADB_IDENTITY_MISMATCH');
+  assert.deepEqual([saves, loads, discovers], [0, 0, 0]);
+  valid = true;
+  try {
+    const work = connectWirelessDevice(address, options);
+    assert.equal((await Promise.race([work, new Promise(resolve => setImmediate(resolve))]))?.success, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([saves, loads, discovers], [1, 1, 1]);
+  } finally { gate.resolve(); }
+});

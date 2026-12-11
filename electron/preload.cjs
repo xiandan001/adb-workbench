@@ -28,13 +28,30 @@ const safeListener = (callback) => (event, ...args) => {
   }
 };
 
+function projectAiSource(status) {
+  const ok = status?.ok === true;
+  const result = { ok, external: ok && status.external === true };
+  const model = status?.modelSource;
+  if (ok && status.unavailable === true) result.unavailable = true;
+  if (result.external && ['chatgpt', 'api'].includes(model?.source)
+    && typeof model.label === 'string' && typeof model.model === 'string') {
+    result.modelSource = { source: model.source, label: model.label, model: model.model };
+  }
+  return result;
+}
+
 let deviceDiscoveryRequest = 0;
-async function getDevices(onProgress) {
+async function getDevices(onProgress, { manual = false, retry = false } = {}) {
   if (typeof onProgress !== 'function') return ipcRenderer.invoke('adb:getDevices');
   const requestId = ++deviceDiscoveryRequest;
   const listener = safeListener((id, result) => { if (id === requestId) onProgress(result); });
   ipcRenderer.on('adb:devicesProgress', listener);
-  try { return await ipcRenderer.invoke('adb:getDevices', requestId); }
+  try { return await ipcRenderer.invoke('adb:getDevices', requestId, manual === true); }
+  catch (failure) {
+    if (!retry || requestId !== deviceDiscoveryRequest) throw failure;
+    ipcRenderer.off('adb:devicesProgress', listener);
+    return getDevices(onProgress, { manual });
+  }
   finally { ipcRenderer.off('adb:devicesProgress', listener); }
 }
 
@@ -241,7 +258,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   adbUnlock: (deviceId) => ipcRenderer.invoke('adb:unlock', { deviceId }),
   adbRoot: (deviceId) => ipcRenderer.invoke('adb:root', { deviceId }),
   adbRemount: (deviceId) => ipcRenderer.invoke('adb:remount', { deviceId }),
-  adbConnect: (ipAddress, options) => options?.adbOnly === true ? ipcRenderer.invoke('adb:connect', ipAddress, { adbOnly: true }) : ipcRenderer.invoke('adb:connect', ipAddress),
+  adbConnect: (ipAddress, options) => options?.adbOnly === true ? ipcRenderer.invoke('adb:connect', ipAddress, { adbOnly: true, source: options.source }) : ipcRenderer.invoke('adb:connect', ipAddress),
   adbDisconnect: (deviceId) => ipcRenderer.invoke('adb:disconnect', deviceId),
   adbInstall: (deviceId, apkPath) => ipcRenderer.invoke('adb:install', { deviceId, apkPath }),
   adbPush: (deviceId, localPath, remotePath) => ipcRenderer.invoke('adb:push', { deviceId, localPath, remotePath }),
@@ -438,6 +455,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = safeListener(callback); ipcRenderer.on('ai-workspace:materialBudget', listener);
     return () => ipcRenderer.off('ai-workspace:materialBudget', listener);
   },
+  aiOutboundSource: () => ipcRenderer.invoke('ai-outbound:source').then(projectAiSource),
+  onAiOutboundSourceChanged: callback => {
+    const listener = safeListener(status => callback(projectAiSource(status)));
+    ipcRenderer.on('ai-outbound:sourceChanged', listener);
+    return () => ipcRenderer.off('ai-outbound:sourceChanged', listener);
+  },
   aiOutboundList: () => ipcRenderer.invoke('ai-outbound:list'),
   aiOutboundGet: args => ipcRenderer.invoke('ai-outbound:get', args),
   aiOutboundDecide: args => ipcRenderer.invoke('ai-outbound:decide', args),
@@ -621,10 +644,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   taskScriptDelete: (args) => ipcRenderer.invoke('task-center:scripts:delete', args),
   taskStressImport: (args) => ipcRenderer.invoke('task-center:stress:import', args),
   taskStressExport: (args) => ipcRenderer.invoke('task-center:stress:export', args),
+  taskStressExcel: taskId => ipcRenderer.invoke('task-center:stress:xlsx', {taskId}),
+  taskStressCompare: (beforeId,afterId) => ipcRenderer.invoke('task-center:stress:compare', {beforeId,afterId}),
   taskStressUiSnapshot: (args) => ipcRenderer.invoke('task-center:stress:uiSnapshot', args),
   taskAiTargetSelect: args => ipcRenderer.invoke('task-center:ai-target:select', args),
   taskAiTargetsHandoff: args => ipcRenderer.invoke('task-center:ai-target:handoff', args),
   taskRerunPreview: args => ipcRenderer.invoke('task-center:rerun:preview', args),
+  taskRoundReview: args => ipcRenderer.invoke('task-center:round:review', args),
+  taskProtocolDraft: args => ipcRenderer.invoke('task-center:rerun:protocol-draft', args),
   taskRerunFailed: args => ipcRenderer.invoke('task-center:rerun:failed', args),
   taskStressRecordAction: (args) => ipcRenderer.invoke('task-center:stress:recordAction', args),
   taskRun: (args) => ipcRenderer.invoke('task-center:run', args),
@@ -632,6 +659,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   taskRs232Connection: () => ipcRenderer.invoke('task-center:rs232-connection'),
   taskCancel: (args) => ipcRenderer.invoke('task-center:cancel', args),
   taskHistory: () => ipcRenderer.invoke('task-center:history'),
+  taskHistoryDetail: taskId => ipcRenderer.invoke('task-center:history:detail', taskId),
   taskResultEvidence: request => ipcRenderer.invoke('task-center:result-evidence', request),
   taskPreparedDraft: () => ipcRenderer.invoke('task-center:prepared-draft'),
   taskHistoryClear: () => ipcRenderer.invoke('task-center:history:clear'),

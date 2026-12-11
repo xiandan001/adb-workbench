@@ -87,6 +87,8 @@
     "electron/lib/performance-worker.cjs",
     "electron/lib/task-center-worker.cjs",
     "electron/lib/task-acceptance-window.cjs",
+    "electron/lib/task-stress-loop.cjs",
+    "electron/lib/task-round-index.cjs",
     "electron/lib/task-stress-checkpoint.cjs",
     "electron/lib/task-protocol-review.cjs",
     "electron/lib/task-rs232*.{cjs,json}",

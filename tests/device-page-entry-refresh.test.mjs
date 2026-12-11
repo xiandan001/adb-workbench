@@ -75,7 +75,7 @@ function fixture({ page = 'devices', initialRows = [], discover = async () => in
     membershipOriginRef, rememberMembershipOrigin: origin => { membershipOriginRef.current = origin; },
     document: { ...target('document'), visibilityState: 'visible' },
     window: { ...target('window'), electronAPI: {
-      getDevices: async progress => { calls.push('getDevices'); return discover(progress); }, loadAllSettings: async () => ({ success: true, data: {} }),
+      getDevices: async (progress, options) => { calls.push('getDevices'); return discover(progress,options); }, loadAllSettings: async () => ({ success: true, data: {} }),
       loadConnectionHistory: async () => ({ success: true, data: [] }), loadTerminalHistory: async () => ({ success: true, data: [] }),
     } },
     setNavigation: update => { navigation = update(navigation); }, setDevices: update => { state.devices = update(state.devices); },
@@ -215,6 +215,54 @@ test('manual refresh joins the ongoing automatic probe and reports its complete 
   assert.equal(h.state.active, row.id);
   assert.equal(h.state.loading, false);
   assert.match(h.state.error, /ADB/);
+});
+
+test('manual refresh replaces a stalled auto request; neither its late progress nor its result can overwrite the newer list', async t => {
+  const row = {id:'USB-A',status:'device',transport:'adb'};
+  let release, stale, pending=false;
+  const h=fixture({initialRows:[row],discover:(progress, options)=>{
+    if (!pending) return [row];
+    if (options.manual) {
+      progress({devices:[{...row,status:'unconfirmed'}],channels:{adb:'pending',hdc:'ready'}});
+      assert.equal(h.state.devices[0].status,'device');
+      return {devices:[row],channels:{adb:'ready',hdc:'ready'}};
+    }
+    stale=progress;
+    return new Promise(resolve=>{release=resolve;});
+  }});
+  t.after(h.dispose); await flush();
+  pending=true;
+  const tick=h.tick(); await flush();
+  await new Promise(resolve=>setTimeout(resolve,530));
+  const first=h.manual(); assert.equal(first,h.manual());
+  await first;
+  assert.equal(h.calls.length,3);
+  stale([]); release([]); await tick;
+  assert.equal(h.state.active,row.id);
+  assert.deepEqual(h.state.devices,[row]);
+  assert.equal(h.state.loading,false);
+});
+
+test('exhausted ADB retries show one compact hint that clears on recovery without changing the selected target',async t=>{
+  const row={id:'USB-A',status:'device',transport:'adb'};
+  let value=[row];
+  const h=fixture({initialRows:[row],discover:async()=>value});
+  t.after(h.dispose); await flush();
+  value={devices:[{...row,status:'unconfirmed'}],channels:{adb:'unconfirmed',hdc:'ready'},adbIssue:'TIMEOUT'};
+  await h.tick();
+  assert.equal(h.state.discoveryNotice.adbIssue,'TIMEOUT');
+  const firstCheck=h.state.discoveryNotice.checkedAt;
+  assert.ok(firstCheck > 0);
+  assert.equal(h.state.active,row.id);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  await h.manual();
+  assert.ok(h.state.discoveryNotice.checkedAt>firstCheck);
+  assert.equal(h.state.error,'');
+  value={devices:[row],channels:{adb:'ready',hdc:'ready'}};
+  await h.tick();
+  assert.equal(h.state.discoveryNotice.adbIssue,undefined);
+  assert.equal(h.state.discoveryNotice.checkedAt,undefined);
+  assert.equal(h.state.devices[0].status,'device');
 });
 
 test('an already recovered channel clears its manual warning while another channel is still pending', async t => {

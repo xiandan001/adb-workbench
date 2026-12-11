@@ -12,7 +12,7 @@ export function resolveActiveDeviceId(currentId, devices, channels) {
 
 export function deviceStatusLabel(status) {
   return { device: tr("在线"), offline: tr("离线"), unauthorized: tr("未授权"), disconnected: tr("已断开"),
-    unconfirmed: tr('暂无法确认') }[status] || tr("不可用");
+    unconfirmed: tr('等待复查') }[status] || tr("不可用");
 }
 
 export function deviceConnectionHint(status) {

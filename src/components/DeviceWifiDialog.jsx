@@ -20,6 +20,8 @@ function wifiError(code) {
     case 'INVALID_NETWORK': return tr('此网络无法直接连接，请重新选择。');
     case 'INVALID_PASSWORD': return tr('密码格式不正确，请核对后重试。');
     case 'WRONG_PASSWORD': return tr('Wi-Fi 密码不正确，请重新输入。');
+    case 'AUTH_FAILED': return tr('Wi-Fi 认证失败，请核对网络安全类型和凭据后重试。');
+    case 'IP_UNAVAILABLE': return tr('未获取到 IP 地址，请检查路由器的 DHCP 设置并刷新状态。');
     case 'CONNECT_FAILED': return tr('未能连接此网络，请核对密码和信号后重试。');
     case 'SAVED_NETWORK_UNAVAILABLE': return tr('设备上的已保存网络已变更，请刷新或在设备上连接。');
     case 'SAVED_CONNECT_UNAVAILABLE': return tr('暂时无法直接重连，可在设备 Wi-Fi 设置中连接。');
@@ -66,7 +68,7 @@ async function readView(deviceId, onStatus) {
   return scan.ok ? { ...status, ...scan } : { ...status, scanError: scan.code };
 }
 
-function DeviceWifiDialog({ deviceId, deviceName, online, connectionUnconfirmed = false, theme, onClose, onConnectNetworkAdb }) {
+function DeviceWifiDialog({ deviceId, generation, deviceName, online, connectionUnconfirmed = false, theme, onClose, onConnectNetworkAdb }) {
   useLocale();
   const dialogRef = useRef(null), closeRef = useRef(null), passwordRef = useRef(null), connectRef = useRef(null);
   const detailsTrigger = useRef(null);
@@ -178,8 +180,11 @@ function DeviceWifiDialog({ deviceId, deviceName, online, connectionUnconfirmed 
   }, [connected]);
 
   useEffect(() => {
-    if (invalidPassword && !pending) passwordRef.current?.focus();
-  }, [invalidPassword, pending]);
+    if (connectError && !pending) {
+      passwordRef.current?.focus();
+      if (invalidPassword) passwordRef.current?.select();
+    }
+  }, [connectError, invalidPassword, pending]);
 
   const enabled = (online || connectionUnconfirmed) && snapshot?.enabled === true;
   const writable = online && statusFresh && snapshot?.canWrite === true;
@@ -283,11 +288,12 @@ function DeviceWifiDialog({ deviceId, deviceName, online, connectionUnconfirmed 
       passwordRef.current?.focus();
       return;
     }
-    if (passwordRef.current) passwordRef.current.value = '';
+    // Keep the masked input in this form only, so a failed attempt can be
+    // corrected. clearSelection wipes it on success, close or network change.
     setVisiblePassword(false);
     setConnectError('');
     const showConnectError = code => {
-      if (!needsPassword || !['INVALID_PASSWORD', 'WRONG_PASSWORD', 'CONNECT_FAILED', 'CONNECTION_UNCONFIRMED'].includes(code)) return false;
+      if (!needsPassword || !['INVALID_PASSWORD', 'WRONG_PASSWORD', 'AUTH_FAILED', 'IP_UNAVAILABLE', 'CONNECT_FAILED', 'CONNECTION_UNCONFIRMED'].includes(code)) return false;
       setConnectError(code);
       return true;
     };
@@ -359,8 +365,8 @@ function DeviceWifiDialog({ deviceId, deviceName, online, connectionUnconfirmed 
           </div>
         </div>
 
-        {detailsOpen && <DeviceWifiDetails key={detailKey} id={detailsId} deviceId={deviceId} ssid={ssid}
-          focusOnOpen={focusDetailsKey === detailKey} onClose={closeDetails} onConnectNetworkAdb={onConnectNetworkAdb} />}
+        {detailsOpen && <DeviceWifiDetails key={detailKey} id={detailsId} deviceId={deviceId} generation={generation} ssid={ssid}
+          focusOnOpen={focusDetailsKey === detailKey} onClose={closeDetails} onConnectNetworkAdb={writable ? onConnectNetworkAdb : undefined} />}
 
         {online && statusFresh && snapshot && !writable && <div className="wifi-note" role="note">
           <Info size={16} aria-hidden="true" />

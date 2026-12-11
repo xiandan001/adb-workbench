@@ -30,6 +30,29 @@ test('catalog and typed parameter table produce desktop-compatible stages, never
   assert.ok(!('serialSessionId' in item.script));item.script.steps.length=0;
   assert.equal(api.readDesktopDraft(result.draftRef).script.steps.length,1);
 });
+test('stress drafts support the common schedule for counted and timed protocol plans, without reserving a port', async()=>{
+  const {api, ip}=fixture();
+  const steps=[{medium:'rs232',commandId:'lango-005'},{medium:'ip-control',commandId:'lango-005'}];
+  const counted=await api.call('test_draft_prepare',{mode:'stress',rounds:101,intervalMs:0,steps});
+  assert.equal(counted.ok,true,JSON.stringify(counted));
+  assert.equal(counted.rounds,101);assert.equal(counted.intervalMs,0);assert.equal(counted.saved,false);assert.equal(counted.executed,false);
+  const timed=await api.call('test_draft_prepare',{mode:'stress',rounds:0,durationMs:120000,intervalMs:61000,steps});
+  assert.equal(timed.ok,true,JSON.stringify(timed));
+  assert.deepEqual(api.readDesktopDraft(timed.draftRef).script.loop,{count:0,durationMs:120000,intervalMs:61000,continueOnError:false});
+  assert.equal(timed.rounds,0);assert.equal(timed.durationMs,120000);assert.equal(timed.intervalMs,61000);
+  const checked=await api.call('station_preflight',{draftRef:timed.draftRef});
+  assert.equal(checked.status,'PASS');assert.equal(checked.executed,false);assert.equal(checked.runAuthorized,false);
+  ip.mode='udp';ip.status='ready';
+  assert.ok((await api.call('station_preflight',{draftRef:timed.draftRef})).issues.some(issue=>issue.code==='TASK_IP_UDP_AMBIGUOUS'));
+});
+test('invalid or replay-only scheduling inputs cannot create a stress draft', async()=>{
+  const {api}=fixture();
+  for (const patch of [{rounds:10001},{rounds:0},{rounds:1.5},{intervalMs:600001},{durationMs:86400001},{durationMs:null},
+    {mode:'replay',rounds:2},{mode:'replay',rounds:1,intervalMs:0},{mode:'replay',rounds:1,durationMs:0}]) {
+    assert.equal((await api.call('test_draft_prepare',{...table,...patch})).code,'DRAFT_INVALID_LOOP');
+  }
+  assert.equal(api.readDesktopDraft(),null);
+});
 test('cached station identities, limits, UDP ambiguity and expiration fail closed',async()=>{
   const f=fixture(), draft=await f.api.call('test_draft_prepare',table);
   const request={draftRef:draft.draftRef,stationId};
@@ -51,7 +74,7 @@ test('unknown fields, raw frames, invalid readbacks and unsafe imports cannot be
   for(const args of [{steps:[{medium:'rs232',commandId:'lango-005',hex:'00'}]},
     {steps:[{medium:'ip-control',commandId:'lango-002'}]},
     {steps:[{medium:'rs232',commandId:'lango-042',parameters:{XX:101}}]},
-    {...table,rounds:60}, {...table,stationSerialConfirmation:'override'}, {...table,steps:[{type:'shell',command:'raw'}]}])
+    {...table,stationSerialConfirmation:'override'}, {...table,steps:[{type:'shell',command:'raw'}]}])
     assert.equal((await api.call('test_draft_prepare',args)).ok,false);
   assert.equal(api.readDesktopDraft(),null);
 });

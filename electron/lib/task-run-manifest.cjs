@@ -30,6 +30,9 @@ function createRunComparisonIdentity(script, options = {}) {
   return {
     ...(script.targetPlatform === 'harmony' ? { targetPlatform: 'harmony' } : {}),
     comparisonVersion: 1,
+    ...(script.mode === 'stress' && { stressPolicyHash: crypto.createHash('sha256').update(canonicalJson({
+      loop:script.loop, acceptance:script.acceptance, includePerformance:script.report?.includePerformance === true
+    })).digest('hex') }),
     scriptId: script.id || '',
     scriptHash: crypto.createHash('sha256').update(canonicalJson(content)).digest('hex'),
     scriptSteps: content.steps.map(step => ({ id: step.id, type: step.type, label: step.label })),
@@ -72,6 +75,7 @@ function writeRunManifest(record, { rerunSnapshot } = {}) {
     comparisonVersion: record.comparisonVersion,
     scriptId: record.scriptId || '',
     scriptHash: record.scriptHash || '',
+    ...(record.stressPolicyHash && {stressPolicyHash:record.stressPolicyHash}),
     scriptSteps: record.scriptSteps || [],
     ...(record.inputHash !== undefined ? { inputHash: record.inputHash, inputFileCount: record.inputFileCount } : {}),
     ...(record.analysisOrigin ? { analysisOrigin: record.analysisOrigin } : {}),

@@ -13,6 +13,15 @@ import { listProtocolCommands } from '../shared/rs232Protocol.js';
 
 const protocolCommands = new Map(listProtocolCommands().map(command => [command.id, command]));
 
+function stressLoopSummary(loop) {
+  const rounds = Number(loop?.count ?? loop?.times ?? 1), duration = Number(loop?.durationMs ?? 0), interval = loop?.intervalMs ?? 1000;
+  if (duration > 0) {
+    return rounds > 0 ? tr('最多 {0} 轮 · 最长 {1} ms · 间隔 {2} ms', { 0: rounds, 1: duration, 2: interval })
+      : tr('按时长运行：{0} ms · 间隔 {1} ms', { 0: duration, 1: interval });
+  }
+  return tr('运行 {0} 轮 · 间隔 {1} ms', { 0: rounds || 1, 1: interval });
+}
+
 function useRunPreflight(script, targets, needsSerial, stationId, stationSerialConfirmation) {
   const [revision, setRevision] = useState(0), [loaded, setLoaded] = useState(null);
   const key = useMemo(() => ({ script, targets, revision, stationId, stationSerialConfirmation }), [script, targets, revision, stationId, stationSerialConfirmation]);
@@ -129,15 +138,16 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
         stationSerial={stationData.items.find(item => item.id === stationId)?.serial}
         onOpenSerial={onFix ? () => openRepair({ section: 'serial' }) : undefined} />}
       <TaskRunPreflight check={request.preflightChanged && request.latestPreflight ? { result: request.latestPreflight } : check} serial={check.serial} theme={theme} busy={controlsLocked} onRetry={retryAll} onFix={fix} />
+      {(script.mode === 'stress' || script.type === 'stress') && <p className={`text-xs ${theme.textMuted}`}>{stressLoopSummary(script.loop || script.stress)}</p>}
       {check.result?.ipTarget && <section className={`space-y-1 rounded-xl border p-3 text-xs ${theme.input}`}><strong>{tr('IP Control 只读查询')}</strong>
         <p>{[check.result.ipTarget.mode, `${check.result.ipTarget.host}:${check.result.ipTarget.port}`, check.result.ipTarget.peerHost && `→ ${check.result.ipTarget.peerHost}:${check.result.ipTarget.peerPort}`,
           check.result.ipTarget.mode === 'udp' && tr('本地端口') + ': ' + check.result.ipTarget.localPort].filter(Boolean).join(' · ')}</p>
-        <ol className="max-h-32 list-decimal overflow-y-auto pl-5">{check.result.ipCommands.map(c => <li key={c.stepId}>{commandName(c)} · <code>{c.hex}</code> × {c.attempts}</li>)}</ol>
+        <ol className="max-h-32 list-decimal overflow-y-auto pl-5">{check.result.ipCommands.map(c => <li key={c.stepId}>{commandName(c)} · <code>{c.hex}</code> {c.attempts === null
+          ? tr('按本次压测时长发送') : `× ${c.attempts}`}</li>)}</ol>
         <p>{tr('仅使用已连接的 IP Control 对端，不自动连接或重发。')}</p></section>}
       {needsSerial && <section className={`space-y-1 rounded-xl border p-3 text-xs ${theme.input}`}>
         <p className="font-semibold">{tr('本次 RS232 命令顺序')}</p>
-        {script.mode === 'stress' && <p>{tr('运行 {0} 轮 · 间隔 {1} ms', { 0: script.loop?.count || 1, 1: script.loop?.intervalMs ?? 1000 })}</p>}
-        {script.mode === 'stress' && runtimeCommands.some(row => row.transition && !row.singleOnly) && <p className={`leading-5 ${theme.textMuted}`}>
+        {(script.mode === 'stress' || script.type === 'stress') && runtimeCommands.some(row => row.transition && !row.singleOnly) && <p className={`leading-5 ${theme.textMuted}`}>
           {tr('电源状态变化时可在步骤间加入等待。若原串口断开或回包超时，压测停止，不自动重连或重发。')}
         </p>}
         <ol className="max-h-28 list-decimal overflow-y-auto pl-5">{script.steps.filter(step => step.type === 'rs232Query').map((step, index) => {

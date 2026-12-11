@@ -42,8 +42,10 @@ function freezeRunReview(run) {
       .replace(/\b(?:[0-9a-f]{2}[ :-]){5,}[0-9a-f]{2}\b|\b[0-9a-f]{12,}\b/gi, '[data]');
   };
   const stepRef = id => typeof id === 'string' && id ? 's-' + digest([run.id,id]) : null;
-  const txs = (run.transactions || []).map((t,index) => {
-    const key = digest([run.id,index,t]), base = {
+  const archive = run.archive;
+  const txKey = (t,index) => archive ? index.toString(16).padStart(8,'0') + digest([run.id,index,t]).slice(0,16) : digest([run.id,index,t]);
+  function projectTransaction(t,index) {
+    const key = txKey(t,index), base = {
       transactionRef:'t-'+key, evidenceRef:'e-'+key, targetIndex:integer(t.targetIndex), round:integer(t.round), stepId:stepRef(t.stepId),
       caseIndex:integer(t.caseIndex), role:token(t.role), medium:token(t.medium), protocol:token(t.protocol),
       commandId:token(t.commandId), title:scrub(t.title), status:token(t.status) || 'unverified',
@@ -86,36 +88,64 @@ function freezeRunReview(run) {
       return {...result,records};
     }
     return {base,context,excerpt};
-  });
+  }
+  const txs = archive ? [] : (run.transactions || []).map(projectTransaction);
   const evidence = new Map(txs.map(t => [t.base.evidenceRef,t]));
   const transactions = new Map(txs.map(t => [t.base.transactionRef,t]));
-  const failures = (run.failures || []).map(f => {
+  function projectFailure(f) {
     const targetIndex = integer(f.targetIndex), round = integer(f.round), stepId = stepRef(f.stepId);
     const matches = stepId && round !== null && targetIndex !== null ? txs.filter(t => t.base.targetIndex === targetIndex && t.base.round === round && t.base.stepId === stepId) : [];
     return {targetIndex,round,stepId,status:token(f.status) || 'failed', label:scrub(f.label),
-      transactionRefs:matches.map(t=>t.base.transactionRef)};
-  });
+      transactionRefs:f.linked ? f.linked.map(t=>'t-'+txKey(t,t.ordinal)) : matches.map(t=>t.base.transactionRef)};
+  }
+  const failures = archive ? [] : (run.failures || []).map(projectFailure);
   const recordedSummary = run.summary || {}, policy = recordedSummary.policy || {};
   const summary = { passed:flag(recordedSummary.passed), policy:typeof recordedSummary.policy === 'string' ? token(recordedSummary.policy)
       : {failurePolicy:token(policy.failurePolicy),minSuccessRate:Number.isFinite(policy.minSuccessRate) ? policy.minSuccessRate : null},
     successRate:Number.isFinite(recordedSummary.successRate) ? recordedSummary.successRate : null, reason:scrub(recordedSummary.reason) };
   for (const k of ['totalRounds','successRounds','failedRounds','cancelledRounds']) summary[k] = integer(recordedSummary[k]);
   const info = {mode:token(run.mode),status:token(run.status),interrupted:run.interrupted === true, plannedRounds:integer(run.plannedRounds),
-    summary, failureCount:failures.length, transactionCount:txs.length, truncated:run.truncated === true};
+    summary, failureCount:archive?.failureCount ?? failures.length, transactionCount:archive?.transactionCount ?? txs.length,
+    truncated:archive ? Boolean(run.interrupted) : run.truncated === true};
+  function resolve(ref,kind) {
+    if (!archive) return (kind === 't' ? transactions : evidence).get(ref);
+    if (!/^[et]-[a-f\d]{24}$/.test(ref) || ref[0] !== kind) return null;
+    const index = parseInt(ref.slice(2,10),16);
+    if (index >= archive.transactionCount) return null;
+    const [entry] = archive.page({offset:index,limit:1,txOnly:true}).transactions;
+    return entry && ref.slice(2) === txKey(entry,index) ? projectTransaction(entry,index) : null;
+  }
+  function windowRows(offset,limit,round,txOnly=false) {
+    if (archive) {
+      const page = archive.page({offset,limit,round,txOnly});
+      return { transactions:page.transactions.map(t=>projectTransaction(t,t.ordinal)), failures:page.failures.map(projectFailure),
+        failureCount:page.failureCount, transactionCount:page.transactionCount };
+    }
+    const rows = round ? txs.filter(t=>t.base.round===round) : txs;
+    const issues = round ? failures.filter(f=>f.round===round) : failures;
+    return {transactions:rows.slice(offset,offset+limit), failures:issues.slice(offset,offset+limit),
+      transactionCount:rows.length, failureCount:issues.length};
+  }
   function forScopes(scopes) {
     const protocol = scopes.includes('protocol'), frames = protocol && scopes.includes('frames');
-    return {runId:run.id, review({offset=0,limit=20}={}) {
+    return {runId:run.id, review({offset=0,limit=20,round}={}) {
       const end = offset + limit;
+      const page = windowRows(offset,limit,round);
       // Stop reasons and labels may embed free-text parameter values, even for non-protocol failures.
       return {...info, summary:{...summary,reason:frames ? summary.reason : null,reasonWithheld:!frames && !!summary.reason},
         targets:targets.map(({targetIndex})=>({targetIndex})), scopes:[...scopes],
-        failures:failures.slice(offset,end).map(f=>({...f, label:frames ? f.label : null,transactionRefs:protocol ? f.transactionRefs : []})),
-        transactions:protocol ? txs.slice(offset,end).map(t=>({...t.base,title:frames ? t.base.title : null})) : [],
-        nextOffset:end < Math.max(failures.length,protocol ? txs.length : 0) ? end : null };
-    }, transaction:ref=>protocol && transactions.has(ref) ? transactions.get(ref).context(frames) : null,
-      evidence:ref=>protocol && evidence.has(ref) ? evidence.get(ref).excerpt(frames) : null };
+        failures:page.failures.map(f=>({...f, label:frames ? f.label : null,transactionRefs:protocol ? f.transactionRefs : []})),
+        transactions:protocol ? page.transactions.map(t=>({...t.base,title:frames ? t.base.title : null})) : [],
+        nextOffset:end < Math.max(page.failureCount,protocol ? page.transactionCount : 0) ? end : null };
+    }, transaction:ref=>protocol ? resolve(ref,'t')?.context(frames) ?? null : null,
+      evidence:ref=>protocol ? resolve(ref,'e')?.excerpt(frames) ?? null : null };
   }
-  return {preview:{run:{...info, targets},transactions:txs.map(t=>t.base)},forScopes,
-    locate:ref=>(evidence.get(ref) || transactions.get(ref))?.excerpt(true) || null};
+  function previewPage({offset=0,limit=5,round}={}) {
+    const page = windowRows(offset,limit,round,true);
+    return {run:{...info, targets},transactions:page.transactions.map(t=>t.base),total:page.transactionCount,
+      nextOffset:offset+limit < page.transactionCount ? offset+limit : null};
+  }
+  return {get preview(){ return archive ? previewPage() : {run:{...info, targets},transactions:txs.map(t=>t.base)}; },
+    previewPage, forScopes, locate:ref=>resolve(ref,ref?.[0]==='e'?'e':'t')?.excerpt(true) || null};
 }
 module.exports = { freezeRunReview };

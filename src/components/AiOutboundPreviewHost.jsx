@@ -22,6 +22,7 @@ export default function AiOutboundPreviewHost({ isDark = true, usageTarget = nul
   const usageToggle = useRef(null), dialog = useRef(null), epoch = useRef(0), listEpoch = useRef(0), alive = useRef(true);
   const selected = state.pending[0];
   const selectedId = selected?.id;
+  const previewReady = preview?.id === selectedId && preview?.destination !== undefined;
   const panel = isDark ? 'border-slate-600 bg-[#202124] text-slate-100' : 'border-slate-300 bg-white text-slate-800';
   const button = `rounded-lg border px-3 py-2 text-xs disabled:opacity-40 ${panel}`;
 
@@ -53,7 +54,7 @@ export default function AiOutboundPreviewHost({ isDark = true, usageTarget = nul
     setLoading(true); setError(''); setPreview(null);
     window.electronAPI.aiOutboundGet({ previewId: selectedId, index }).then(result => {
       if (!alive.current || request !== epoch.current) return;
-      if (!result?.ok) throw new Error(result?.error || tr('AI 发送预览已过期，请重新准备。'));
+      if (!result?.ok || result.preview?.id !== selectedId || result.preview.destination === undefined) throw new Error(result?.error || tr('AI 发送预览已过期，请重新准备。'));
       setPreview(result.preview); setVisited(previous => new Set([...previous, index]));
     }).catch(failure => { if (alive.current && request === epoch.current) setError(failure.message); })
       .finally(() => { if (alive.current && request === epoch.current) setLoading(false); });
@@ -72,7 +73,7 @@ export default function AiOutboundPreviewHost({ isDark = true, usageTarget = nul
 
   async function decide(decision) {
     if (!selectedId || busy) return;
-    if (decision === 'send' && (confirmed !== selectedId || visited.size !== selected.requestCount || loading || preview?.id !== selectedId)) return;
+    if (decision === 'send' && (confirmed !== selectedId || visited.size !== selected.requestCount || loading || !previewReady)) return;
     setBusy(true); setError('');
     try {
       const result = await window.electronAPI.aiOutboundDecide({ previewId: selectedId, decision });
@@ -95,7 +96,8 @@ export default function AiOutboundPreviewHost({ isDark = true, usageTarget = nul
       {selected && <div className="flex max-h-[90vh] flex-col">
         <header className="flex shrink-0 items-center gap-3 border-b border-slate-500/30 p-4"><AlertTriangle className="text-amber-500" size={20} /><div className="min-w-0 flex-1"><h2 id="ai-outbound-title" className="font-semibold">{tr('确认 AI 发送预览')}</h2><p className="truncate text-xs opacity-70">{selected.title}</p></div><button type="button" disabled={busy} aria-label={tr('取消 AI 发送')} onClick={() => decide('cancel')}><X size={19} /></button></header>
         <div className="min-h-0 flex-1 overflow-y-auto space-y-3 p-4">
-          <p className="text-sm leading-6">{tr('以下是脱敏后将发送给内置 AI 的完整消息。原始本地证据不会被修改；未确认前不会联网发送。')}</p>
+          <p className="text-sm leading-6">{tr('请检查以下脱敏消息及接收方，确认后才会发送。')}</p>
+          {previewReady && <p className="break-words text-sm font-medium">{preview.destination ? tr('接收方：{0} · {1} · 模型 {2}', { 0: preview.destination.name, 1: preview.destination.host, 2: preview.destination.model }) : tr('接收方：内置 AI')}</p>}
           <p className="text-xs opacity-75">{tr('固定批次：{0} 个请求 · {1} KiB · 估算输入 {2} tokens · {3} 条消息已脱敏', { 0: selected.requestCount, 1: Math.ceil(selected.bytes / 1024), 2: selected.estimatedInputTokens, 3: selected.redactions })}</p>
           <p className="text-xs text-amber-500">{tr('自动脱敏不能保证识别所有敏感信息。请逐项检查；分块结果需要再次汇总时会生成新的预览，不会自动发送。')}</p>
           <nav className="flex items-center gap-2"><button type="button" className={button} disabled={index === 0 || loading} onClick={() => setIndex(value => value - 1)} aria-label={tr('上一个请求')}><ChevronLeft size={15} /></button><span className="text-xs">{tr('请求 {0} / {1} · 已查看 {2}', { 0: index + 1, 1: selected.requestCount, 2: visited.size })}</span><button type="button" className={button} disabled={index + 1 === selected.requestCount || loading} onClick={() => setIndex(value => value + 1)} aria-label={tr('下一个请求')}><ChevronRight size={15} /></button></nav>
@@ -106,7 +108,7 @@ export default function AiOutboundPreviewHost({ isDark = true, usageTarget = nul
             {preview.selectedRequest.messages.map((message, messageIndex) => <section key={`${selectedId}:${index}:${messageIndex}`} className="space-y-1"><h3 className="text-xs font-semibold">{message.role}</h3><textarea readOnly aria-label={tr('发送消息 {0}', { 0: messageIndex + 1 })} value={message.content} className={`min-h-28 max-h-72 w-full resize-y rounded-lg border p-3 font-mono text-xs leading-5 ${panel}`} /></section>)}
           </>}
         </div>
-        <footer className="shrink-0 border-t border-slate-500/30 p-4 space-y-3"><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed === selectedId} disabled={visited.size !== selected.requestCount || busy || preview?.id !== selectedId} onChange={event => setConfirmed(event.target.checked ? selectedId : null)} />{tr('我已检查本批次的所有请求，同意发送上述完整脱敏内容。')}</label><div className="flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={() => decide('cancel')}>{tr('取消，不发送')}</button><button type="button" className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white disabled:opacity-40" disabled={busy || loading || confirmed !== selectedId || visited.size !== selected.requestCount || preview?.id !== selectedId} onClick={() => decide('send')}><Send size={15} />{tr('明确发送本批次')}</button></div></footer>
+        <footer className="shrink-0 border-t border-slate-500/30 p-4 space-y-3"><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed === selectedId} disabled={visited.size !== selected.requestCount || busy || !previewReady} onChange={event => setConfirmed(event.target.checked ? selectedId : null)} />{tr('我已检查本批次的所有请求，同意发送上述完整脱敏内容。')}</label><div className="flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={() => decide('cancel')}>{tr('取消，不发送')}</button><button type="button" className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white disabled:opacity-40" disabled={busy || loading || confirmed !== selectedId || visited.size !== selected.requestCount || !previewReady} onClick={() => decide('send')}><Send size={15} />{tr('明确发送本批次')}</button></div></footer>
       </div>}
     </dialog>
     {usageTarget ? createPortal(usageView, usageTarget) : usageView}

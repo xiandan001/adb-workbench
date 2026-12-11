@@ -38,7 +38,9 @@ test('connection and terminal histories retain data and validate timestamps and 
   const entry = { id: 'a', deviceId: '192.168.1.2:5555', deviceName: '教室设备', ip: '192.168.1.2:5555', type: 'wifi', timestamp: at };
   assert.deepEqual(sanitizeFile('connection_history.json', [entry]), [entry]);
   assert.throws(() => sanitizeFile('connection_history.json', [{ ...entry, timestamp: 'invalid' }]));
-  assert.throws(() => sanitizeFile('connection_history.json', Array(21).fill(entry)));
+  const rows = Array.from({length:50}, (_,index) => ({...entry, id:String(index), deviceId:'wifi-'+index}));
+  assert.deepEqual(sanitizeFile('connection_history.json', rows), rows);
+  assert.throws(() => sanitizeFile('connection_history.json', [...rows,entry]));
   assert.deepEqual(sanitizeFile('terminal_command_history.json', ['getprop', 'dumpsys activity']), ['getprop', 'dumpsys activity']);
 });
 

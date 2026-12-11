@@ -3,6 +3,21 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.16': {
+    title: 'v5.0.16',
+    date: '2026-12-11',
+    items: [
+      { type: 'feature', get text() { return tr('连接历史支持按设备名称、IP、端口和序列号搜索，会员可查看本机最近 50 条记录。'); } },
+      { type: 'feature', get text() { return tr('测试中心支持定位压测失败轮次，查看 RS232 和 IP Control 的指令、期望值与实际回包，并可按失败项复测。'); } },
+      { type: 'feature', get text() { return tr('支持将压测明细导出为 Excel，对比两次压测的成功率、失败类型和响应时间。'); } },
+      { type: 'feature', get text() { return tr('MCP 支持按轮次复核已保存的压测结果，无需重新操作设备。'); } },
+      { type: 'feature', get text() { return tr('AI 中心支持连接 ChatGPT 账户、选择应用使用的模型，并按账户或模型搜索。'); } },
+      { type: 'improve', get text() { return tr('Wi-Fi 连接失败时可直接修改密码重试，连接网络 ADB 时会核对目标设备。'); } },
+      { type: 'improve', get text() { return tr('优化应用性能'); } },
+      { type: 'improve', get text() { return tr('优化用户体验'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '5.0.15': {
     title: 'v5.0.15',
     date: '2026-12-10',

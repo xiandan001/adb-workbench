@@ -247,7 +247,7 @@ test('real terminal layout transitions preserve draft, output, font size and a r
   assert.equal(find(tree, node => node.type === 'input' && node.props['data-terminal-command']).props.value, 'retained when closed');
   assert.match(text(tree), /settled after unmount/);
   props.deviceCardDensity = 'compact'; tree = draw();
-  assert.equal(tree.props['data-density'], 'compact');
+  assert.equal(find(tree, node => cssClass(node, 'device-card')).props['data-density'], 'compact');
   assert.deepEqual(walk(tree, node => node.type === sandbox.ControlButton).map(node => node.props.label), ['截图', '录屏', '应用管理', '终端'].map(label => tr(label)));
   const shortcutProps = find(tree, node => node.type === sandbox.DeviceNavigationControls).props;
   assert.equal(shortcutProps.deviceId, id); assert.equal(shortcutProps.isOnline, true);
@@ -257,6 +257,7 @@ test('real terminal layout transitions preserve draft, output, font size and a r
   assert.equal(walk(tree, node => node.type === 'button' && text(node) === tr('固件刷机')).length, 0,
     'device maintenance has no firmware shortcut');
   props.deviceCardDensity = 'full'; tree = draw();
+  assert.equal(find(tree, node => cssClass(node, 'device-card')).props['data-density'], 'full');
   assert.equal(walk(tree, node => node.type === 'button' && text(node) === tr('更多工具')).length, 0);
   assert.ok(find(tree, node => node.props.label === tr('设备日志')));
 });

@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { randomUUID, createHash } = require('node:crypto');
 const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 const { createBuiltinClient, createBuiltinBatchClient, LIMITS } = require('../electron/lib/ai-workspace-client.cjs');
 const { createOutboundTransport } = require('../electron/lib/ai-outbound-transport.cjs');
 const { prepareBatch } = require('../electron/lib/ai-outbound-policy.cjs');
@@ -22,12 +23,31 @@ const responses = {
 
 // Load the actual production register/factory. Only environment/configuration,
 // devices, storage, processor scheduling and the final network socket are faked.
-function fixture({ method = 'plan', holdResponse = false, serialRows } = {}) {
+function fixture({ method = 'plan', holdResponse = false, serialRows, externalModel = null } = {}) {
   const calls = [], handlers = new Map(), config = { url: 'https://workspace.fixture/v1/chat', model: 'fixture', slot: 0 };
   let nextErrorCode;
   const owner = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false, send() {} });
-  const window = { webContents: owner, isDestroyed: () => false }, membership = async () => ({ activated: true, scope: 'vip' });
+  const window = { webContents: owner, isDestroyed: () => false };
+  const membership = async () => externalModel ? { activated: false, scope: 'free' } : { activated: true, scope: 'vip' };
+  const requestExternal = (options, callback) => {
+    const req = new EventEmitter(), call = { options, body: null, req };
+    calls.push(call); req.setTimeout = () => req; req.destroy = () => { req.destroyed = true; };
+    req.end = body => {
+      call.body = body;
+      const native = 'data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify(responses[method]) }) + '\n\n'
+        + 'data: ' + JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 12, output_tokens: 5 } } }) + '\n\n';
+      queueMicrotask(() => callback(Object.assign(Readable.from([Buffer.from(native)]), {
+        statusCode: 200, headers: { 'content-type': 'text/event-stream' }, complete: true,
+      })));
+    };
+    return req;
+  };
   const transport = createOutboundTransport({ getOwner: () => owner, trustedOwner: () => owner, getEndpoint: () => config.url,
+    requestExternal,
+    getAppModelTarget: () => externalModel && {
+      ...externalModel, destination: { name: 'Fixture ChatGPT', host: 'api.openai.com', model: externalModel.model, protocol: 'openai-responses', source: 'chatgpt' },
+      validate: async () => {}, getAccessToken: async () => 'fixture-token',
+    },
     membership, prepare: async (bodies, options) => prepareBatch(bodies, options), request: (options, callback) => {
       const req = new EventEmitter(), call = { options, body: null, req };
       calls.push(call); req.setTimeout = () => req;
@@ -50,6 +70,7 @@ function fixture({ method = 'plan', holdResponse = false, serialRows } = {}) {
   const overrides = {
     './app-context.cjs': { getMainWindow: () => window }, './ssh.cjs': {}, './serial.cjs': {}, './log-analyzer.cjs': {}, './adb-runtime.cjs': {},
     './ai-outbound-transport.cjs': transport, './vip.cjs': { getStatusAsync: membership },
+    './ai-tools.cjs': { getExternalModelSelection: () => externalModel },
     './ai-workspace-client.cjs': { createBuiltinClient: options => createBuiltinClient({ ...options, getConfig: () => config }),
       createBuiltinBatchClient: options => createBuiltinBatchClient({ ...options, getConfig: () => config }) },
     './ai-workspace-processor.cjs': { runWorkspaceJob: computeWorkspaceJob, cleanupWorkspaceProcessor() {}, createWorkerReportStore: () => ({}) },
@@ -107,6 +128,30 @@ for (const method of ['plan', 'analyze', 'generateTask']) {
     await assert.rejects(() => f.transport.gate.decide(f.owner, { previewId: preview.id, decision: 'send' }));
   });
 }
+
+test('production workspace allows a confirmed in-app ChatGPT analysis without membership', async t => {
+  const externalModel = { source: 'chatgpt', providerId: 'fixture-account', model: 'fixture-chatgpt' };
+  const f = fixture({ method: 'analyze', externalModel }); t.after(f.cleanup);
+  const sources = await f.call('sources', {});
+  assert.equal(sources.entitled, false);
+  assert.deepEqual(sources.externalModel, { source: externalModel.source, model: externalModel.model });
+  const caseId = randomUUID();
+  const collected = await f.call('collect', { caseId, mode: 'analysis', question: 'Fixture question', text: 'Synthetic log material' });
+  assert.equal(collected.ok, true, collected.error);
+  const result = f.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
+  const pending = await f.pending();
+  assert.equal(f.calls.length, 0);
+  const reviewed = await f.approve(pending);
+  assert.equal(reviewed.destination.source, 'chatgpt');
+  assert.equal(reviewed.destination.model, externalModel.model);
+  assert.equal((await result).ok, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].options.hostname, 'api.openai.com');
+  const wire = JSON.parse(f.calls[0].body);
+  assert.equal(wire.model, externalModel.model);
+  assert.equal(wire.stream, true);
+  assert.equal(wire.store, false);
+});
 
 test('workspace review may exceed 90 seconds; its network deadline starts only after approval', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

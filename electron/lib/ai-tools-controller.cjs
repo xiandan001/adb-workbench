@@ -4,6 +4,7 @@ const { canUseMembershipFeature } = require('./membership-entitlements.cjs');
 
 const COMMANDS = Object.freeze([
   'snapshot', 'provider_save', 'provider_remove', 'provider_test', 'provider_probe', 'models_list', 'quota_query',
+  'app_model_get', 'app_model_apply', 'app_model_restore', 'local_accounts_list', 'codex_account_quota', 'codex_account_models', 'claude_account_usage',
   'config_status', 'config_preview', 'config_apply', 'backups_list', 'backup_preview_restore',
   'sessions_scan', 'sessions_list', 'sessions_open',
   'router_status', 'router_save', 'router_remove', 'router_start', 'router_stop', 'router_profile', 'router_copy_key',
@@ -13,10 +14,19 @@ const COMMANDS = Object.freeze([
   'skills_list', 'skills_read', 'skills_import', 'skills_remove', 'skills_install_preview', 'skills_uninstall_preview', 'skills_apply', 'skills_backups_list', 'skills_backup_preview_restore',
 ]);
 const fail = (code, message) => Object.assign(new Error(message), { code });
+const CODEX_ACCOUNT_COMMANDS = Object.freeze({ codex_account_quota: 'quota', codex_account_models: 'models' });
+const EXTERNAL_MODEL_COMMANDS = new Set([
+  'provider_save', 'provider_remove', 'provider_test', 'provider_probe', 'models_list', 'quota_query',
+  'app_model_get', 'app_model_apply', 'app_model_restore',
+]);
+const SOURCE_CHANGES = new Set(['provider_save', 'provider_remove', 'app_model_apply', 'app_model_restore',
+  'chatgpt_sign_in', 'chatgpt_disconnect', 'chatgpt_remove', 'chatgpt_apply']);
 
-function createAiToolsController({ store, config, quota, models, probe, confirmProbe, sessions, router, resources, projects, portable, skills, pickBackup, pickDirectory, copyText, tools, getMembership, getOwner }) {
+function createAiToolsController({ store, appModel, localAccounts, codexAccount, openClaudeUsage, chatGptCommands, config, quota, models, probe, confirmProbe, sessions, router, resources, projects, portable, skills, pickBackup, pickDirectory, copyText, tools, getMembership, getOwner, onSourceChanged = () => {} }) {
   let disposed = false; let migrationReserved = false;
-  const capabilities = COMMANDS.filter(command => (!command.startsWith('sessions_') || sessions) && (!command.startsWith('router_') || router) && (!command.startsWith('resources_') || resources) && (!command.startsWith('projects_') || projects) && (!command.startsWith('portable_') || portable && pickBackup) && (!command.startsWith('skills_') || skills) && (!['projects_pick', 'skills_import'].includes(command) || pickDirectory) && (command !== 'router_copy_key' || copyText) && (command !== 'provider_probe' || probe && confirmProbe));
+  const capabilities = COMMANDS.filter(command => (!command.startsWith('sessions_') || sessions) && (!command.startsWith('router_') || router) && (!command.startsWith('resources_') || resources) && (!command.startsWith('projects_') || projects) && (!command.startsWith('portable_') || portable && pickBackup) && (!command.startsWith('skills_') || skills) && (!['projects_pick', 'skills_import'].includes(command) || pickDirectory) && (command !== 'router_copy_key' || copyText) && (command !== 'provider_probe' || probe && confirmProbe) && (!command.startsWith('app_model_') || appModel) && (command !== 'local_accounts_list' || localAccounts) && (!Object.hasOwn(CODEX_ACCOUNT_COMMANDS, command) || codexAccount) && (command !== 'claude_account_usage' || openClaudeUsage));
+  const chatGptCapabilities = new Set(chatGptCommands?.names);
+  capabilities.push(...chatGptCapabilities);
   const operations = new Set(); const tasks = new Set(); const restoreTokens = new Set(); const resourceRestoreTokens = new Set(); const skillRestoreTokens = new Set();
   function authorize(event) {
     const owner = getOwner();
@@ -35,7 +45,34 @@ function createAiToolsController({ store, config, quota, models, probe, confirmP
       const args = validateArguments(request.args === undefined ? {} : request.args);
       if (operations.size >= 16) throw fail('AI_TOOLS_BUSY', tr("AI 工具操作过多，请等待当前操作完成"));
       operations.add(abort);
-      const status = await getMembership(); authorize(event);
+      if (chatGptCapabilities.has(command)) {
+        const result = await chatGptCommands.run(command, args, abort.signal);
+        if (SOURCE_CHANGES.has(command)) onSourceChanged();
+        authorize(event);
+        if (abort.signal.aborted) throw fail('AI_TOOLS_CANCELLED', tr("AI 工具操作已取消"));
+        return { success: true, result };
+      }
+      if (command === 'claude_account_usage') {
+        if (Object.keys(args).length) throw fail('AI_TOOLS_INVALID_REQUEST', tr("AI 工具请求格式无效"));
+        await openClaudeUsage();
+        authorize(event);
+        return { success: true, result: { ok: true } };
+      }
+      if (Object.hasOwn(CODEX_ACCOUNT_COMMANDS, command) || command === 'local_accounts_list') {
+        const isDiscovery = command === 'local_accounts_list';
+        const invalid = isDiscovery
+          ? Object.keys(args).some(key => key !== 'force') || (Object.hasOwn(args, 'force') && typeof args.force !== 'boolean')
+          : Object.keys(args).length > 0;
+        if (invalid) throw fail('AI_TOOLS_INVALID_REQUEST', tr("AI 工具请求格式无效"));
+        const result = await (isDiscovery
+          ? localAccounts.list({ force: args.force === true, signal: abort.signal })
+          : codexAccount[CODEX_ACCOUNT_COMMANDS[command]]({ signal: abort.signal }));
+        authorize(event);
+        if (abort.signal.aborted) throw fail('AI_TOOLS_CANCELLED', tr("AI 工具操作已取消"));
+        return { success: true, result };
+      }
+      const freeModelOperation = EXTERNAL_MODEL_COMMANDS.has(command);
+      const status = freeModelOperation ? null : await getMembership(); authorize(event);
       const activated = canUseMembershipFeature(status, 'ai-tools');
       const membership = { activated, reason: activated ? null : status?.reason || 'membership_required' };
       const recovery = command === 'backups_list' || command === 'backup_preview_restore' || command === 'config_apply' && restoreTokens.has(args.token) || command === 'router_stop'
@@ -43,10 +80,13 @@ function createAiToolsController({ store, config, quota, models, probe, confirmP
         || ['portable_recoveries_list', 'portable_recovery_preview', 'portable_recovery_apply'].includes(command)
         || ['skills_backups_list', 'skills_backup_preview_restore'].includes(command) || command === 'skills_apply' && skillRestoreTokens.has(args.token);
       if (command === 'snapshot') {
-        const data = activated ? await store.snapshot() : { providers: [], persistent: null, warning: '' };
-        return { success: true, result: { ...data, membership, tools, capabilities, quota: activated ? quota.list() : [] } };
+        const data = await store.snapshot();
+        authorize(event);
+        return { success: true, result: { ...data, membership, tools, capabilities, quota: quota.list() } };
       }
-      if (!canUseMembershipFeature(status, recovery ? 'recovery' : 'ai-tools')) throw fail('AI_TOOLS_MEMBERSHIP_REQUIRED', tr("AI 工具管理使用卓控台现有会员权益，请前往会员中心激活"));
+      if (!freeModelOperation && !canUseMembershipFeature(status, recovery ? 'recovery' : 'ai-tools')) {
+        throw fail('AI_TOOLS_MEMBERSHIP_REQUIRED', tr("AI 工具管理使用卓控台现有会员权益，请前往会员中心激活"));
+      }
       let result;
       switch (command) {
         case 'provider_save': {
@@ -65,11 +105,17 @@ function createAiToolsController({ store, config, quota, models, probe, confirmP
           const mode = await confirmProbe({ name: provider.name, ...plan }); authorize(event);
           if (abort.signal.aborted) throw fail('AI_TOOLS_CANCELLED', tr("测试已取消"));
           if (!['inference', 'read-only'].includes(mode)) { result = { cancelled: true }; break; }
-          const membershipNow = await getMembership(); authorize(event);
-          if (!canUseMembershipFeature(membershipNow, 'ai-tools')) throw fail('AI_TOOLS_MEMBERSHIP_REQUIRED', tr("会员状态已变化，未执行测试"));
           if (JSON.stringify(await store.getProvider(args.providerId)) !== fingerprint) throw fail('AI_TOOLS_PROVIDER_CHANGED', tr("供应商配置已变化，请重新确认测试"));
+          authorize(event);
+          if (abort.signal.aborted) throw fail('AI_TOOLS_CANCELLED', tr("测试已取消"));
           result = mode === 'inference' ? await probe.run(provider, { signal: abort.signal }) : await models.test(provider, { signal: abort.signal }); break;
         }
+        case 'app_model_get':
+          result = appModel.get(); break;
+        case 'app_model_apply':
+          result = appModel.apply(args); break;
+        case 'app_model_restore':
+          result = appModel.restore(); break;
         case 'models_list':
           result = await models.list(await store.getProvider(args.providerId), { signal: abort.signal }); break;
         case 'quota_query':
@@ -150,6 +196,7 @@ function createAiToolsController({ store, config, quota, models, probe, confirmP
           if (skillRestoreTokens.size >= 32) skillRestoreTokens.delete(skillRestoreTokens.values().next().value);
           skillRestoreTokens.add(result.token); break;
       }
+      if (SOURCE_CHANGES.has(command)) onSourceChanged();
       authorize(event);
       if (abort.signal.aborted) throw fail('AI_TOOLS_CANCELLED', tr("AI 工具操作已取消"));
       return { success: true, result: result ?? {} };
