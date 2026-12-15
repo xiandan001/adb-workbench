@@ -40,6 +40,8 @@ test('PTY markers and raw ring remain bounded; read never includes a future mark
   h.channel.emit('data', Buffer.concat([Buffer.alloc(70000, 120), mark('A'), mark('B')]));
   assert.ok(h.terminal.read({ offset: 0 }).shellMarkers.every(item => item.offset <= 65536));
   h.channel.emit('data', Buffer.alloc(300000, 121));
+  assert.equal(h.terminal.read({ offset: 0 }).truncated, false);
+  h.channel.emit('data', Buffer.alloc(4 * 1024 * 1024, 121));
   const read = h.terminal.read({ offset: 0 });
   assert.equal(read.truncated, true); assert.deepEqual(read.shellMarkers, []);
   for (let index = 0; index < 200; index++) h.channel.emit('data', Buffer.concat([mark('A'), mark('B')]));

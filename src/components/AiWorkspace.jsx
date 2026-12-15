@@ -13,7 +13,7 @@ import AiWorkspaceRelated from './AiWorkspaceRelated';
 import { focusWorkspaceRequiredField, workspaceApplicationChecks, workspaceHasAlternateEvidence, workspaceReadiness, workspaceTaskTarget } from './AiWorkspaceFlow';
 import SelectMenu from './SelectMenu';
 import AiContextTextInput from './AiContextTextInput';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import useAiMaterialBudget from '../shared/useAiMaterialBudget.js';
 import AiMaterialBudget from './AiMaterialBudget.jsx';
 import AiWorkspaceTools from './AiWorkspaceTools';
@@ -61,7 +61,9 @@ function taskDefaultDeviceLabel(target, devices) {
   return target.source === 'controls' ? tr('沿用控件设备：{0}', { 0: label }) : tr('沿用报告设备：{0}', { 0: label });
 }
 
-export default function AiWorkspace({ theme, active = true, devices = [], activeDeviceId = '', applicationContext, incomingHandoffId = '', incomingReportRef, onOpenTasks, onOpenRelatedTask, onOpenMembership, membershipActive, showToast, usageTargetRef, modeRequest, onModeChange }) {
+export default memo(AiWorkspace);
+
+function AiWorkspace({ theme, active = true, devices = [], activeDeviceId = '', applicationContext, incomingHandoffId = '', incomingReportRef, onOpenTasks, onOpenRelatedTask, onOpenMembership, membershipActive, showToast, usageTargetRef, modeRequest, onModeChange }) {
   useLocale();
   const state = useAiWorkspace({ active, devices, activeDeviceId, applicationContext, incomingHandoffId, incomingReportRef, onOpenTasks, showToast, modeRequest, onModeChange, membershipActive });
   const { mode, current, sources, loading, sourceError, entitled, memberEntitled } = state;

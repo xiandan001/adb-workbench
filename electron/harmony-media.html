@@ -26,6 +26,10 @@
     input[type="checkbox"] { accent-color: #1bd3a8; }
     main { min-height: 0; min-width: 0; overflow: hidden; position: relative; display: grid; place-items: center; background: #000; }
     canvas { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; aspect-ratio: auto; touch-action: none; }
+    :root[data-app-cursor] { cursor: var(--app-cursor); }
+    :root[data-app-cursor] :is(button, input[type="checkbox"]):enabled { cursor: var(--app-link-cursor); }
+    :root[data-app-cursor] #text:enabled { cursor: var(--app-text-cursor); }
+    :root[data-app-cursor] :is(button, input):disabled { cursor: var(--app-disabled-cursor); }
     canvas[data-control="true"] { cursor: crosshair; }
     #notice { position: absolute; top: 18px; left: 18px; right: 18px; padding: 12px 16px; border: 1px solid #284335; border-radius: 10px; background: #0e1917ed; color: #a3d8c4; font-size: 13px; line-height: 1.5; }
     #notice[hidden] { display: none; }
@@ -58,6 +62,7 @@
     <p id="control-status" role="status" aria-live="polite" hidden></p>
     <p id="privacy"></p>
   </footer>
+  <script type="module" src="./cursor-window.js"></script>
   <script type="module" src="./harmony-media-renderer.js"></script>
 </body>
 </html>

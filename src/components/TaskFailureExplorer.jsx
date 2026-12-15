@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { tr, useLocale } from '../shared/i18n';
 import { reviewMatrixTask, reviewSelection } from '../shared/taskResultMatrix.js';
 import TaskResultMatrix from './TaskResultMatrix';
+import SelectMenu from './SelectMenu.jsx';
 
 function categories() {
   return { timeout:tr('回包超时'), mismatch:tr('校验不符'), unverified:tr('未验证'), cancelled:tr('已取消'), other:tr('其他失败') };
@@ -90,11 +91,9 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
       <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (!disabled) void search('first'); }}>
         <input className={field + ' min-w-28 flex-1'} maxLength={128} value={query} onChange={e => setQuery(e.target.value)}
           aria-label={tr('搜索命令或步骤')} placeholder={tr('搜索命令或步骤')} />
-        <select className={field} value={category} aria-label={tr('全部失败类型')}
-          onChange={e => { setCategory(e.target.value); void search('first',e.target.value); }}>
-          <option value="">{tr('全部失败类型')}</option>
-          {Object.entries(labels).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
+        <SelectMenu compact isDark={matrix.isDark} className="w-36" value={category} ariaLabel={tr('全部失败类型')}
+          onChange={value => { setCategory(value); void search('first',value); }}
+          options={[{value:'',label:tr('全部失败类型')}, ...Object.entries(labels).map(([value,label]) => ({value,label}))]} />
         <button className={button} disabled={disabled} type="submit">{tr('筛选')}</button>
       </form>
       <div className="flex flex-wrap items-center gap-2">

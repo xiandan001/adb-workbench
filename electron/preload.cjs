@@ -77,6 +77,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deviceWifiOpenSettings: request => ipcRenderer.invoke('device-wifi:open-settings', request),
   ...(initialMainTitleBar ? { setMainTitleBarTheme: color => ipcRenderer.invoke('main-titlebar:set-theme', color) } : {}),
   ...(initialMainTitleBar?.customControls ? {
+    setMainTitleBarCursor: (id, hand, arrow) => ipcRenderer.invoke('main-titlebar:cursor', id, hand, arrow),
     mainTitleBarCommand: command => ipcRenderer.invoke('main-titlebar:command', command),
     setMainTitleBarMaximizeBounds: bounds => ipcRenderer.invoke('main-titlebar:maximize-bounds', bounds),
     onMainTitleBarState: callback => {
@@ -133,11 +134,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sshOpenTerminal: args => ipcRenderer.invoke('ssh:open-terminal', args),
   sshCloseTerminal: args => ipcRenderer.invoke('ssh:close-terminal', args),
   sshTerminalRead: args => ipcRenderer.invoke('ssh:terminal-read', args),
+  onSshTerminalOutput: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('ssh:terminal-output', listener);
+    return () => ipcRenderer.off('ssh:terminal-output', listener);
+  },
   sshTerminalWrite: args => ipcRenderer.invoke('ssh:terminal-write', args),
   sshTerminalResize: args => ipcRenderer.invoke('ssh:terminal-resize', args),
   sshTerminalFocus: args => ipcRenderer.invoke('ssh:terminal-focus', args),
   sshEnableShellIntegration: args => ipcRenderer.invoke('ssh:enable-shell-integration', args),
   sshHistoryList: args => ipcRenderer.invoke('ssh:history-list', args),
+  sshHistoryFavorite: args => ipcRenderer.invoke('ssh:history-favorite', args),
   sshHistoryRemove: args => ipcRenderer.invoke('ssh:history-remove', args),
   sshHistoryClear: args => ipcRenderer.invoke('ssh:history-clear', args),
   sshHistoryPause: args => ipcRenderer.invoke('ssh:history-pause', args),

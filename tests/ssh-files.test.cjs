@@ -102,6 +102,210 @@ test('UTF8 preview pages do not split characters; unsupported bytes remain reado
   assert.equal(sftp.handles.size, 0);
 });
 
+function windowsFile(t) {
+  const { files, sftp } = fixture(t);
+  const remote = '/C:/Users/Administrator/AdvQuickAdapter.kt';
+  for (const p of ['/C:', '/C:/Users', '/C:/Users/Administrator']) sftp.put(p, 'directory');
+  const text = 'class AdvQuickAdapter {\r\n    val title = "测试"\r\n}\r\n';
+  const node = sftp.put(remote, 'file', text);
+  node.mode = 0o100600;
+  // chmod changes permission bits, not the SFTP file type.
+  const chmod = sftp.fsetstat.bind(sftp);
+  sftp.fsetstat = (h, attrs, cb) => chmod(h, { ...attrs, mode: 0o100000 | attrs.mode }, cb);
+  const original = sftp.fstat.bind(sftp);
+  sftp.fstat = (h, cb) => original(h, (error, attrs) => cb(error, { ...attrs, mode: 0o100666 }));
+  return {files,sftp,remote,node,text,sessionId:'win'};
+}
+
+test('Windows OpenSSH path and handle permissions may differ for the same file; editing retains the path revision', async t => {
+  const {files,sftp,remote,text,sessionId}=windowsFile(t);
+  const doc=await files.openDocument({sessionId,path:remote});
+  assert.equal(doc.text,text);
+  assert.equal(doc.readOnly,false);
+  const result=await files.saveDocument({sessionId,documentId:doc.documentId, revision:doc.revision, text:text+'// saved\r\n'});
+  assert.notEqual(result.revision,doc.revision);
+  assert.equal(sftp.node(remote).data.toString(),text+'// saved\r\n');
+  assert.equal(sftp.node(remote).mode & 0o777,0o600);
+  assert.equal(sftp.handles.size,0);
+});
+
+test('Windows OpenSSH download checks the path and handle independently and never commits a changed source', async t => {
+  const {files,sftp,remote,node,text,sessionId}=windowsFile(t);
+  const dir=await transferRecordDirectory(t);
+  const start=async()=>complete(files,(await files.startTransfer({sessionId,direction:'download',sources:[remote],destination:dir})).transferId);
+  const result=await start();
+  assert.equal(result.status,'completed',result.error);
+  assert.equal(await fs.readFile(path.join(dir,'AdvQuickAdapter.kt'),'utf8'),text);
+  const next=await transferRecordDirectory(t);
+  const read=sftp.read.bind(sftp);
+  sftp.read=(...args)=>{ node.mode=0o100644; read(...args); };
+  const job=await files.startTransfer({sessionId,direction:'download',sources:[remote],destination:next});
+  assert.equal((await complete(files,job.transferId)).status,'failed');
+  assert.deepEqual(await fs.readdir(next),[]);
+});
+
+test('a Windows path permission change, a changed handle or different content still blocks editing', async t => {
+  for (const change of ['path','handle','size','mtime','type','mode','content']) {
+    const {files,sftp,remote,node,sessionId}=windowsFile(t);
+    const original=sftp.fstat.bind(sftp);
+    let calls=0;
+    sftp.fstat=(h,cb)=>original(h,(error,stat)=>{
+      // Editable open performs a preview read, a content read and a separate fingerprint read.
+      if (++calls===3) {
+        if(change==='content') node.data[0]^=1;
+        if(change==='path') node.mode=0o100644;
+        if(change==='size') stat.size++;
+        if(change==='mtime') stat.mtime++;
+        if(change==='type') stat.mode=0o120666;
+        if(change==='mode') stat.mode=0o100766;
+      }
+      if (calls===4 && change==='handle') stat.mode=0o100644;
+      cb(error,stat);
+    });
+    await assert.rejects(files.openDocument({sessionId,path:remote}),{code:'SFTP_CONFLICT'},change);
+    assert.equal(sftp.handles.size,0);
+  }
+});
+
+test('an ordinary POSIX path still rejects different path and handle modes', async t=>{
+  const {files,sftp,sessionId}=windowsFile(t);
+  sftp.put('/home/test/file.kt','file','abc');
+  await assert.rejects(files.openDocument({sessionId,path:'/home/test/file.kt'}),{code:'SFTP_CONFLICT'});
+});
+
+test('Java sources encoded by Windows editors open read-only without changing bytes; UTF-8 stays editable', async t => {
+  const { files, sftp } = fixture(t);
+  const sessionId = 'windows', file = '/home/test/CompatPictureListener.java';
+  const text = 'public interface CompatPictureListener { // 中文\r\n}\r\n';
+  const legacy = Buffer.concat([Buffer.from('public interface CompatPictureListener { // '), Buffer.from('D6D0CEC4', 'hex'), Buffer.from('\r\n}\r\n')]);
+  for (const [encoding, bytes] of [
+    ['UTF-16LE', Buffer.from('\uFEFF' + text, 'utf16le')],
+    ['UTF-16BE', Buffer.from('\uFEFF' + text, 'utf16le').swap16()],
+    ['UTF-16LE', Buffer.from(text, 'utf16le')],
+    ['UTF-16BE', Buffer.from(text, 'utf16le').swap16()],
+    ['GB18030', legacy],
+  ]) {
+    const node = sftp.put(file, 'file', bytes);
+    const doc = await files.openDocument({sessionId, path:file});
+    assert.equal(doc.kind, 'text', encoding);
+    assert.equal(doc.encoding, encoding);
+    assert.equal(doc.text, text);
+    assert.equal(doc.readOnly, true);
+    assert.equal(doc.revision, undefined);
+    await assert.rejects(files.saveDocument({sessionId, documentId:doc.documentId, text:'wrong'}), {code:'SFTP_READ_ONLY'});
+    assert.deepEqual(node.data, bytes);
+    files.closeDocument({sessionId, documentId:doc.documentId});
+  }
+  assert.equal(sftp.calls.some(([method])=>method==='write'), false);
+  sftp.put(file,'file','\uFEFF' + text);
+  const utf8 = await files.openDocument({sessionId,path:file});
+  assert.equal(utf8.encoding, 'UTF-8'); assert.equal(utf8.readOnly,false);
+  assert.equal(utf8.text, '\uFEFF' + text);
+  assert.ok(utf8.revision);
+});
+
+test('explicit encoding is strict, always preview-only and never swallows invalid trailing bytes', async t => {
+  const {files,sftp}=fixture(t);
+  const args={sessionId:'A',path:'/home/test/nonstandard.bin'};
+  sftp.put(args.path,'file',Buffer.from('D6D0CEC4','hex'));
+  assert.equal((await files.preview(args)).kind,'binary');
+  const decoded=await files.preview({...args,encoding:'GB18030'});
+  assert.equal(decoded.text,'中文'); assert.equal(decoded.readOnly,true);
+  for (const encoding of ['UTF-8','windows-1252','__proto__']) {
+    const binary = await files.preview({...args,encoding});
+    assert.equal(binary.kind,'binary'); assert.ok(binary.reason);
+    assert.equal(binary.hexPreview,'D6 D0 CE C4');
+  }
+  sftp.put(args.path,'file',Buffer.from([65,66,67,0xe4]));
+  assert.equal((await files.preview({...args,encoding:'UTF-8'})).kind,'binary');
+  sftp.put(args.path,'file',Buffer.from('\uFEFFhello','utf16le'));
+  assert.equal((await files.preview({...args,encoding:'UTF-16BE'})).kind,'binary');
+});
+
+test('malformed and binary sources expose only a bounded HEX sample and cannot be saved', async t => {
+  const {files,sftp}=fixture(t);
+  const args={sessionId:'A',path:'/home/test/Bad.java'};
+  for(const bytes of [Buffer.alloc(1024,0),Buffer.from('CAFEBABE','hex'),Buffer.from([0xff,0xfe,65]),Buffer.from([65,0,66,0,0,0,0,0])]){
+    sftp.put(args.path,'file',bytes);
+    const doc = await files.openDocument(args);
+    assert.equal(doc.kind,'binary');
+    assert.equal(doc.text,undefined); assert.equal(doc.readOnly,true);
+    assert.equal(doc.previewBytes,Math.min(bytes.length,256));
+    assert.equal(doc.hexPreview,bytes.subarray(0,256).toString('hex').toUpperCase().match(/../g).join(' '));
+    await assert.rejects(files.saveDocument({...args,documentId:doc.documentId,text:'bad'}),{code:'SFTP_READ_ONLY'});
+  }
+});
+
+test('source-only trailing NUL padding is visible as a read-only preview; embedded NUL and unknown formats are not stripped', async t=>{
+  const {files,sftp}=fixture(t);
+  sftp.readChunk = 65536;
+  const args={sessionId:'A',path:'/home/test/CompatPictureListener.java'};
+  const text = 'package demo;\n// 中文\nclass CompatPictureListener {}\n';
+  for (const [encoding,raw] of [['UTF-8',Buffer.from(text)],['UTF-16LE',Buffer.from('\uFEFF'+text,'utf16le')],
+    ['UTF-16BE',Buffer.from('\uFEFF'+text,'utf16le').swap16()]]) {
+    const source=Buffer.concat([raw,Buffer.alloc(2572)]);
+    const node=sftp.put(args.path,'file',source);
+    const doc=await files.openDocument(args);
+    assert.equal(doc.kind,'text');assert.equal(doc.encoding,encoding);
+    assert.equal(doc.text,text);assert.equal(doc.paddingBytes,2572);
+    assert.equal(doc.size,source.length);assert.equal(doc.nextOffset,source.length);assert.equal(doc.hasMore,false);
+    await assert.rejects(files.saveDocument({...args,documentId:doc.documentId,text}),{code:'SFTP_READ_ONLY'});
+    assert.deepEqual(node.data,source);
+  }
+  sftp.put(args.path,'file',Buffer.from('class Simple {}\0\0more\0\0'));
+  assert.equal((await files.openDocument(args)).kind,'binary');
+  sftp.put('/home/test/raw.bin','file',Buffer.from('class Simple {}\0\0'));
+  assert.equal((await files.openDocument({...args,path:'/home/test/raw.bin'})).kind,'binary');
+});
+
+test('multibyte SFTP preview pages round-trip exactly even across GB18030 four-byte characters and UTF-16 surrogate pairs',async t=>{
+  const {files,sftp}=fixture(t);
+  sftp.readChunk=65536;
+  const args={sessionId:'A',path:'/home/test/Long.java'};
+  const utf16=Buffer.from('\uFEFF中文🔧Z','utf16le');
+  for (const [encoding,bytes] of [['UTF-16LE',utf16],['UTF-16BE',Buffer.from(utf16).swap16()],['GB18030',Buffer.from('d6d0cec49439fc365a','hex')]]) {
+    const expected=new TextDecoder(encoding,{fatal:true}).decode(bytes);
+    sftp.put(args.path,'file',bytes);
+    for (const limit of [1,2,3,4,5,6,7]) {
+      let offset=0, text='';
+      do {
+        const page=await files.preview({...args,encoding,offset,limit});
+        assert.equal(page.encoding,encoding);
+        assert.equal(page.kind,'text');
+        assert.ok(page.nextOffset>offset);
+        offset=page.nextOffset; text+=page.text;
+      } while(offset<bytes.length);
+      assert.equal(text,expected);
+    }
+  }
+  const bytes=Buffer.concat([Buffer.from('D6D0','hex'),Buffer.alloc(256*1024-3,65),Buffer.from('9439fc36','hex'),Buffer.alloc(2*1024*1024,66)]);
+  sftp.put(args.path,'file',bytes);
+  const initial=await files.openDocument(args);
+  assert.equal(initial.encoding,'GB18030'); assert.equal(initial.readOnly,true); assert.equal(initial.hasMore,true);
+  const second=await files.preview({...args,encoding:initial.encoding,offset:initial.nextOffset});
+  assert.equal(initial.text+second.text,new TextDecoder('gb18030',{fatal:true}).decode(bytes.subarray(0,second.nextOffset)));
+});
+
+test('first-page ASCII cannot conceal a later legacy encoding, binary block or end padding',async t=>{
+  const {files,sftp}=fixture(t);
+  sftp.readChunk=65536;
+  const args={sessionId:'A',path:'/home/test/Later.java'};
+  const first=Buffer.alloc(256*1024,65);
+  sftp.put(args.path,'file',Buffer.concat([first,Buffer.from(' // '),Buffer.from('D6D0CEC4','hex')]));
+  const legacy=await files.openDocument(args);
+  assert.equal(legacy.kind,'text');assert.equal(legacy.encoding,'GB18030');assert.equal(legacy.readOnly,true);
+  const second=await files.preview({...args,encoding:legacy.encoding,offset:legacy.nextOffset});
+  assert.equal(second.text,' // 中文');
+  sftp.put(args.path,'file',Buffer.concat([first,Buffer.from('abc\0def')]));
+  assert.equal((await files.openDocument(args)).kind,'binary');
+  const padded=Buffer.concat([first.subarray(0,first.length-2),Buffer.alloc(2572)]);
+  sftp.put(args.path,'file',padded);
+  const tail=await files.openDocument(args);
+  assert.equal(tail.kind,'text');assert.equal(tail.paddingBytes,2572);assert.equal(tail.hasMore,false);
+  assert.equal(tail.text.length,first.length-2);
+  assert.equal(tail.readOnly,true);
+});
+
 test('document save checks full content fingerprint even when size and mtime match', async t => {
   const { sftp, files } = fixture(t); sftp.put('/home/test/a.txt', 'file', 'old');
   const doc = await files.openDocument({ sessionId: 'session-1', path: '/home/test/a.txt' });
@@ -162,14 +366,18 @@ test('session disposal invalidates documents and pending reads without stale suc
 });
 
 test('directory upload/download uses temporary files and reports confirmed bytes', async t => {
-  const { sftp, files } = fixture(t); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-files-test-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { sftp, files, events } = fixture(t); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-files-test-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const source = path.join(dir, 'source'); await fs.mkdir(source); await fs.writeFile(path.join(source, 'hello.txt'), '你好'); await fs.mkdir(path.join(source, 'empty'));
   const up = await files.startTransfer({ sessionId: 'session-1', direction: 'upload', sources: [source], destination: '/home/test', overwrite: false });
   const uploaded = await complete(files, up.transferId); assert.equal(uploaded.status, 'completed', uploaded.error); assert.equal(uploaded.bytes, 6);
+  assert.equal(uploaded.completedFiles,1); assert.equal(uploaded.totalFiles,1);
+  assert.equal(events.filter(e=>e.type==='files-changed').length,1);
   assert.equal(sftp.node('/home/test/source/hello.txt').data.toString(), '你好'); assert.equal(sftp.node('/home/test/source/empty').type, 'directory');
   const downloads = path.join(dir, 'downloads'); await fs.mkdir(downloads);
   const down = await files.startTransfer({ sessionId: 'session-1', direction: 'download', sources: ['/home/test/source'], destination: downloads, overwrite: false });
   const downloaded = await complete(files, down.transferId); assert.equal(downloaded.status, 'completed', downloaded.error);
+  assert.equal(downloaded.completedFiles,1); assert.equal(downloaded.totalFiles,1);
+  assert.equal(events.filter(e=>e.type==='files-changed').length,1,'a download must not invalidate the remote file tree');
   assert.equal(await fs.readFile(path.join(downloads, 'source', 'hello.txt'), 'utf8'), '你好');
   assert.equal(sftp.handles.size, 0);
 });
@@ -214,13 +422,16 @@ test('cancelling during wx callback removes the owned late-created temporary fil
 });
 
 test('retry verifies and skips files already committed instead of replaying them', async t => {
-  const { sftp, files } = fixture(t); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-files-test-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { sftp, files, events } = fixture(t); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-files-test-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'a.txt'), 'first'); await fs.writeFile(path.join(dir, 'b.txt'), 'second');
   const originalRename = sftp.rename.bind(sftp); let failSecond = true;
   sftp.rename = (a, b, cb) => b.endsWith('/b.txt') && failSecond ? queueMicrotask(() => cb(error(4, 'injected failure'))) : originalRename(a, b, cb);
   const { transferId } = await files.startTransfer({ sessionId: 'session-1', direction: 'upload', sources: [path.join(dir, 'a.txt'), path.join(dir, 'b.txt')], destination: '/home/test' });
   assert.equal((await complete(files, transferId)).status, 'failed'); assert.equal(sftp.node('/home/test/a.txt').data.toString(), 'first');
+  assert.equal(events.filter(e=>e.type==='files-changed').length,1,'a partial upload still invalidates once');
   failSecond = false; await files.retryTransfer({ transferId }); assert.equal((await complete(files, transferId)).status, 'completed');
+  assert.equal(files.listTransfers().find(item=>item.id===transferId).completedFiles,2);
+  assert.equal(events.filter(e=>e.type==='files-changed').length,2);
   assert.equal(sftp.calls.filter(([method, , dest]) => method === 'rename' && dest === '/home/test/a.txt').length, 1);
   assert.equal(sftp.node('/home/test/b.txt').data.toString(), 'second');
 });

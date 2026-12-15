@@ -5,6 +5,7 @@ import { normalizePinnedDevices, PINNED_DEVICES_KEY } from './deviceDiscovery.js
 import { normalizePreferences as normalizeSerialPreferences, SERIAL_PREFS_KEY } from './serialSettings.js';
 import { normalizeSerialTerminalStyle, SERIAL_TERMINAL_STYLE_KEY } from './serialTerminalStyle.js';
 import { normalizeUiMotionPreferences, UI_MOTION_PREFS_KEY } from './uiMotionPreferences.js';
+import cursorSpec from '../../electron/lib/ui-cursor-spec.json' with { type: 'json' };
 import { normalizeUiWorkspace, UI_WORKSPACE_KEY } from './workbenchUiState.js';
 import { normalizeSshConnectionMemory, normalizeReproductionConfig, SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY } from './connectionPreferences.js';
 import { APPLICATION_CONTEXT_KEY, normalizeApplicationContext } from './applicationContext.js';
@@ -22,7 +23,7 @@ export const PORTABLE_PREF_KEYS = Object.freeze([
   'globalCommandSettings', 'autoUpdateEnabled', 'adb-workbench.favorite-packages.v1',
   'logFilterPresets.v1', 'adb-workbench.task-center.draft.v1', 'packageSearchVisible',
   'deviceNames', 'currentTheme', 'scrcpySettings', SHORTCUTS_KEY, HARMONY_SHORTCUTS_KEY, DEVICE_SHORTCUTS_KEY, PINNED_DEVICES_KEY, SERIAL_PREFS_KEY, SERIAL_TERMINAL_STYLE_KEY, UI_MOTION_PREFS_KEY,
-  UI_WORKSPACE_KEY, SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY,
+  cursorSpec.key, UI_WORKSPACE_KEY, SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY,
   APPLICATION_CONTEXT_KEY, APPLICATION_RECENTS_KEY, AI_DRAFT_KEY, ARTIFACT_VIEW_KEY, SERIAL_SCHEME_SELECTION_KEY, ACTIVITY_DISMISSALS_KEY, RS232_MEMORY_KEY, LOG_VIEW_PREFS_KEY, RS232_PROTOCOL_PREFS_KEY
 ]);
 const UX_METADATA_RULES = new Map([
@@ -42,6 +43,7 @@ function parsePreference(key, raw) {
   if (isStartupPreference(key)) return parseStartupPreference(key, raw);
   if (key === SERIAL_TERMINAL_STYLE_KEY && raw.length > 64) throw new Error(tr("串口终端样式数据过长"));
   if (key === UI_MOTION_PREFS_KEY && raw.length > 256) throw new Error(tr("启动与动效偏好数据过长"));
+  if (key === cursorSpec.key && raw.length > 64) throw new Error(tr('本地偏好数据无效'));
   if ([SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY].includes(key) && new TextEncoder().encode(raw).byteLength > 16384) throw new Error(tr('连接与采证偏好数据异常，原内容已保留。'));
   if (key === UI_WORKSPACE_KEY && new TextEncoder().encode(raw).byteLength > 128 * 1024) throw new Error(tr('界面现场设置无效，原数据已保留。'));
   const metadataRule = UX_METADATA_RULES.get(key);
@@ -55,6 +57,10 @@ function parsePreference(key, raw) {
   if (key === SERIAL_PREFS_KEY) return normalizeSerialPreferences(value);
   if (key === SERIAL_TERMINAL_STYLE_KEY) return normalizeSerialTerminalStyle(value);
   if (key === UI_MOTION_PREFS_KEY) return normalizeUiMotionPreferences(value);
+  if (key === cursorSpec.key) {
+    if (!cursorSpec.ids.includes(value)) throw new Error(tr('本地偏好数据无效'));
+    return value;
+  }
   if (key === UI_WORKSPACE_KEY) return normalizeUiWorkspace(value);
   if (key === SSH_CONNECTION_MEMORY_KEY) return normalizeSshConnectionMemory(value);
   if (key === REPRODUCTION_CONFIG_KEY) return normalizeReproductionConfig(value);
@@ -94,7 +100,8 @@ export function applyMigrationPreferences(preferences, storage = globalThis.loca
     }
     for (const [key, value] of entries) {
       changed.push(key);
-      storage.setItem(key, value);
+      if (key === cursorSpec.key && JSON.parse(value) === 'system') storage.removeItem(key);
+      else storage.setItem(key, value);
     }
   } catch (error) {
     const rollbackErrors = [];
@@ -111,6 +118,9 @@ export function applyMigrationPreferences(preferences, storage = globalThis.loca
   }
   if (touched.some(key => [SHORTCUTS_KEY, HARMONY_SHORTCUTS_KEY, DEVICE_SHORTCUTS_KEY].includes(key))
     && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event(SHORTCUTS_CHANGED));
+  if (touched.includes(cursorSpec.key) && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('workbench:cursor-changed'));
+  }
 }
 
 export function readMigratedPreference(key, fallback, storage = globalThis.localStorage) {

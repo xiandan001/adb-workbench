@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Info, LoaderCircle, Plug, RefreshCw, Router, X } from 'lucide-react';
-import { tr } from '../shared/i18n';
+import { tr, useLocale } from '../shared/i18n';
 
 function formatFrequency(value) {
   if (!(value > 0)) return '';
@@ -79,6 +79,7 @@ function DetailFields({ details, onCopy, onConnect, pendingAddress, feedback }) 
 }
 
 function DeviceWifiDetails({ id, deviceId, generation, ssid, focusOnOpen, onClose, onConnectNetworkAdb }) {
+  useLocale();
   const sectionRef = useRef(null);
   const connecting = useRef(null);
   const [sequence, setSequence] = useState(0);

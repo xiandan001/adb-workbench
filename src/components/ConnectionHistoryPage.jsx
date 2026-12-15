@@ -1,11 +1,10 @@
-import { useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Clock3, Copy, History, Loader2, Lock, Search, SearchX, Smartphone, Trash2, Wifi, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { connectionHistoryView } from '../shared/connectionHistoryView.js';
 import limits from '../../electron/lib/membership-limits.json' with { type: 'json' };
 
-function ConnectionCard({ row, result, theme: t, timeFormat, changing, onRemove, onConnect, showToast }) {
-  const { item, address, identifier, platform, title } = row;
+const ConnectionCard = memo(function ConnectionCard({ item, address, identifier, platform, title, result, theme: t, timeFormat, changing, onRemove, onConnect, showToast }) {
   const wireless = item.type === 'wifi';
   const Icon = wireless ? Wifi : Smartphone;
   const copyLabel = address ? tr('复制 IP') : tr('复制序列号');
@@ -54,14 +53,14 @@ function ConnectionCard({ row, result, theme: t, timeFormat, changing, onRemove,
       </div>
     </article>
   );
-}
+});
 
 export default function ConnectionHistoryPage({ entries, membership, names, results, theme: t, changing, onBack, onClear, onRemove, onConnect, onMembership, showToast }) {
   const locale = useLocale();
   const [query, setQuery] = useState('');
   const search = useRef(null);
   const { matches, visibleCount, lockedCount, filtering } = connectionHistoryView(entries, membership, names, query);
-  const timeFormat = new Intl.DateTimeFormat(locale, {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}), [locale]);
   const hint = tr('搜索设备名称、IP、端口或序列号');
   const clear = () => { setQuery(''); search.current?.focus(); };
   return (
@@ -96,7 +95,7 @@ export default function ConnectionHistoryPage({ entries, membership, names, resu
           : <p className={`text-sm ${t.textMuted}`}>{tr('通过 Wi-Fi 连接设备后会显示在这里')}</p>}
       </div>}
       <div className="workbench-history-grid">
-        {matches.map(row => <ConnectionCard key={JSON.stringify([row.item.id,row.item.deviceId])} row={row}
+        {matches.map(row => <ConnectionCard key={JSON.stringify([row.item.id,row.item.deviceId])} {...row}
           theme={t} timeFormat={timeFormat} result={results[row.item.deviceId || row.address]} changing={changing}
           onRemove={onRemove} onConnect={onConnect} showToast={showToast} />)}
       </div>

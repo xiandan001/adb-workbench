@@ -62,7 +62,9 @@ function validatePayload(value) {
     if (host.identity.host !== normalized.host || host.identity.username !== normalized.username || identities.has(key)) throw new Error('identity');
     identities.add(key); const commands = new Set(); let previousTime = host.updatedAt;
     for (const entry of host.entries) {
-      if (!exactKeys(entry, ['id', 'command', 'lastUsed', 'count']) || typeof entry.id !== 'string' || !UUID.test(entry.id) || ids.has(entry.id)
+      const keys = ['id', 'command', 'lastUsed', 'count'];
+      if (entry?.favorite === true) keys.push('favorite');
+      if (!exactKeys(entry, keys) || typeof entry.id !== 'string' || !UUID.test(entry.id) || ids.has(entry.id)
         || commandRejection(entry.command) || commands.has(entry.command) || !Number.isSafeInteger(entry.lastUsed) || entry.lastUsed < 0 || entry.lastUsed > previousTime
         || !Number.isSafeInteger(entry.count) || entry.count < 1) throw new Error('entry');
       ids.add(entry.id); commands.add(entry.command); previousTime = entry.lastUsed;
@@ -159,7 +161,7 @@ function createSshCommandHistory({ directory, canEncrypt = () => false, encrypt,
     let host = findHost(next, id);
     if (!host) {
       if (next.hosts.length >= MAX_HOSTS) {
-        const candidates = next.hosts.filter(item => !item.paused).sort((a, b) => a.updatedAt - b.updatedAt);
+        const candidates = next.hosts.filter(item => !item.paused && !item.entries.some(e => e.favorite)).sort((a, b) => a.updatedAt - b.updatedAt);
         if (!candidates.length) return null;
         next.hosts.splice(next.hosts.indexOf(candidates[0]), 1);
       }
@@ -170,13 +172,13 @@ function createSshCommandHistory({ directory, canEncrypt = () => false, encrypt,
   function touch(next, host, time) { host.updatedAt = time; next.hosts.splice(next.hosts.indexOf(host), 1); next.hosts.unshift(host); }
   function trim(next) {
     while (Buffer.byteLength(JSON.stringify(next), 'utf8') > MAX_PLAINTEXT_BYTES) {
-      let oldest;
+      let oldest, owner;
       for (const host of next.hosts) {
-        const entry = host.entries.at(-1);
-        if (entry && (!oldest || entry.lastUsed <= oldest.entries.at(-1).lastUsed)) oldest = host;
+        const entry = host.entries.findLast(item => !item.favorite);
+        if (entry && (!oldest || entry.lastUsed <= oldest.lastUsed)) { oldest = entry; owner = host; }
       }
       if (!oldest) throw failure('SSH_HISTORY_LIMIT', tr("SSH 命令历史超过 2 MiB 容量限制"));
-      oldest.entries.pop();
+      owner.entries.splice(owner.entries.indexOf(oldest), 1);
     }
   }
   function list(identity) {
@@ -192,9 +194,23 @@ function createSshCommandHistory({ directory, canEncrypt = () => false, encrypt,
     if (!host) return { recorded: false, reason: 'host-limit', ...state() };
     const old = host.entries.find(entry => entry.command === command);
     const entry = { id: old?.id || randomUUID(), command, lastUsed: time, count: old ? Math.min(Number.MAX_SAFE_INTEGER, old.count + 1) : 1 };
-    host.entries = [entry, ...host.entries.filter(item => item.command !== command)].slice(0, MAX_ENTRIES);
-    touch(next, host, time); trim(next); persist(next);
+    if (old?.favorite) entry.favorite = true;
+    host.entries = [entry, ...host.entries.filter(item => item.command !== command)];
+    if (host.entries.length > MAX_ENTRIES) host.entries.splice(host.entries.findLastIndex(item => !item.favorite), 1);
+    touch(next, host, time); trim(next);
+    if (!host.entries.includes(entry)) return { recorded:false, reason:'history-limit', ...state() };
+    persist(next);
     return { recorded: true, id: entry.id, ...state() };
+  }
+  function favorite(identity, entryId, enabled) {
+    const id = normalizeIdentity(identity);
+    const next = copy(load());
+    const entry = findHost(next, id)?.entries.find(row => row.id === entryId);
+    if (!entry || typeof enabled !== 'boolean') throw failure('SSH_HISTORY_ENTRY_INVALID', tr("SSH 历史记录标识无效"));
+    if (enabled) entry.favorite = true;
+    else delete entry.favorite;
+    persist(next);
+    return list(id);
   }
   function remove(identity, entryId) {
     const id = normalizeIdentity(identity);
@@ -218,7 +234,7 @@ function createSshCommandHistory({ directory, canEncrypt = () => false, encrypt,
     if (!host) throw failure('SSH_HISTORY_HOST_LIMIT', tr("已达到 64 个主机的历史上限，请先恢复一个不再需要暂停的主机"));
     host.paused = paused; touch(next, host, time); trim(next); persist(next); return list(id);
   }
-  return { list, record, remove, clear, setPaused };
+  return { list, record, favorite, remove, clear, setPaused };
 }
 
 module.exports = { createSshCommandHistory };

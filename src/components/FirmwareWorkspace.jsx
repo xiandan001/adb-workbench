@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, memo } from 'react';
 import { CheckCircle2, ChevronDown, Copy, Download, ExternalLink, FileSearch, Loader2, Plug, RefreshCw, Usb } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
@@ -102,10 +102,25 @@ function DriverPanel({ view, theme, driverAction, driverActionLabel, flashing })
   </SupportPanel>;
 }
 
+const FirmwareDependencies = memo(function FirmwareDependencies({ dependencies, theme }) {
+  useLocale();
+  const unavailable = dependencies.filter(item => item.status !== 'present');
+  return <details open={unavailable.length > 0 || undefined} className="mt-2 border-t border-current/10 pt-2">
+    <summary className="cursor-pointer text-xs font-medium">{tr('依赖文件')} · {dependencies.length - unavailable.length}/{dependencies.length}</summary>
+    <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto">
+      {[...unavailable, ...dependencies.filter(item => item.status === 'present')].map((item, index) => (
+        <li key={`${item.name}:${index}`} className="flex items-start gap-2 text-xs">
+          {item.status === 'present' ? <CheckCircle2 size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-emerald-500" /> : <FileSearch size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-500" />}
+          <span className="min-w-0 flex-1 break-all">{item.name}</span>
+          {item.status !== 'present' && <span className={`shrink-0 ${warningText(theme)}`}>{tr('不可用')}</span>}
+        </li>
+      ))}
+    </ul>
+  </details>;
+});
+
 function PreflightPanel({ view, theme, quickCheck }) {
   const { file, platform, busy, restoringFile } = view;
-  const dependencies = Array.isArray(file?.files) ? file.files : [];
-  const unavailable = dependencies.filter(item => item.status !== 'present');
   const muted = theme.textMuted;
   return <section className={`min-w-0 space-y-3 self-start rounded-lg border p-3 ${theme.input}`} aria-labelledby="firmware-preflight-title">
     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -138,18 +153,8 @@ function PreflightPanel({ view, theme, quickCheck }) {
         ? quickCheck ? tr('结构检查仅核对文件格式和依赖，不验证固件来源。')
           : tr('结构检查仅核对文件格式和依赖；应用内直刷还需校验整包内容。')
         : file.error || (preflightErrors[file.code] || preflightErrors['file-unavailable'])()}</p>
-      {dependencies.length > 0 && <details key={file.firmwareId || file.filePath || file.fileName} open={unavailable.length > 0 || undefined} className="mt-2 border-t border-current/10 pt-2">
-        <summary className="cursor-pointer text-xs font-medium">{tr('依赖文件')} · {dependencies.length - unavailable.length}/{dependencies.length}</summary>
-        <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto">
-          {[...unavailable, ...dependencies.filter(item => item.status === 'present')].map((item, index) => (
-            <li key={`${item.name}:${index}`} className="flex items-start gap-2 text-xs">
-              {item.status === 'present' ? <CheckCircle2 size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-emerald-500" /> : <FileSearch size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-500" />}
-              <span className="min-w-0 flex-1 break-all">{item.name}</span>
-              {item.status !== 'present' && <span className={`shrink-0 ${warningText(theme)}`}>{tr('不可用')}</span>}
-            </li>
-          ))}
-        </ul>
-      </details>}
+      {Array.isArray(file.files) && file.files.length > 0 && <FirmwareDependencies
+        key={file.firmwareId || file.filePath || file.fileName} dependencies={file.files} theme={theme} />}
     </div>}
   </section>;
 }

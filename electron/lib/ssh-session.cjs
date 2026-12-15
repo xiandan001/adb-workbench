@@ -9,7 +9,7 @@ const MAX_ACTIVE_SESSIONS = 16;
 const MAX_RETAINED_SESSIONS = 64;
 const MAX_TERMINALS = 16;
 
-function createSshSessionService({ createClient, resolveProfile, verifyHostKey, onChange = () => {}, onShellCommand = () => {}, shouldRememberCommands = () => false,
+function createSshSessionService({ createClient, resolveProfile, verifyHostKey, onChange = () => {}, onOutput, onShellCommand = () => {}, shouldRememberCommands = () => false,
   connectTimeoutMs = 20000, hostVerifyTimeoutMs = 90000, channelTimeoutMs = 15000, closeTimeoutMs = 3000, writeTimeoutMs = 10000, shellIntegrationTimeoutMs = 15000, shellCleanupTimeoutMs = 2000, shellProbeTimeoutMs = 3000 }) {
   if (![createClient, resolveProfile, verifyHostKey].every(value => typeof value === 'function')) throw new Error(tr("SSH 服务配置不完整"));
   const sessions = new Map();
@@ -197,7 +197,7 @@ function createSshSessionService({ createClient, resolveProfile, verifyHostKey, 
     if (session.terminals.size >= MAX_TERMINALS) throw sshError('SSH_TERMINAL_LIMIT', tr("每个 SSH 会话最多保留 16 个终端，请先关闭旧终端"));
     const id = randomUUID();
     const terminal = { view: createSshTerminal({ sessionId, terminalId: id, title: tr('终端 {0}', { 0: session.nextTerminal++ }), ...size,
-      assertCurrent: () => assertConnected(session), onChange: notify, writeTimeoutMs,
+      assertCurrent: () => assertConnected(session), onChange: notify, onOutput, writeTimeoutMs,
       onShellCommand: command => onShellCommand({ sessionId, terminalId: id, host: session.host, port: session.port,
         username: session.username, profileId: session.profileId, fingerprint: session.fingerprint, command }) }), request: null };
     session.terminals.set(id, terminal); notify();

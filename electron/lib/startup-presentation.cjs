@@ -16,7 +16,7 @@ function validRectangle(value) {
 
 function createStartupPresentation({ BrowserWindow, ipcMain, screen, mainWindow }) {
   let ended = false; let preferences; let mainReady = false; let nativeReady = false;
-  let overlay; let playing = false; let sceneFinished = false; let warmed = false; let fading = false;
+  let overlay; let playing = false; let sceneFinished = false; let shown = false;
   let loadTimer; let playTimer;
   const listeners = []; const fadeTimers = [];
   const totalTimer = setTimeout(reveal, 10000);
@@ -32,36 +32,34 @@ function createStartupPresentation({ BrowserWindow, ipcMain, screen, mainWindow 
     if (overlay && !overlay.isDestroyed()) overlay.destroy();
     overlay = undefined;
   }
+  function showMain() {
+    if (shown || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.show();
+  }
   function reveal() {
     if (ended) return;
     ended = true;
-    try { restoreMain(); if (!mainWindow.isDestroyed()) mainWindow.show(); }
+    try { showMain(); }
     finally { cleanup(); }
-  }
-  function restoreMain() {
-    if (mainWindow.isDestroyed()) return;
-    mainWindow.setOpacity(1); mainWindow.setIgnoreMouseEvents(false);
-    // Main-window visibility owns throttling. Ending startup must not freeze a
-    // still-visible workspace when another application later covers it.
   }
   function dispose() {
     if (ended) return;
     ended = true;
-    try {
-      // A warmed window is already shown at zero opacity; hide before restoring it during quit.
-      if (warmed && !mainWindow.isDestroyed()) mainWindow.hide();
-      restoreMain();
-    } finally { cleanup(); }
+    cleanup();
   }
   function handoff() {
-    if (ended || fading || !sceneFinished || !mainReady || !nativeReady) return;
-    fading = true;
-    // Fixed, bounded steps also remain bounded if the main process is briefly busy.
+    if (ended || shown || !sceneFinished || !mainReady || !nativeReady) return;
+    // The first visible frame must already be an ordinary opaque window.
+    // Only the click-through animation fades; never layer the main HWND.
+    showMain();
+    if (ended) return;
     for (let step = 1; step <= 14; step++) fadeTimers.push(setTimeout(() => {
       if (ended) return;
       if (mainWindow.isDestroyed() || !overlay || overlay.isDestroyed()) { reveal(); return; }
-      mainWindow.setOpacity(step / 14); overlay.setOpacity(1 - step / 14);
-      if (step === 14) reveal();
+      if (step === 14) { reveal(); return; }
+      try { overlay.setOpacity(1 - step / 14); }
+      catch { reveal(); }
     }, step * 20));
   }
   function createOverlay() {
@@ -78,8 +76,6 @@ function createStartupPresentation({ BrowserWindow, ipcMain, screen, mainWindow 
           additionalArguments: require('./localization.cjs').windowArguments(),
           contextIsolation: true, sandbox: true, devTools: false, backgroundThrottling: false } });
       overlay.setIgnoreMouseEvents(true);
-      warmed = true;
-      mainWindow.setOpacity(0); mainWindow.setIgnoreMouseEvents(true); mainWindow.showInactive();
       overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       listen(overlay.webContents, 'will-navigate', event => event.preventDefault());
       listen(overlay.webContents, 'did-fail-load', reveal);

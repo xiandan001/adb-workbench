@@ -51,20 +51,54 @@ export function savedRecordingVisible(session, now) {
   return session?.status === 'saved' && Number.isFinite(savedAt) && now < savedAt + 10000;
 }
 
+// Cards mounted together share a single full list and event subscription.
+// Discard the list after this turn; an explicit refresh always reads afresh.
+const recordingFeeds = new WeakMap();
+function recordingFeed(api) {
+  if (recordingFeeds.has(api)) return recordingFeeds.get(api);
+  const listeners = new Set();
+  let initial;
+  const stop = api.onRecordingState?.(payload => {
+    initial = undefined;
+    for (const notify of listeners) notify(payload);
+  });
+  const feed = {
+    initial() {
+      if (!initial) {
+        initial = api.recordingSessionsList({});
+        queueMicrotask(() => { initial = undefined; });
+      }
+      return initial;
+    },
+    subscribe(notify) {
+      listeners.add(notify);
+      return () => {
+        if (listeners.delete(notify) && !listeners.size) {
+          recordingFeeds.delete(api);
+          stop?.();
+        }
+      };
+    }
+  };
+  recordingFeeds.set(api, feed);
+  return feed;
+}
+
 // Listen first so a delayed initial IPC reply cannot replace a newer recording event.
 export function watchDeviceRecordings(api, deviceId, onSnapshot) {
   let disposed = false;
   let revision = 0;
-  const unsubscribe = api?.onRecordingState?.(payload => {
+  const feed = api && recordingFeed(api);
+  const unsubscribe = feed?.subscribe(payload => {
     if (disposed || !Array.isArray(payload?.sessions)) return;
     revision += 1;
     onSnapshot({ sessions: deviceRecordingSessions(payload.sessions, deviceId), loaded: true, error: '' });
   });
-  const refresh = async () => {
+  const refresh = async (initial = false) => {
     const requestedRevision = ++revision;
     try {
       if (!api?.recordingSessionsList) throw new Error(tr("录屏服务不可用，请重启软件后重试"));
-      const result = await api.recordingSessionsList({ deviceId });
+      const result = await (initial ? feed.initial() : api.recordingSessionsList({ deviceId }));
       if (disposed || requestedRevision !== revision) return;
       if (!result?.success) throw new Error(result?.error || tr("无法读取录屏状态"));
       onSnapshot({ sessions: deviceRecordingSessions(result.sessions, deviceId), loaded: true, error: '' });
@@ -72,9 +106,9 @@ export function watchDeviceRecordings(api, deviceId, onSnapshot) {
       if (!disposed && requestedRevision === revision) onSnapshot({ loaded: false, error: error.message || tr("无法读取录屏状态") });
     }
   };
-  void refresh();
+  void refresh(true);
   return {
-    refresh,
+    refresh: () => refresh(),
     dispose() {
       disposed = true;
       unsubscribe?.();

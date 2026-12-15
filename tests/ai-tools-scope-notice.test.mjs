@@ -11,7 +11,7 @@ const source = readFileSync(new URL('../src/components/ai-tools/AiToolsWorkspace
 
 test('AI tools explains the app model action and the external tool action before all tabs', () => {
   const ast = parse(source, { sourceType: 'module', plugins: ['jsx'] });
-  const workspace = ast.program.body.find(node => node.type === 'ExportDefaultDeclaration').declaration;
+  const workspace = ast.program.body.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'AiToolsWorkspace');
   const section = workspace.body.body.find(node => node.type === 'ReturnStatement').argument;
   const content = section.children.filter(node => node.type !== 'JSXText');
   const notice = content[1];
@@ -39,7 +39,7 @@ test('AI tools scope notice uses all five app languages and the localized brand'
 
 test('a model switch and recovery ignore stale reads and do not change external tool defaults', async () => {
   const workspace = parse(source, { sourceType: 'module', plugins: ['jsx'] }).program.body
-    .find(node => node.type === 'ExportDefaultDeclaration').declaration;
+    .find(node => node.type === 'FunctionDeclaration' && node.id.name === 'AiToolsWorkspace');
   const names = ['readAppModel', 'changeAppModel', 'applyAppModel'];
   const declarations = workspace.body.body.flatMap(node => node.declarations || [])
     .filter(node => names.includes(node.id.name)).map(node => source.slice(node.start, node.end));

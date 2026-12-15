@@ -93,7 +93,7 @@ function componentHarness(api, storage = memory()) {
   const component = vm.runInNewContext(`${logic}\nreturn { show, load, select, keyboard, change, current, filtered, open, trigger, search, position, manualValid }; }\nApplicationPicker`, {
     ...helpers, readApplicationRecents: () => readApplicationRecents(storage), rememberApplication: (id, name) => rememberApplication(id, name, storage),
     window: { electronAPI: api, innerWidth: 1000, innerHeight: 800 }, localStorage: storage, document: { body: {} },
-    tr: text => text, useLocale: () => 'zh-CN', isDarkTheme: () => false, useId: () => 'fixture-picker',
+    tr: text => text, useLocale: () => 'zh-CN', isDarkTheme: () => false, useId: () => 'fixture-picker', useMemo: fn => fn(),
     useLayoutEffect: () => {}, useEffect(fn, deps) { if (!deps.length) effects.push(fn); },
     useState(initial) { const index = cursor++; if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial; return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }]; },
     useRef(initial) { const index = cursor++; if (!(index in slots)) slots[index] = { current: initial }; return slots[index]; },

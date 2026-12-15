@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef } from 'react';
-import { tr } from '../shared/i18n.js';
+import { tr, useLocale } from '../shared/i18n.js';
 import { formatHex } from '../shared/serialFormat.js';
 import { serialTransactionEvidence, serialTransactionName, serialTransactionStatus } from '../shared/serialTransactions.js';
 
@@ -19,6 +19,7 @@ function payloadFormat({ minBytes, maxBytes, encoding }) {
 }
 
 export default function SerialReplyCheckDetails({ item, caption, locale, theme, record, onClose, onRecord }) {
+  useLocale();
   const titleId = useId(), dialog = useRef(null);
   useLayoutEffect(() => {
     const element = dialog.current;

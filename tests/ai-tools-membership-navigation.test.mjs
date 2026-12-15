@@ -26,7 +26,7 @@ function appContext({ activeTab, activeDeviceId, devices }) {
   const membershipOriginRef = { current: null };
   const devicesRef = { current: devices };
   const effects = [];
-  const context = { activeTab, activeDeviceId, devicesRef, membershipOriginRef, canUseMembershipFeature, tr: value => value,
+  const context = { activeTab, activeDeviceId, devicesRef, membershipOriginRef, canUseMembershipFeature, tr: value => value, useCallback: fn => fn,
     rememberMembershipOrigin: origin => { membershipOriginRef.current = origin; },
     setActiveDeviceId: id => effects.push(['select', id]),
     refreshVipStatus: () => effects.push('read-license'),
@@ -70,7 +70,8 @@ test('direct membership page has no return action and feature dialogs use the li
   assert.match(app, /<MemberCenter\s+theme=\{theme\}\s+vipStatus=\{vipStatus\}\s+onActivated=\{activateMembership\}\s+onRetry=\{refreshVipStatus\}\s+showToast=\{showToast\}\s+\/>/);
   assert.match(app, /membershipOrigin\?\.open && <MembershipDialog[\s\S]{0,320}onReturn=\{returnFromMembership\}/);
   assert.match(app, /<AiWorkspace[\s\S]{0,1200}onOpenMembership=\{openMembership\}/);
-  assert.match(app, /<AiToolsWorkspace[^\n]*onOpenMembership=\{\(\) => openMembership/);
+  assert.match(app, /<AiToolsWorkspace[^\n]*onOpenMembership=\{openToolsMembership\}/);
+  assert.match(app, /const openToolsMembership = useCallback\(\(\) => openMembership\(\{ deviceId: '', feature: tr\('AI 工具管理'\), capability: 'ai-tools'/);
   const inspection = read('../src/components/InspectionPanel.jsx');
   assert.match(inspection, /onClick=\{\(\) => onOpenMemberCenter\?\.\(tr\('设备巡检'\), 'inspection'\)\}/);
   assert.match(inspection, /onClick=\{startInspection\} disabled=\{!isOnline\}/);

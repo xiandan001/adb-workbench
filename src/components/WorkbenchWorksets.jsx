@@ -10,7 +10,7 @@ import { suggestWorksetName } from '../shared/worksetQuickRestore';
 
 const PAGE_LABELS = () => ({ devices: tr('设备列表'), serial: tr('串口 / RS232'), ssh: tr('SSH 工作区'), troubleshoot: tr('问题排查'),
   quality: tr('质量中心'), tasks: tr('任务中心'), performance: tr('性能监控'), 'ai-workspace': tr('AI 工作区') });
-export default function WorkbenchWorksets({ theme, devices, deviceId, packageName = '', page, onRestore }) {
+export default function WorkbenchWorksets({ theme, devices, deviceId, packageName = '', page, onRestore, renderTarget }) {
   useLocale();
   const [open, setOpen] = useState(false), [data, setData] = useState({ items: [], context: {} });
   const [recentOpen, setRecentOpen] = useState(false);
@@ -78,7 +78,7 @@ export default function WorkbenchWorksets({ theme, devices, deviceId, packageNam
   const selectedContext = data.context || {};
   return <>
     <button ref={trigger} type="button" onClick={() => setRecentOpen(true)} className={button} title={tr('保存或恢复设备、应用和调试配置')}><FolderOpen size={16} /><span className="hidden sm:inline">{tr('工作集')}</span></button>
-    {recentOpen && <WorkbenchRecentWorksets theme={theme} onRestore={onRestore} onClose={() => setRecentOpen(false)} onManage={() => { setRecentOpen(false); setOpen(true); }}
+    {recentOpen && <WorkbenchRecentWorksets theme={theme} renderTarget={renderTarget} onRestore={onRestore} onClose={() => setRecentOpen(false)} onManage={() => { setRecentOpen(false); setOpen(true); }}
       onStations={window.electronAPI?.testStationsList ? () => { setRecentOpen(false); setStationsOpen(true); } : undefined} triggerRef={trigger} />}
     {stationsOpen && <WorkbenchStationProfiles theme={theme} devices={devices} onClose={() => setStationsOpen(false)} triggerRef={trigger} />}
     {open && <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) setOpen(false); }} aria-label={tr('调试工作集')}

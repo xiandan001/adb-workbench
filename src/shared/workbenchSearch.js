@@ -12,6 +12,9 @@ export function searchDestinations() {
   ].map(([id, title, keywords]) => ({ id: `setting:${id}`, title, keywords, group: tr('偏好设置'),
     description: [...new Set([tr('偏好设置'), categories[settingsCategoryForSection(id)], title])].join(' → '),
     destination: { kind: 'settings', id } }));
+  settings.push({ id: 'setting:cursor', title: tr('鼠标指针'), keywords: [tr('光标'), 'cursor', 'pointer'],
+    description: tr('偏好设置') + ' → ' + tr('外观'), group: tr('偏好设置'),
+    destination: { kind: 'settings', id: 'settings-appearance', field: 'settings-cursor' } });
   const paths = [
     ['screenshotPath', tr('截图保存位置'), tr('截图路径')],
     ['screenRecordPath', tr('录屏保存位置'), tr('录屏路径')],

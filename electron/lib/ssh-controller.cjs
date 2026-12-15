@@ -9,6 +9,8 @@ const ACTIVE_TRANSFERS = new Set(['queued', 'planning', 'running', 'preparing', 
 function createSshController({ sessions, files, profiles, history, getOwner, dialogs, openLocalDirectory, onPublish = () => {}, onConnectionStatus = () => {} }) {
   let revision = 0;
   let subscribed = false;
+  let outputTimer;
+  const readable = new Map();
   let statusSubscribed = false;
   let statusSubscriber;
   let statusSignature = '';
@@ -80,6 +82,26 @@ function createSshController({ sessions, files, profiles, history, getOwner, dia
   function authorize(event) {
     const owner = getOwner();
     if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame && event.senderFrame !== owner.webContents.mainFrame) throw new Error(tr("请在主窗口操作 SSH 工作区"));
+  }
+  // Only identities cross this channel. Output stays in the PTY ring until its
+  // visible reader asks for the next bounded chunk at a validated byte offset.
+  function outputReady({ sessionId, terminalId }) {
+    if (disposed || !subscribed) return;
+    readable.set(terminalId, { sessionId, terminalId });
+    if (outputTimer) return;
+    outputTimer = setTimeout(() => {
+      outputTimer = undefined;
+      const changed = [...readable.values()];
+      readable.clear();
+      const owner = getOwner();
+      if (!subscribed || disposed || !owner || owner.isDestroyed()) return;
+      try { owner.webContents.send('ssh:terminal-output', changed); }
+      catch { /* A newly mounted reader catches up from its own cursor. */ }
+    }, 16);
+    outputTimer.unref?.();
+  }
+  function stopNotifications() {
+    clearTimeout(outputTimer); outputTimer = undefined; readable.clear();
   }
   function publish(event) {
     if (event?.type === 'files-changed' && typeof event.sessionId === 'string') fileRevisions.set(event.sessionId, (fileRevisions.get(event.sessionId) || 0) + 1);
@@ -217,9 +239,18 @@ function createSshController({ sessions, files, profiles, history, getOwner, dia
     handle('snapshot', () => snapshot(), { offline: true });
     handle('subscribe', args => {
       if (typeof args.active !== 'boolean') throw new Error(tr("SSH 订阅参数无效"));
+      const resuming = !subscribed && args.active;
       subscribed = args.active;
-      if (!subscribed) shortcuts.reset();
-      return snapshot();
+      if (!subscribed) { shortcuts.reset(); stopNotifications(); }
+      const state = snapshot();
+      // The visible reader can start before its parent subscribes. Cover any
+      // bytes or prompt markers produced between that first read and this reply.
+      if (resuming) for (const session of state.sessions) for (const terminal of session.terminals) {
+        if (terminal.endOffset || terminal.shellIntegration?.status === 'ready' || terminal.status === 'closed') {
+          outputReady({ sessionId: session.id, terminalId: terminal.id });
+        }
+      }
+      return state;
     }, { offline: true });
     handle('connection-status-subscribe', (args, event) => {
       if (typeof args.active !== 'boolean') throw new Error(tr('连接状态订阅参数无效'));
@@ -303,6 +334,11 @@ function createSshController({ sessions, files, profiles, history, getOwner, dia
     handle('terminal-resize', args => sessions.terminalResize(args));
     handle('terminal-focus', (args, event) => { shortcuts.set(args, event.sender); return {}; }, { offline: true });
     handle('history-list', args => readHistory(historyIdentity(args.sessionId)), { offline: true });
+    handle('history-favorite', async args => {
+      const identity = historyIdentity(args.sessionId);
+      await history.favorite(identity, args.id, args.favorite);
+      historyChanged(identity); return readHistory(identity);
+    });
     handle('history-remove', async args => {
       const identity = historyIdentity(args.sessionId); await history.remove(identity, args.id);
       historyWarnings.delete(identityKey(identity)); historyChanged(identity); return readHistory(identity);
@@ -436,6 +472,7 @@ function createSshController({ sessions, files, profiles, history, getOwner, dia
   async function dispose() {
     disposed = true;
     shortcuts.dispose();
+    stopNotifications();
     clearTimeout(timer); subscribed = false; statusSubscribed = false;
     for (const key of keys.values()) key.bytes.fill(0);
     keys.clear(); drafts.clear();
@@ -443,7 +480,7 @@ function createSshController({ sessions, files, profiles, history, getOwner, dia
     try { await files.dispose(); }
     finally { await sessions.dispose(); }
   }
-  return { register, publish, snapshot, recordShellCommand, needsQuitConfirmation, confirmQuit, reserveForMigration, dispose };
+  return { register, publish, outputReady, snapshot, recordShellCommand, needsQuitConfirmation, confirmQuit, reserveForMigration, dispose };
 }
 
 module.exports = { createSshController };

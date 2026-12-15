@@ -1,5 +1,5 @@
 import { tr, useLocale } from '../shared/i18n';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
@@ -126,12 +126,13 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
     void locale;
     const keyword = packageSearch.trim().toLowerCase();
     if (!keyword) return packageItems.slice(0, 80);
-    return packageItems
-      .filter(item => {
-        const values = [item.packageName, item.apkName, item.path].map(value => String(value || '').toLowerCase());
-        return values.some(value => value.includes(keyword));
-      })
-      .slice(0, 80);
+    const matches = [];
+    const includes = value => String(value || '').toLowerCase().includes(keyword);
+    for (const item of packageItems) {
+      if (includes(item.packageName) || includes(item.apkName) || includes(item.path)) matches.push(item);
+      if (matches.length === 80) break;
+    }
+    return matches;
   }, [packageItems, packageSearch, locale]);
 
   useEffect(() => {
@@ -292,11 +293,11 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
     }
   };
 
-  const selectPackage = (item) => {
+  const selectPackage = useCallback((item) => {
     setPackageName(item.packageName || '');
     setPackageSearch(item.packageName || '');
     setPackagePickerOpen(false);
-  };
+  }, []);
 
   const openPath = async (targetPath) => {
     if (!targetPath) return;
@@ -752,7 +753,7 @@ function DeviceSelect({ value, options, isDark, disabled, onChange }) {
   );
 }
 
-function PackageOption({ item, isDark, onSelect }) {
+const PackageOption = memo(function PackageOption({ item, isDark, onSelect }) {
   useLocale();
   return (
     <button
@@ -772,7 +773,7 @@ function PackageOption({ item, isDark, onSelect }) {
       </div>
     </button>
   );
-}
+});
 
 function findEnabledIndex(options, currentIndex, direction) {
   if (options.length === 0) return 0;

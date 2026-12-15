@@ -29,7 +29,8 @@ function register(ipcMain) {
         detail: tr("此主机尚未被信任，请与服务器管理员核对以下指纹。\n\n{0}\n{1}\n\n确认后会将指纹保存在本机；以后指纹变化将拒绝连接。", { 0: challenge.keyType, 1: challenge.fingerprint }),
         buttons: [tr("取消连接"), tr("指纹正确，信任并连接")], defaultId: 0, cancelId: 0, noLink: true });
       return result.response === 1 && !challenge.signal?.aborted;
-    }), onChange: () => controller?.publish(), onShellCommand: event => { void controller?.recordShellCommand(event); } });
+    }), onChange: () => controller?.publish(), onOutput: source => controller?.outputReady(source),
+    onShellCommand: event => { void controller?.recordShellCommand(event); } });
   analysisSessions = sessions;
   const watchedFileSessions = new Set();
   const files = createSshFiles({ getSftp: id => {

@@ -134,7 +134,7 @@ test('actual result explorer drills into the first failure; its AI and retest bu
   let cursor=0, initial;
   const component = runInNewContext(code + '\nTaskFailureExplorer',{
     jsx:createElement, React:{Fragment}, useLocale:()=>{}, tr:(s,args) => s.replace('{0}',args?.[0]),
-    TaskResultMatrix:'matrix',reviewMatrixTask,reviewSelection,
+    TaskResultMatrix:'matrix',SelectMenu:'select-menu',reviewMatrixTask,reviewSelection,
     useState(value) { const i=cursor++; if (!(i in states)) states[i]=value; return [states[i],next=>{ states[i]=next; }]; },
     useRef(value) { return states[cursor++] ??= {current:value}; },
     useEffectEvent:fn=>fn,useMemo:fn=>fn(), useEffect:fn=>{ initial ??= fn; },

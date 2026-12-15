@@ -1,5 +1,5 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
-import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
+import { memo, useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { confirmAppMessage } from '../shared/appMessageDialog';
 import {
   Activity,
@@ -149,10 +149,16 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
     onArtifactRequestHandled?.(request);
   }, [incomingArtifactRequest, items, loading, listReady, deleting, exporting, openingPackage, packageReview, onArtifactRequestHandled]);
 
+  const orderedItems = useMemo(() => {
+    // A partial size ordering can move targets. Filter first until the
+    // matching subset has sizes, otherwise reuse one order across queries.
+    if (sortOrder === 'size' && items.some(item => item.sizeBytes === undefined)) return null;
+    return sortArtifacts(items, sortOrder);
+  }, [items, sortOrder]);
   const filteredItems = useMemo(() => {
     void locale;
     const keyword = query.trim().toLowerCase();
-    const matches = items
+    const matches = (orderedItems || items)
       .filter(item => typeFilter === 'all' || item.type === typeFilter)
       .filter(item => {
         if (!keyword) return true;
@@ -165,9 +171,8 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
           item.reportPath
         ].some(value => String(value || '').toLowerCase().includes(keyword));
       });
-    // A partial size ordering can move the target beneath a pending click on every batch.
-    return sortArtifacts(matches, sortOrder === 'size' && matches.some(item => item.sizeBytes === undefined) ? 'newest' : sortOrder);
-  }, [items, query, typeFilter, sortOrder, locale]);
+    return orderedItems ? matches : sortArtifacts(matches, matches.some(item => item.sizeBytes === undefined) ? 'newest' : 'size');
+  }, [orderedItems, items, query, typeFilter, locale]);
 
   const selectedItems = useMemo(() => { void locale; return items.filter(item => selectedIds.has(item.id)); }, [items, selectedIds, locale]);
   const filteredIds = useMemo(() => { void locale; return filteredItems.map(item => item.id); }, [filteredItems, locale]);
@@ -198,13 +203,13 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
     });
   }, [items]);
 
-  const openPath = async (targetPath) => {
+  const openPath = useCallback(async (targetPath) => {
     if (!targetPath) return;
     const res = await window.electronAPI?.artifactOpenPath?.(targetPath);
     if (res && !res.ok) showToast?.(tr("打开失败：{0}", { 0: res.error || tr("未知错误") }));
-  };
+  }, [showToast]);
 
-  const exportEvidence = async (item) => {
+  const exportEvidence = useCallback(async (item) => {
     if (exporting || deleting) return;
     setExporting(item.id);
     setExportResult(null);
@@ -218,16 +223,16 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
     } finally {
       setExporting('');
     }
-  };
+  }, [exporting, deleting]);
 
-  const toggleItem = (id) => {
+  const toggleItem = useCallback((id) => {
     setSelectedIds(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const toggleFilteredSelection = () => {
     setSelectedIds(prev => {
@@ -240,7 +245,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
 
   const clearSelection = () => setSelectedIds(new Set());
 
-  const deleteArtifacts = async (ids, title) => {
+  const deleteArtifacts = useCallback(async (ids, title) => {
     const targetIds = Array.from(new Set(ids)).filter(Boolean);
     if (targetIds.length === 0 || deleting || exporting) return;
     const version = listVersion.current, wanted = new Set(targetIds);
@@ -296,7 +301,8 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
       return;
     }
     if (await confirmAppMessage({ type: 'warning', title: confirmOptions.title, message: confirmOptions.message, detail: `${confirmOptions.detail}\n\n${bullets.join('\n')}`, confirmLabel: confirmOptions.confirmLabel })) await runDelete();
-  };
+  }, [deleting, exporting, items, sizeToken, invalidateList, showToast, showConfirm]);
+  const deleteItem = useCallback(target => deleteArtifacts([target.id], tr("删除产物")), [deleteArtifacts]);
 
   return (
     <div className="space-y-5">
@@ -437,7 +443,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
                   exporting={exporting === item.id}
                   onExport={exportEvidence}
                   onToggleSelect={toggleItem}
-                  onDelete={(target) => deleteArtifacts([target.id], tr("删除产物"))}
+                  onDelete={deleteItem}
                   onOpenPath={openPath}
                   onPreview={setPreviewItem}
                   onOpenReproduction={onOpenReproduction}
@@ -455,7 +461,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   );
 }
 
-function ArtifactRow({ item, isDark, primaryClass, text, muted, selected, disabled, exporting, onExport, onToggleSelect, onDelete, onOpenPath, onPreview, onOpenReproduction, onOpenTaskRun }) {
+const ArtifactRow = memo(function ArtifactRow({ item, isDark, primaryClass, text, muted, selected, disabled, exporting, onExport, onToggleSelect, onDelete, onOpenPath, onPreview, onOpenReproduction, onOpenTaskRun }) {
   useLocale();
   const meta = TYPE_META[item.type] || TYPE_META.task;
   const Icon = meta.icon;
@@ -503,7 +509,7 @@ function ArtifactRow({ item, isDark, primaryClass, text, muted, selected, disabl
       </div>
     </div>
   );
-}
+});
 
 function Stat({ label, value, isDark }) {
   useLocale();

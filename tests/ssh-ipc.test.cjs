@@ -46,6 +46,41 @@ function fixture(t, { openDirectoryResult = '' } = {}) {
   const run = (name, args, event = { sender, senderFrame: mainFrame }) => handlers.get(`ssh:${name}`)(event, args);
   return { run, handlers, sender, mainFrame, owner, profiles, sessions, files, history, historyCalls, calls, state, transfers, dialogs, published, connectionStatuses, controller, answer: value => { response = value; } };
 }
+test('SSH output batches only PTY ids and does not refresh the workspace or background views',async t=>{
+  const h=fixture(t), notices=[];
+  h.sender.send=(channel,rows)=>notices.push([channel,rows]);
+  await h.run('subscribe',{active:true});
+  for(let n=0;n<200;n++) h.controller.outputReady({sessionId:'a',terminalId:'ta',content:'not-on-the-wire'});
+  h.controller.outputReady({sessionId:'b',terminalId:'tb'});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  assert.deepEqual(notices,[['ssh:terminal-output',[{sessionId:'a',terminalId:'ta'},{sessionId:'b',terminalId:'tb'}]]]);
+  assert.equal(h.published.length,0);
+  h.controller.outputReady({sessionId:'a',terminalId:'ta'});
+  await h.run('subscribe',{active:false});
+  h.controller.outputReady({sessionId:'b',terminalId:'tb'});
+  await new Promise(resolve=>setTimeout(resolve,35));
+  assert.equal(notices.length,1);
+});
+
+test('SSH favorite uses the session identity and never accepts a command from the renderer',async t=>{
+  const h=fixture(t);
+  h.history.favorite=(...args)=>h.historyCalls.push(args);
+  const result=await h.run('history-favorite',{sessionId:'a',host:'other',id:'entry-1',favorite:true,command:'ignored'});
+  assert.ok(result.success);
+  assert.deepEqual(h.historyCalls,[[{host:'host-a',port:22,username:'u'},'entry-1',true]]);
+  assert.equal(h.controller.snapshot().historyRevisions.a,1);
+});
+
+test('resubscribing wakes a reader even if the final bytes arrived just before the subscription',async t=>{
+  const h=fixture(t), delivered=[];
+  h.sender.send=(channel,items)=>delivered.push([channel,items]);
+  h.state[0].terminals[0].endOffset=40;
+  h.controller.outputReady({sessionId:'a',terminalId:'ta'});
+  await h.run('subscribe',{active:true});
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(delivered,[['ssh:terminal-output',[{sessionId:'a',terminalId:'ta'}]]]);
+});
+
 test('every SSH IPC rejects foreign windows and subframes before invoking any operation', async t => {
   const h = fixture(t);
   for (const [channel, handler] of h.handlers) {

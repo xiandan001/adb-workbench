@@ -9,7 +9,7 @@ import ApplicationPicker from './ApplicationPicker.jsx';
 export default function WorkbenchContextBar({ devices, activeDevice, deviceNames, onDeviceChange, packageName, onApplicationChange, theme, onEnvironment, listPlaceholder }) {
   useLocale();
   const dark = isDarkTheme(theme);
-  return <section aria-label={tr('当前工作目标')} className={`workbench-context-bar border ${dark ? 'border-[#3E4145] bg-[#2D2F33]' : 'border-slate-200 bg-white'} ${theme.text}`}>
+  return <section aria-label={tr('当前工作目标')} className="grid min-w-0 gap-2 pb-3">
     <div className="workbench-context-field"><label htmlFor="active-device" className={`text-xs font-medium ${theme.textMuted}`}>{tr('当前设备')}</label>
       <SelectMenu id="active-device" value={activeDevice?.id || ''} onChange={onDeviceChange} isDark={dark}
         placeholder={listPlaceholder || tr('尚未发现设备')} emptyText={listPlaceholder || tr('尚未发现设备')} className="workbench-active-device"

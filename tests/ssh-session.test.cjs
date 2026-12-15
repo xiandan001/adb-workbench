@@ -169,6 +169,30 @@ test('PTY resize validates bounds, preserves row/column order and remains sessio
   assert.equal(clients[0].channels[0].writes.length, 0);
 });
 
+test('typing and fitting the terminal keep live counters without workspace snapshots; channel failure still notifies', async t => {
+  const { service, clients, changes } = fixture(t, { behavior: { channel: { manualWrite: true } } });
+  const { sessionId } = await service.connect({ profileId: 'one' });
+  const state = () => service.snapshot().sessions[0].terminals[0];
+  const args = { sessionId, terminalId: state().id };
+  const channel = clients[0].channels[0];
+  changes.length = 0;
+  const pending = service.terminalWrite({ ...args, content: '中文' });
+  assert.equal(state().queuedBytes, 6);
+  channel.finishWrite();
+  assert.deepEqual(await pending, { bytes: 6 });
+  assert.equal(state().queuedBytes, 0);
+  assert.equal(state().txBytes, 6);
+  for (const cols of [102, 102, 112, 112]) {
+    assert.deepEqual(await service.terminalResize({ ...args, cols, rows: 26 }), { cols, rows: 26 });
+  }
+  assert.equal(state().cols, 112);
+  assert.equal(state().rows, 26);
+  assert.deepEqual(channel.windows, [[26,102,0,0], [26,112,0,0]]);
+  assert.equal(changes.length, 0);
+  channel.emit('error', new Error('closed'));
+  assert.equal(changes.at(-1).sessions[0].terminals[0].status, 'error');
+});
+
 test('terminal writes wait for callback and drain, keep FIFO and reject overflow before writing', async t => {
   const { service, clients } = fixture(t, { behavior: { channel: { backpressure: true, manualWrite: true } } });
   const { sessionId } = await service.connect({ profileId: 'one' });
@@ -338,12 +362,19 @@ test('terminal raw ring stays bounded and reports byte offsets with both session
   const { service, clients } = fixture(t);
   const { sessionId } = await service.connect({ profileId: 'one' });
   const terminalId = service.snapshot().sessions[0].terminals[0].id;
-  clients[0].channels[0].emit('data', Buffer.alloc(300 * 1024, 0x41));
+  const retained = 4 * 1024 * 1024;
+  clients[0].channels[0].emit('data', Buffer.alloc(retained + 44 * 1024, 0x41));
   const read = service.terminalRead({ sessionId, terminalId, offset: 0 });
   assert.equal(read.sessionId, sessionId); assert.equal(read.terminalId, terminalId);
   assert.equal(read.truncated, true);
   assert.equal(read.startOffset, 44 * 1024);
-  assert.equal(read.endOffset, 300 * 1024);
+  assert.equal(read.endOffset, retained + 44 * 1024);
   assert.equal(read.hex.length, 128 * 1024);
+  const binary = service.terminalRead({sessionId,terminalId,offset:0,binary:true});
+  assert.ok(binary.bytes instanceof Uint8Array);
+  assert.equal(binary.hex,undefined);
+  assert.equal(Buffer.from(binary.bytes).toString('hex'),read.hex);
+  binary.bytes[0] = 0;
+  assert.equal(service.terminalRead({sessionId,terminalId,offset:0,binary:true}).bytes[0],0x41);
   assert.throws(() => service.terminalRead({ sessionId, terminalId, offset: read.endOffset + 1 }), /位置/);
 });

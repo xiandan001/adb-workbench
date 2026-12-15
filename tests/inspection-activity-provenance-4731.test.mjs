@@ -24,7 +24,8 @@ function fixture() {
   const backend = vm.runInNewContext(`let lastTaskState=null;${[...backendFunctions.values()].join('\n')};({sendProgress,sendDone,publicInspectionTask,state:()=>lastTaskState})`,
     { sendToSender: (_task, channel, value) => events.push({ channel, value }) });
   const context = vm.createContext({ tr: value => value, ClipboardCheck: 'icon', Gauge: 'icon',
-    setTask: (key, value) => tasks.set(key, value), setDeviceOperationErrors: update => update({}) });
+    setTask: (key, value) => tasks.set(key, value),
+    showDeviceOperationError: deviceId => assert.equal(deviceId, task.deviceId) });
   vm.runInContext([...appFunctions.values()].join('\n'), context);
   const progress = vm.runInContext(`(${callbacks.get('onInspectionProgress')})`, context), done = vm.runInContext(`(${callbacks.get('onInspectionDone')})`, context);
   backend.sendProgress(task, { id: 'step', label: 'Read-only fixture' }, 0, 1, 'success', { ok: true }); progress(events.at(-1).value);

@@ -35,14 +35,29 @@
         target = { x: target.x, y: target.y, width: target.width, height: target.height };
       }
       const sources = []; const targets = []; const segments = [];
-      function line(x1, y1, x2, y2, spacing = 9) {
-        segments.push([x1, y1, x2, y2]);
+      function sampleLine(x1, y1, x2, y2, spacing) {
         const count = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / spacing));
         for (let i = 0; i < count; i++) targets.push({ x: x1 + (x2 - x1) * i / count, y: y1 + (y2 - y1) * i / count });
       }
+      function line(x1, y1, x2, y2, spacing = 9) {
+        segments.push([x1, y1, x2, y2]);
+        sampleLine(x1, y1, x2, y2, spacing);
+      }
       const box = (x, y, w, h, spacing = 12) => { line(x, y, x + w, y, spacing); line(x + w, y, x + w, y + h, spacing); line(x + w, y + h, x, y + h, spacing); line(x, y + h, x, y, spacing); };
       const x = target.x; const y = target.y; const w = target.width; const h = target.height; const sidebar = Math.min(230, w * .18);
-      box(x, y, w, h, 10); line(x + sidebar, y, x + sidebar, y + h, 10); line(x + sidebar, y + 74, x + w, y + 74, 11);
+      // Use the same DIP radius for the outline and the particle destinations.
+      // A sprite at a square vertex would remain visible beyond the rounded arc.
+      const radius = Math.min(8, w / 2, h / 2);
+      const inset = radius * (1 - Math.SQRT1_2);
+      sampleLine(x + radius, y, x + w - radius, y, 10);
+      targets.push({ x: x + w - inset, y: y + inset });
+      sampleLine(x + w, y + radius, x + w, y + h - radius, 10);
+      targets.push({ x: x + w - inset, y: y + h - inset });
+      sampleLine(x + w - radius, y + h, x + radius, y + h, 10);
+      targets.push({ x: x + inset, y: y + h - inset });
+      sampleLine(x, y + h - radius, x, y + radius, 10);
+      targets.push({ x: x + inset, y: y + inset });
+      line(x + sidebar, y, x + sidebar, y + h, 10); line(x + sidebar, y + 74, x + w, y + 74, 11);
       for (let row = 0; row < 7; row++) line(x + 32, y + 112 + row * Math.min(62, h / 10), x + sidebar - 30, y + 112 + row * Math.min(62, h / 10), 8);
       const content = x + sidebar + 26; const contentWidth = w - sidebar - 52;
       box(content, y + 98, contentWidth, 42); box(content, y + 158, contentWidth, 48);
@@ -80,7 +95,7 @@
         try {
           if (startTime === undefined) startTime = time;
           const elapsed = time - startTime; const progress = Math.min(1, Math.max(0, (elapsed - holdExtraMs - 180) / morphMs)); const t = ease(progress);
-          // Keep a quiet final wireframe until the native owner has painted and cross-faded in.
+          // The wireframe fades over the fully painted native window.
           const endFade = Math.max(bridge ? .3 : 0, 1 - Math.max(0, elapsed - endFadeAt) / 220);
           context.clearRect(0, 0, width, height);
           if (elapsed < holdExtraMs + 230) {
@@ -89,7 +104,10 @@
           }
           if (progress > .52) {
             context.save(); context.globalAlpha = Math.min(.32, (progress - .52) * .8) * endFade; context.strokeStyle = '#47e8c6'; context.lineWidth = 1;
-            context.beginPath(); for (const segment of segments) { context.moveTo(segment[0], segment[1]); context.lineTo(segment[2], segment[3]); } context.stroke(); context.restore();
+            context.beginPath();
+            context.roundRect(x, y, w, h, radius);
+            for (const segment of segments) { context.moveTo(segment[0], segment[1]); context.lineTo(segment[2], segment[3]); }
+            context.stroke(); context.restore();
           }
           for (const particle of elapsed >= holdExtraMs ? particles : []) {
             const inverse = 1 - t; const ripple = Math.sin(progress * Math.PI) * 20;

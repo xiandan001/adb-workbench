@@ -46,10 +46,11 @@ function createTransfers({ acquire, emit, reserveMutation }) {
   const jobs = new Map(); const queue = []; let running = 0; let disposed = false;
   const canClear = job => job.settled === true && finalStates.has(job.status) && !job.retrying && !job.committing;
   function view(job) {
+    const elapsed = (job.ended || Date.now()) - job.started;
+    const speed = job.started && elapsed > 0 ? Math.round(Math.max(0, job.bytes - job.resumedBytes) * 1000 / elapsed) : 0;
     return { id: job.id, sessionId: job.sessionId, direction: job.direction, source: job.sources.join('\n'), target: job.destination, bytes: job.bytes, total: job.total, status: job.status,
-      canClear: canClear(job),
-      speed: job.started ? Math.round(job.bytes * 1000 / Math.max(1, Date.now() - job.started)) : 0,
-      ...(job.error ? { error: job.error, errorCode: job.errorCode } : {}), ...(job.conflicts?.length ? { conflicts: [...job.conflicts] } : {}), completedFiles: [...job.completed.values()].filter(item => item.hash).length };
+      canClear: canClear(job), speed, completedFiles: job.completedFiles, totalFiles: job.totalFiles,
+      ...(job.error ? { error: job.error, errorCode: job.errorCode } : {}), ...(job.conflicts?.length ? { conflicts: [...job.conflicts] } : {}) };
   }
   function changed(job, force = false) {
     if (jobs.get(job.id) !== job) return;
@@ -104,6 +105,7 @@ function createTransfers({ acquire, emit, reserveMutation }) {
       }
     }
     job.total = items.reduce((sum, item) => sum + (item.type === 'file' ? item.sourceMeta.size : 0), 0);
+    job.totalFiles = items.filter(item => item.type === 'file').length;
     if (!Number.isSafeInteger(job.total)) throw policy.fail('SFTP_SIZE_INVALID', tr("传输文件大小无效"));
     job.conflicts = [];
     for (const item of items) {
@@ -161,7 +163,7 @@ function createTransfers({ acquire, emit, reserveMutation }) {
       const commitCtx = await acquire(job.sessionId);
       ctx.guard(); job.committing = true;
       try {
-        await io.commitTemporary(commitCtx, temporary, item.target, Boolean(latest)); created = false;
+        await io.commitTemporary(commitCtx, temporary, item.target, Boolean(latest)); created = false; job.remoteChanged = true;
         if ((await io.fingerprint(commitCtx, item.target)).hash !== expected) throw policy.fail('SFTP_VERIFY_FAILED', tr("提交后远端内容已变化，请检查目标文件"));
         job.completed.set(item.target, { hash: expected, size: item.sourceMeta.size });
       }
@@ -181,13 +183,13 @@ function createTransfers({ acquire, emit, reserveMutation }) {
     const before = await io.noLinkPath(ctx, item.source);
     if (!policy.sameMetadata(policy.metadata(before), item.sourceMeta)) throw policy.fail('SFTP_CONFLICT', tr("下载源文件已变化，请新建传输"));
     await safeLocal(job.destination, path.dirname(item.target)); ctx.guard();
-    const temporary = path.join(path.dirname(item.target), `.adb-workbench-${randomUUID()}.tmp`); let local; let remote; let created = false; let committed = false;
+    const temporary = path.join(path.dirname(item.target), `.adb-workbench-${randomUUID()}.tmp`); let local; let remote; let created = false;
     const hash = createHash('sha256');
     try {
       local = await fs.open(temporary, 'wx', 0o600); created = true; ctx.guard();
       remote = await io.call(ctx, 'open', item.source, 'r');
       const initial = await io.call(ctx, 'fstat', remote);
-      if (!policy.sameMetadata(policy.metadata(initial), item.sourceMeta)) throw policy.fail('SFTP_CONFLICT', tr("下载源文件已变化"));
+      if (!policy.matchesOpenFile(item.source, before, initial)) throw policy.fail('SFTP_CONFLICT', tr("下载源文件已变化"));
       const buffer = Buffer.alloc(policy.CHUNK_BYTES); let offset = 0;
       while (offset < item.sourceMeta.size) {
         const [count] = await io.call(ctx, 'read', remote, buffer, 0, Math.min(buffer.length, item.sourceMeta.size - offset), offset);
@@ -197,33 +199,34 @@ function createTransfers({ acquire, emit, reserveMutation }) {
         hash.update(buffer.subarray(0, count)); offset += count; job.bytes += count; changed(job);
       }
       const after = await io.call(ctx, 'fstat', remote);
-      if (!policy.sameMetadata(policy.metadata(after), item.sourceMeta)) throw policy.fail('SFTP_CONFLICT', tr("下载期间远端文件已变化，未提交"));
+      if (!policy.sameMetadata(policy.metadata(after), policy.metadata(initial))) throw policy.fail('SFTP_CONFLICT', tr("下载期间远端文件已变化，未提交"));
       await io.call(ctx, 'close', remote); remote = null;
       await local.sync(); await local.close(); local = null; const expected = hash.digest('hex');
-      if ((await io.fingerprint(ctx, item.source)).hash !== expected) throw policy.fail('SFTP_CONFLICT', tr("下载期间远端内容已变化，未提交"));
+      const proof = await io.fingerprint(ctx, item.source);
+      if (!policy.sameMetadata(policy.metadata(proof.stat), item.sourceMeta) || proof.hash !== expected) throw policy.fail('SFTP_CONFLICT', tr("下载期间远端内容已变化，未提交"));
       const existing = await safeLocal(job.destination, item.target, { missing: true }); ctx.guard();
       if (Boolean(existing) !== Boolean(item.existing) || (existing && (!sameLocal(localMetadata(existing), item.existing) || (await localFingerprint(item.target, ctx.guard)).hash !== item.existingHash))) throw policy.fail('SFTP_CONFLICT', tr("本地目标文件已变化，未覆盖"));
       job.committing = true;
       try {
         if (existing) await fs.rename(temporary, item.target);
         else { await fs.link(temporary, item.target); await fs.unlink(temporary); }
-        created = false; committed = true;
+        created = false;
       } finally { job.committing = false; }
       job.completed.set(item.target, { hash: expected, size: item.sourceMeta.size });
     } finally {
       if (remote) await io.cleanupCall(ctx.sftp, 'close', remote);
       if (local) await local.close();
       if (created) await fs.unlink(temporary).catch(() => {});
-      if (committed) emit({ type: 'files-changed', sessionId: job.sessionId, path: path.posix.dirname(item.source) });
     }
   }
 
   async function execute(job) {
-    job.status = 'planning'; job.started = Date.now(); changed(job, true);
+    job.status = 'planning'; job.started = null; job.ended = null; job.remoteChanged = false; changed(job, true);
     try {
       const ctx = await acquire(job.sessionId, () => guard(job));
       const plan = await buildPlan(job, ctx); ctx.guard();
-      job.bytes = [...job.completed.values()].reduce((sum, item) => sum + (item.size || 0), 0); job.status = 'running'; changed(job, true);
+      job.bytes = [...job.completed.values()].reduce((sum, item) => sum + (item.size || 0), 0);
+      job.resumedBytes = job.bytes; job.started = Date.now(); job.status = 'running'; changed(job, true);
       for (const item of plan) {
         ctx.guard(); if (item.skip) continue;
         if (item.type === 'directory') {
@@ -233,7 +236,7 @@ function createTransfers({ acquire, emit, reserveMutation }) {
             const parent = await io.noLinkPath(ctx, path.posix.dirname(item.target));
             if (policy.typeOf(parent) !== 'directory') throw policy.fail('SFTP_REMOTE_LINK', tr("远端目标目录已变化"));
             const existing = await io.maybeStat(ctx, item.target);
-            if (!existing) { await io.call(ctx, 'mkdir', item.target, { mode: 0o755 }); job.createdDirectories.add(item.target); }
+            if (!existing) { await io.call(ctx, 'mkdir', item.target, { mode: 0o755 }); job.remoteChanged = true; job.createdDirectories.add(item.target); }
             else if (policy.typeOf(existing) !== 'directory') throw policy.fail('SFTP_CONFLICT', tr("远端目标目录已变化"));
           } else {
             const existing = await safeLocal(job.destination, item.target, { missing: true });
@@ -244,13 +247,17 @@ function createTransfers({ acquire, emit, reserveMutation }) {
           } finally { release(); }
         } else if (job.direction === 'upload') await upload(job, ctx, item);
         else await download(job, ctx, item);
+        if (item.type === 'file') job.completedFiles++;
       }
       ctx.guard(); job.status = 'completed'; job.bytes = job.total;
-      emit({ type: 'files-changed', sessionId: job.sessionId, path: job.direction === 'upload' ? job.destination : path.posix.dirname(job.sources[0]) });
     } catch (error) {
       job.status = job.cancelled || error.code === 'SFTP_CANCELLED' || error.code === 'SFTP_SESSION_CLOSED' ? 'cancelled' : error.code === 'SFTP_CONFLICT_CONFIRM' ? 'conflict' : 'failed';
       job.error = error.message; job.errorCode = error.code;
-    } finally { changed(job, true); }
+    } finally {
+      job.ended = Date.now();
+      if (job.remoteChanged) emit({ type:'files-changed', sessionId:job.sessionId, path:job.destination });
+      changed(job, true);
+    }
   }
   function pump() {
     while (running < 2 && queue.length) {
@@ -282,7 +289,7 @@ function createTransfers({ acquire, emit, reserveMutation }) {
     if ([...jobs.values()].filter(job => !finalStates.has(job.status)).length >= 20) throw policy.fail('SFTP_TRANSFER_LIMIT', tr("等待传输的任务过多，请等待部分完成"));
     for (const [id, existing] of jobs) if (jobs.size >= 100 && canClear(existing)) jobs.delete(id);
     const id = randomUUID();
-    const job = { id, sessionId, direction, sources: selected, destination: target, overwrite, bytes: 0, total: 0, status: 'queued', completed: new Map(), createdDirectories: new Set(), lastEvent: 0, cancelled: false };
+    const job = { id, sessionId, direction, sources: selected, destination: target, overwrite, bytes: 0, total: 0, completedFiles: 0, totalFiles: 0, resumedBytes: 0, status: 'queued', completed: new Map(), createdDirectories: new Set(), lastEvent: 0, cancelled: false };
     jobs.set(id, job); enqueue(job); return { transferId: id };
   }
   async function cancelTransfer({ transferId } = {}) {

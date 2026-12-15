@@ -5,9 +5,11 @@ const { createSshShellIntegration } = require('./ssh-shell-integration.cjs');
 const MAX_INPUT_BYTES = 64 * 1024;
 const MAX_QUEUE_ITEMS = 256;
 
-function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCurrent, onChange, onShellCommand = () => {}, writeTimeoutMs = 10000 }) {
-  const output = createSerialTerminalBuffer();
+const SSH_OUTPUT_LIMIT = 4 * 1024 * 1024;
+function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCurrent, onChange, onOutput = onChange, onShellCommand = () => {}, writeTimeoutMs = 10000 }) {
+  const output = createSerialTerminalBuffer({ maxBytes: SSH_OUTPUT_LIMIT, initialBytes: 64 * 1024 });
   output.reset(sessionId);
+  const readable = () => onOutput({sessionId,terminalId});
   const queue = [];
   let channel = null;
   let current = null;
@@ -31,7 +33,7 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
   const integration = createSshShellIntegration({
     onData: bytes => {
       outputBytes = output.append(bytes);
-      while (shellMarkers.length && shellMarkers[0].offset < Math.max(0, outputBytes - 256 * 1024)) shellMarkers.shift();
+      while (shellMarkers.length && shellMarkers[0].offset < Math.max(0, outputBytes - SSH_OUTPUT_LIMIT)) shellMarkers.shift();
     },
     onMarker: marker => {
       if (marker.kind === 'prompt') promptOffset = outputBytes;
@@ -42,6 +44,7 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
     onChange: state => {
       if (integrationWait && state.status === 'ready' && state.phase === 'prompt') settleIntegration();
       else if (integrationWait && ['error', 'unsupported'].includes(state.status)) settleIntegration(sshError('SSH_SHELL_INTEGRATION_FAILED', state.error));
+      readable();
       onChange();
     }
   });
@@ -53,7 +56,7 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
 
   function snapshot() {
     return { id: terminalId, title, status, error, cols, rows, rxBytes, txBytes, queuedBytes,
-      startOffset: Math.max(0, outputBytes - 256 * 1024), endOffset: outputBytes, exitCode, exitSignal, shellIntegration: shellState() };
+      startOffset: Math.max(0, outputBytes - SSH_OUTPUT_LIMIT), endOffset: outputBytes, exitCode, exitSignal, shellIntegration: shellState() };
   }
 
   function failQueue(failure) {
@@ -82,12 +85,14 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
     failQueue(sshError('SSH_TERMINAL_CLOSED', tr("SSH 终端已关闭，未写入输入已取消")));
     detach();
     closeChannel(channel);
+    readable();
     onChange();
   }
 
   function failOpen() {
     status = 'error';
     error = tr("无法打开 SSH 终端；仍可使用文件功能");
+    readable();
     onChange();
   }
 
@@ -98,7 +103,7 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
       if (status !== 'ready') return;
       if (!Buffer.isBuffer(value) && !ArrayBuffer.isView(value)) return;
       const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-      integration.feed(bytes); rxBytes += bytes.length; onChange();
+      integration.feed(bytes); rxBytes += bytes.length; readable();
     };
     const failed = () => close(sshError('SSH_TERMINAL_FAILED', tr("SSH 终端通道已中断")));
     const closed = () => close();
@@ -117,10 +122,10 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
     status = 'ready'; onChange();
   }
 
-  function read({ offset }) {
+  function read({ offset, binary }) {
     try {
-      const result = output.read({ sessionId, offset });
-      return { ...result, terminalId, shellIntegration: shellState(), shellMarkers: shellMarkers.filter(marker => marker.offset >= Math.max(offset, result.startOffset) && marker.offset <= result.nextOffset) };
+      const result = output.read({ sessionId, offset, binary: binary === true });
+      return { ...result, terminalId, ended: status === 'closed' || status === 'error', shellIntegration: shellState(), shellMarkers: shellMarkers.filter(marker => marker.offset >= Math.max(offset, result.startOffset) && marker.offset <= result.nextOffset) };
     }
     catch { throw sshError('SSH_TERMINAL_OFFSET_INVALID', tr("SSH 终端读取位置无效，请重新同步")); }
   }
@@ -134,7 +139,7 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
       if (item.settled || !item.returned || !item.callbackDone || (item.needsDrain && !item.drained)) return;
       txBytes += item.bytes.length;
       finishItem(item, null, { bytes: item.bytes.length });
-      current = null; onChange(); queueMicrotask(pump);
+      current = null; queueMicrotask(pump);
     };
     channel.on('drain', item.onDrain);
     item.timer = setTimeout(() => close(sshError('SSH_WRITE_UNKNOWN', tr("SSH 终端写入超时，发送结果无法确认；未写入输入不会重播"))), writeTimeoutMs);
@@ -161,7 +166,9 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
       if (queuedItems >= MAX_QUEUE_ITEMS || queuedBytes + bytes.length > MAX_INPUT_BYTES) throw sshError('SSH_TERMINAL_BACKPRESSURE', tr("SSH 终端发送队列已满，请稍候；本次输入尚未接受"));
       const item = { bytes, settled: false, started: false, returned: false, callbackDone: false, drained: false };
       const promise = new Promise((resolve, reject) => { item.resolve = resolve; item.reject = reject; });
-      queue.push(item); queuedBytes += bytes.length; queuedItems++; onChange(); pump();
+      // The writer gets its own acknowledgement. Keep live queue/counter data
+      // in snapshot(), without broadcasting the entire workspace per key.
+      queue.push(item); queuedBytes += bytes.length; queuedItems++; pump();
       return promise;
     } catch (failure) { return Promise.reject(failure); }
   }
@@ -170,9 +177,10 @@ function createSshTerminal({ sessionId, terminalId, title, cols, rows, assertCur
     assertCurrent();
     const next = terminalSize(size);
     if (status !== 'ready') throw sshError('SSH_TERMINAL_NOT_READY', tr("SSH 终端尚未就绪或已经关闭"));
+    if (cols === next.cols && rows === next.rows) return { cols, rows };
     try { channel.setWindow(next.rows, next.cols, 0, 0); }
     catch { throw sshError('SSH_TERMINAL_RESIZE_FAILED', tr("SSH 终端尺寸调整失败")); }
-    cols = next.cols; rows = next.rows; onChange();
+    cols = next.cols; rows = next.rows;
     return { cols, rows };
   }
 

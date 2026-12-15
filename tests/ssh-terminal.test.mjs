@@ -74,6 +74,28 @@ function scheduler() {
     next: () => { const [key, job] = jobs.entries().next().value; jobs.delete(key); job.fn(); return job.delay; },
     delays: () => [...jobs.values()].map(job => job.delay), size: () => jobs.size };
 }
+test('event reader wakes only for its own terminal, drains the final bytes and stops polling closed channels', async () => {
+  const clock = scheduler(), received = [];
+  let wake, calls = 0, ended = false;
+  const api = {
+    onSshTerminalOutput(callback) { wake = callback; return () => { wake = null; }; },
+    async sshTerminalRead({ offset }) {
+      calls++;
+      const all = ended ? 'ab' : calls > 1 ? 'a' : '';
+      return { ...packet(''), bytes: new TextEncoder().encode(all.slice(offset)), endOffset:all.length, nextOffset:all.length, ended };
+    }
+  };
+  const reader = createSshTerminalReader({ sessionId:'s', terminalId:'t', api, ...clock, write:bytes=>received.push(...bytes) });
+  reader.start(); await tick();
+  assert.equal(typeof wake, 'function');
+  assert.ok(clock.delays()[0] >= 3000);
+  wake([{sessionId:'other',terminalId:'t'}]); await tick(); assert.equal(calls,1);
+  wake([{sessionId:'s',terminalId:'t'}]); await tick(); assert.equal(calls,2);
+  reader.pause(); assert.equal(wake,null); assert.equal(clock.size(),0);
+  ended=true; reader.start(); await tick();
+  assert.equal(clock.size(),0); assert.deepEqual(received,[97,98]); assert.equal(wake,null);
+  reader.dispose();
+});
 test('SSH reader polls active output at 16ms, backs idle reads off to 100ms and resets on activity', async () => {
   const clock = scheduler(); let output = ''; const received = [];
   const reader = createSshTerminalReader({ sessionId: 's', terminalId: 't', ...clock,

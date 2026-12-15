@@ -1,6 +1,7 @@
 const { tr } = require('./localization.cjs');
 const { supportedLocales } = require('../locales/locale-config.json');
 const { storedConnectionHistoryLimit } = require('./membership-limits.json');
+const cursorSpec = require('./ui-cursor-spec.json');
 const { normalizeSession } = require('./log-sessions.cjs');
 const { normalizeOnboardingState } = require('./task-center-onboarding-state.cjs');
 const { normalizeDeviceShortcuts, normalizeDeviceShortcutOverrides } = require('./device-shortcuts-policy.cjs');
@@ -17,7 +18,7 @@ const PORTABLE_PREF_KEYS = Object.freeze([
   'logFilterPresets.v1', 'adb-workbench.task-center.draft.v1', 'packageSearchVisible',
   'deviceNames', 'currentTheme', 'scrcpySettings', SHORTCUTS_KEY, 'adb-workbench.harmony-device-shortcuts.v1', DEVICE_SHORTCUTS_KEY, 'adb-workbench.pinned-devices.v1',
   'adb-workbench.serial-preferences.v1', 'adb-workbench.serial-terminal-style.v1', 'adb-workbench.ui-motion.v1',
-  UI_WORKSPACE_KEY, SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY, ...UX_METADATA_KEYS, LOG_VIEW_PREFS_KEY, RS232_PROTOCOL_PREFS_KEY
+  cursorSpec.key, UI_WORKSPACE_KEY, SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY, ...UX_METADATA_KEYS, LOG_VIEW_PREFS_KEY, RS232_PROTOCOL_PREFS_KEY
 ]);
 const FILES = new Set([
   'settings.json', 'customThemes.json', 'connection_history.json', 'terminal_command_history.json', 'hdc_terminal_command_history.json',
@@ -183,6 +184,7 @@ function normalizePreference(key, raw) {
   if (key === DEVICE_SHORTCUTS_KEY && Buffer.byteLength(raw, 'utf8') > maxDeviceOverrideBytes) invalid(tr('设备独立快捷配置超过存储上限'));
   if (key === 'adb-workbench.serial-terminal-style.v1' && raw.length > 64) invalid(tr("串口终端样式数据过长"));
   if (key === 'adb-workbench.ui-motion.v1' && raw.length > 256) invalid(tr("启动与动效偏好数据过长"));
+  if (key === cursorSpec.key && raw.length > 64) invalid(tr('本地偏好数据无效'));
   if ([SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY].includes(key) && Buffer.byteLength(raw, 'utf8') > 16384) invalid(tr('连接与采证偏好数据异常，原内容已保留。'));
   if (key === UI_WORKSPACE_KEY && Buffer.byteLength(raw, 'utf8') > 128 * 1024) invalid(tr('界面现场设置无效，原数据已保留。'));
   if (key === 'currentTheme') {
@@ -199,6 +201,7 @@ function normalizePreference(key, raw) {
   if (key === SSH_CONNECTION_MEMORY_KEY) value = normalizeSshConnectionMemory(value);
   if (key === REPRODUCTION_CONFIG_KEY) value = normalizeReproductionConfig(value);
   if (key === 'adb-workbench.serial-terminal-style.v1' && !['current', 'classic'].includes(value)) invalid(tr("串口终端样式"));
+  if (key === cursorSpec.key && !cursorSpec.ids.includes(value)) invalid(tr('本地偏好数据无效'));
   if (key === 'adb-workbench.ui-motion.v1' && (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).sort().join(',') !== 'reducedMotion,startupAnimation,version' || value.version !== 1
     || typeof value.reducedMotion !== 'boolean' || typeof value.startupAnimation !== 'boolean')) invalid(tr("启动与动效偏好"));

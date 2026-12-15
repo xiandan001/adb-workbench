@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Check, Circle, CircleX, Clock, Image, Minus, SkipForward } from 'lucide-react';
-import { tr } from '../shared/i18n';
+import { tr, useLocale } from '../shared/i18n';
+import SelectMenu from './SelectMenu.jsx';
 import { buildTaskResultMatrix, buildTaskStepEvidenceReference, taskStepLogs } from '../shared/taskResultMatrix.js';
 import { getTaskStatusLabel } from '../shared/taskCenterWorkspace.js';
 
@@ -16,8 +17,16 @@ const statusView = {
   unknown: [() => tr('未知状态'), Circle, 'bg-slate-400/10'],
 };
 
-function stepLabel(column) {
-  return column.label ? tr(column.label) : column.index === null ? tr('执行步骤') : tr('步骤 {0}', { 0: column.index + 1 });
+function stepLabel(column, task) {
+  if (!column.label) return column.index === null ? tr('执行步骤') : tr('步骤 {0}', { 0: column.index + 1 });
+  // Saved labels are user data. Translate only unchanged built-in smoke steps.
+  if (task.scriptId === 'default-smoke-test') {
+    const step = task.scriptSteps?.[column.index];
+    if (step?.id === 'model' && step.type === 'shell' && column.label === tr('读取设备型号', {}, 'zh-CN')) return tr('读取设备型号');
+    if (step?.id === 'screenshot' && step.type === 'screenshot' && column.label === tr('保存当前截图', {}, 'zh-CN')) return tr('保存当前截图');
+    if (step?.id === 'perf' && step.type === 'perfSnapshot' && column.label === tr('采集性能快照', {}, 'zh-CN')) return tr('采集性能快照');
+  }
+  return column.label;
 }
 
 function StepEvidence({ task, row, cell, roundIndex, isDark, muted, onOpenPath }) {
@@ -47,7 +56,7 @@ function StepEvidence({ task, row, cell, roundIndex, isDark, muted, onOpenPath }
   return (
     <section aria-label={tr('步骤证据')} className="min-w-0 rounded-xl border border-current/10 bg-slate-400/5 p-3.5 text-sm">
       <header className="pb-2" aria-live="polite">
-        <h5 className="font-semibold break-words">{stepLabel(column)} · {statusLabel}</h5>
+        <h5 className="font-semibold break-words">{stepLabel(column, task)} · {statusLabel}</h5>
         <p className={`mt-0.5 break-all font-mono text-xs ${muted}`}>{row.label}</p>
       </header>
       {!step ? <p className={`text-xs ${muted}`}>{tr('此单元格没有可查看的步骤证据。')}</p> : <div className="space-y-3">
@@ -81,6 +90,7 @@ function StepEvidence({ task, row, cell, roundIndex, isDark, muted, onOpenPath }
 }
 
 export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firstFailure = null, review, onRound, renderEvidence }) {
+  const locale = useLocale();
   const title = useId();
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const [requestedRound, setRequestedRound] = useState(null);
@@ -88,6 +98,10 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
   const activeSelection = selected ?? (requestedRound === null ? firstFailure : null);
   const effectiveRound = requestedRound ?? review?.round ?? firstFailure?.roundIndex ?? null;
   const matrix = useMemo(() => buildTaskResultMatrix(task, { onlyAbnormal, requestedRound: effectiveRound }), [task, onlyAbnormal, effectiveRound]);
+  const roundOptions = useMemo(() => {
+    void locale;
+    return matrix.rounds.map(value => ({ value, label: tr('第 {0} 轮', { 0: value }) }));
+  }, [matrix.rounds, locale]);
   const activeRow = activeSelection?.roundIndex === matrix.roundIndex ? matrix.rows.find(row => row.key === activeSelection?.row) : null;
   const activeCell = activeRow?.cells.find(cell => cell.column.key === activeSelection.column && (!onlyAbnormal || cell.abnormal));
   const stickyBackground = isDark ? 'bg-[#202124]' : 'bg-white';
@@ -96,12 +110,11 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 id={title} className="font-semibold">{tr('多设备结果矩阵')}</h4>
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          {matrix.rounds.length > 0 && <label className="inline-flex items-center gap-2">
+          {matrix.rounds.length > 0 && <div className="inline-flex items-center gap-2">
             <span>{tr('压测轮次')}</span>
-            <select value={matrix.roundIndex} onChange={event => (onRound || setRequestedRound)(Number(event.target.value))} className={`rounded-md border border-current/15 p-1.5 ${stickyBackground}`}>
-              {matrix.rounds.map(round => <option key={round} value={round}>{tr('第 {0} 轮', { 0: round })}</option>)}
-            </select>
-          </label>}
+            <SelectMenu ariaLabel={tr('压测轮次')} compact isDark={isDark} className="w-36"
+              value={matrix.roundIndex} options={roundOptions} onChange={onRound || setRequestedRound} />
+          </div>}
           <label className="inline-flex min-h-8 items-center gap-1.5">
             <input type="checkbox" checked={onlyAbnormal} onChange={event => setOnlyAbnormal(event.target.checked)} className="size-3.5 accent-emerald-500" />{tr('仅异常')}
           </label>
@@ -111,7 +124,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs">
           <CircleX size={14} className="text-red-500" aria-hidden="true" />
           <span className="font-semibold">{tr('首个失败步骤')}</span>
-          <span className="break-all">{stepLabel(activeCell.column)} · {activeRow.label}</span>
+          <span className="break-all">{stepLabel(activeCell.column, task)} · {activeRow.label}</span>
         </div>
       )}
       {matrix.rows.length > 0 && matrix.columns.length > 0 ? (
@@ -122,7 +135,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
                 <tr>
                   <th scope="col" className={`sticky left-0 top-0 z-20 min-w-28 border-b border-r border-current/10 p-2.5 ${stickyBackground}`}>{tr('运行设备')}</th>
                   {matrix.columns.map(column => <th key={column.key} scope="col" className={`sticky top-0 z-10 min-w-24 max-w-44 border-b border-current/10 p-2.5 align-bottom break-words ${stickyBackground}`}>
-                    {column.label && column.index !== null && <span className={`mr-1 font-mono ${muted}`}>{column.index + 1}</span>}{stepLabel(column)}
+                    {column.label && column.index !== null && <span className={`mr-1 font-mono ${muted}`}>{column.index + 1}</span>}{stepLabel(column, task)}
                   </th>)}
                 </tr>
               </thead>
@@ -138,7 +151,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
                     const pressed = matrix.roundIndex === activeSelection?.roundIndex && activeSelection?.row === row.key && activeSelection?.column === cell.column.key;
                     return <td key={cell.column.key} className="border-b border-current/10 p-1.5">
                       {onlyAbnormal && !cell.abnormal ? <span aria-label={tr('已隐藏正常结果')} className={`block text-center ${muted}`}>—</span>
-                        : <button type="button" aria-label={`${row.label} · ${stepLabel(cell.column)} · ${status}`}
+                        : <button type="button" aria-label={`${row.label} · ${stepLabel(cell.column, task)} · ${status}`}
                           aria-pressed={pressed} onClick={() => setSelected({ row: row.key, column: cell.column.key, roundIndex: matrix.roundIndex })}
                           className={`inline-flex min-h-9 w-full items-center justify-center gap-1 rounded-md px-2 font-medium hover:ring-1 hover:ring-current focus-visible:outline focus-visible:outline-emerald-500 ${background} ${isDark ? dark : light} ${pressed ? 'ring-1 ring-emerald-500' : ''}`}><Icon size={13} aria-hidden="true" />{status}</button>}
                     </td>;

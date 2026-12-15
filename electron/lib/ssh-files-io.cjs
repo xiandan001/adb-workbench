@@ -1,7 +1,7 @@
 const { tr } = require('./localization.cjs');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
-const { CHUNK_BYTES, MAX_ENTRIES, MAX_DEPTH, fail, remotePath, remoteName, typeOf, metadata, sameMetadata, isMissing } = require('./ssh-files-policy.cjs');
+const { CHUNK_BYTES, MAX_ENTRIES, MAX_DEPTH, fail, remotePath, remoteName, typeOf, metadata, sameMetadata, matchesOpenFile, isMissing } = require('./ssh-files-policy.cjs');
 
 function cleanupCall(sftp, method, ...args) {
   return new Promise(resolve => {
@@ -72,7 +72,7 @@ async function fingerprint(ctx, p, maxBytes = Infinity) {
   const handle = await call(ctx, 'open', p, 'r'); const hash = createHash('sha256'); let offset = 0;
   try {
     const initial = await call(ctx, 'fstat', handle);
-    if (!sameMetadata(metadata(stat), metadata(initial))) throw fail('SFTP_CONFLICT', tr("远端文件已变化，请重新打开"));
+    if (!matchesOpenFile(p, stat, initial)) throw fail('SFTP_CONFLICT', tr("远端文件已变化，请重新打开"));
     const buffer = Buffer.alloc(CHUNK_BYTES);
     while (offset < initial.size) {
       const [count] = await call(ctx, 'read', handle, buffer, 0, Math.min(buffer.length, initial.size - offset), offset);
@@ -81,7 +81,7 @@ async function fingerprint(ctx, p, maxBytes = Infinity) {
     }
     const after = await call(ctx, 'fstat', handle);
     const current = await noLinkPath(ctx, p);
-    if (!sameMetadata(metadata(initial), metadata(after)) || !sameMetadata(metadata(initial), metadata(current))) throw fail('SFTP_CONFLICT', tr("远端文件已变化，请重新打开"));
+    if (!sameMetadata(metadata(initial), metadata(after)) || !sameMetadata(metadata(stat), metadata(current))) throw fail('SFTP_CONFLICT', tr("远端文件已变化，请重新打开"));
     return { stat: current, hash: hash.digest('hex') };
   } finally { await cleanupCall(ctx.sftp, 'close', handle); }
 }

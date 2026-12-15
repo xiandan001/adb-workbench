@@ -1,10 +1,11 @@
 import { Package, Settings, ShieldCheck } from 'lucide-react';
-import { tr } from '../shared/i18n.js';
+import { tr, useLocale } from '../shared/i18n.js';
 import { nextSettingsCategory, settingsCategories } from '../shared/settingsNavigation.js';
 
 const icons = { software: Settings, legal: ShieldCheck, version: Package };
 
 export default function SettingsCategoryTabs({ active, onChange, theme, isDark }) {
+  useLocale();
   const descriptions = {
     software: tr('快捷命令、投屏与外观'),
     legal: tr('数据使用与开源许可'),

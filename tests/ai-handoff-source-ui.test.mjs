@@ -34,7 +34,7 @@ function renderer(name, props, initial = {}) {
   const term = { getSelection: () => selection };
   Object.assign(runtime, {
     useLocale: () => 'zh-CN', getLocale: () => 'zh-CN', tr: (value = '', args = []) => value.replace(/\{(\d+)\}/g, (match, key) => args[key] ?? match),
-    useEffect() {}, useLayoutEffect() {}, useId: () => 'fixture',
+    useEffect() {}, useLayoutEffect() {}, useId: () => 'fixture', useCallback: fn => fn,
     useRef: initialValue => ({ current: refs[refIndex++] === 'termRef' ? term : initialValue }),
     useState: initialValue => { const key = states[stateIndex++]; if (!(key in values)) values[key] = typeof initialValue === 'function' ? initialValue() : initialValue;
       return [values[key], value => { values[key] = typeof value === 'function' ? value(values[key]) : value; }]; },
@@ -91,7 +91,7 @@ test('serial empty state is disabled, while current raw HEX and selected text re
 });
 
 test('SSH uses known output state, not connection status, and selected text remains available', async () => {
-  const props = { session: { id: 'ssh-current', status: 'disconnected' }, terminal: { id: 'term-current', title: 'Terminal', status: 'closed', endOffset: 0 }, active: false };
+  const props = { session: { id: 'ssh-current', status: 'disconnected' }, terminal: { id: 'term-current', title: 'Terminal', status: 'closed', endOffset: 0 }, active: true };
   const ui = renderer('ssh/SshTerminal', props);
   assert.equal(ui.action().disabled, true); assert.match(text(ui.tree()), /没有可带入 AI 工作区的上下文/);
   props.terminal.endOffset = 20;

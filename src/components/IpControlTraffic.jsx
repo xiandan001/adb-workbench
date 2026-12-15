@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { formatHex } from '../shared/serialFormat.js';
 import { tr, useLocale } from '../shared/i18n.js';
@@ -18,8 +18,8 @@ function focusRawRecord(node, id) {
   return true;
 }
 
-function TrafficRow({ row, view, theme, clock, onSelect, highlighted, verdict }) {
-  const dir = ipDirection(row.direction), address = rowEndpoint(row, view);
+const TrafficRow = memo(function TrafficRow({ row, address, mode, theme, clock, onSelect, highlighted, verdict }) {
+  const dir = ipDirection(row.direction);
   return <li className="min-w-0 border-b border-slate-400/15 last:border-0">
     <button type="button" data-ip-record-id={row.id} aria-current={highlighted ? 'true' : undefined} aria-haspopup="dialog" aria-label={tr('查看 {0} 记录 {1}', { 0: dir, 1: row.id })}
       onClick={event => onSelect(row, event.currentTarget)}
@@ -28,14 +28,14 @@ function TrafficRow({ row, view, theme, clock, onSelect, highlighted, verdict })
         <span className={`shrink-0 font-semibold ${row.direction === 'RX' ? 'text-emerald-500' : 'text-sky-500'}`}>{dir}</span>
         <time className="shrink-0 tabular-nums">{clock.format(row.at)}</time>
         <span title={address} className="truncate font-mono">{address}</span><span className="shrink-0">{row.hex.length / 2} B</span>
-        {row.protocol ? <span className="truncate text-emerald-500">{tr('完整报文')}</span> : <span className="truncate">{ipTransport(view?.mode)}</span>}
+        {row.protocol ? <span className="truncate text-emerald-500">{tr('完整报文')}</span> : <span className="truncate">{ipTransport(mode)}</span>}
         {verdict && <span data-ip-reply-verdict={verdict} className={verdict === 'pass' ? 'font-semibold text-emerald-500' : 'font-semibold text-red-500'}>{verdict.toUpperCase()}</span>}
         <ChevronRight aria-hidden="true" size={13} className="ml-auto shrink-0" />
       </span>
       <code className="mt-1 block truncate font-mono text-xs">{row.hex ? formatHex(row.hex.slice(0, 128)) + (row.hex.length > 128 ? ' …' : '') : tr('空数据报（0 B）')}</code>
     </button>
   </li>;
-}
+});
 
 export default function IpControlTraffic({ theme, isDark, entries, omitted, view, busy, onCleared, showToast, extraActions, active = true }) {
   const locale = useLocale(), scroll = useRef(null), trigger = useRef(null);
@@ -47,8 +47,8 @@ export default function IpControlTraffic({ theme, isDark, entries, omitted, view
   const liveSnapshot = useMemo(() => ({ ...view, entries, transactions: view?.transactions || [], omitted }), [view, entries, omitted]);
   const freezeCurrent = frozen?.sessionId === view?.sessionId && (frozen?.recordEpoch ?? 0) === (view?.recordEpoch ?? 0) ? frozen : null;
   const displayed = freezeCurrent || liveSnapshot, rows = displayed.entries, transactions = displayed.transactions;
-  const verdicts = new Map(transactions.filter(t => t.writeState === 'written' && t.rxRecordId && ['pass','fail'].includes(t.replyCheck?.status))
-    .map(t => [t.rxRecordId, t.replyCheck.status]));
+  const verdicts = useMemo(() => new Map(transactions.filter(t => t.writeState === 'written' && t.rxRecordId && ['pass','fail'].includes(t.replyCheck?.status))
+    .map(t => [t.rxRecordId, t.replyCheck.status])), [transactions]);
   const showRaw = viewMode !== 'transactions', showResponses = viewMode !== 'raw';
   const evicted = showResponses && transactions.some(item => serialTransactionEvidence(item).some(([, id]) => id && !ipResponseRecord(displayed, view, id)));
   const highlightedId = highlighted?.sessionId === displayed.sessionId && highlighted?.epoch === (displayed.recordEpoch ?? 0) ? highlighted.id : null;
@@ -66,11 +66,11 @@ export default function IpControlTraffic({ theme, isDark, entries, omitted, view
       pendingRecord.current = null;
     } else if (!freezeCurrent) node.scrollTop = node.scrollHeight;
   }, [active, rows, freezeCurrent, showRaw, highlightedId]);
-  function inspect(row, button) {
+  const inspect = useCallback((row, button) => {
     const snapshot = displayedScope.current, existing = ipResponseRecord(snapshot, liveScope.current, row.id);
     if (!existing || existing !== row) return;
     trigger.current = button; setSelected(captureIpRecord(existing, snapshot));
-  }
+  }, []);
   function locate(id) {
     const snapshot = displayedScope.current;
     // A callback belongs to the view (live or frozen) that rendered the
@@ -94,7 +94,9 @@ export default function IpControlTraffic({ theme, isDark, entries, omitted, view
     <div className="serial-record-panes" data-split={showRaw && showResponses}>
     {showRaw && <section aria-label={tr('原始收发')} className="min-w-0 space-y-2">{showResponses && <h4 className="text-xs font-medium">{tr('原始收发')}</h4>}
     <div ref={scroll} role="region" aria-label={tr('网络收发记录')} tabIndex={0} style={{ height: 308 }} className={`serial-record-viewport min-w-0 overflow-auto rounded-lg border ${theme.input}`}>
-      {rows.length ? <ul>{rows.map(row => <TrafficRow key={row.id} row={row} view={displayed} theme={theme} clock={clock} onSelect={inspect} highlighted={row.id === highlightedId} verdict={row.direction === 'RX' ? verdicts.get(row.id) : undefined} />)}</ul>
+      {rows.length ? <ul>{rows.map(row => <TrafficRow key={row.id} row={row} mode={displayed.mode} address={rowEndpoint(row, displayed)}
+        theme={theme} clock={clock} onSelect={inspect} highlighted={row.id === highlightedId}
+        verdict={row.direction === 'RX' ? verdicts.get(row.id) : undefined} />)}</ul>
         : <p className={`flex h-full items-center justify-center px-5 text-center text-xs ${theme.textMuted}`}>{tr('暂无收发记录')}</p>}
     </div>
     </section>}

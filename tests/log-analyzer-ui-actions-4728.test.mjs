@@ -93,7 +93,7 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = asyn
   const prefix = text.slice(0, cut).replace(/^import .+;\r?\n/gm, '').replace('export default function LogAnalyzer', 'function LogAnalyzer');
   const statusHook = fs.readFileSync(new URL('../src/shared/useMembershipStatus.js', import.meta.url), 'utf8')
     .replace(/^import .+;\r?\n/gm, '').replace('export default function useMembershipStatus', 'function useMembershipStatus');
-  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, canUseLogAi, onToggleMcp, aiCustomPrompt, setAiCustomPrompt, setSmartSearchQuery, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
+  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, canUseLogAi, onToggleMcp, aiCustomPrompt, setAiCustomPrompt, setSmartSearchQuery, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, syncLogViewport, colWidths, showDetail, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
     ...snapshots, ...workspace, ...markers, ...stream, ...model, ...analysisHelpers, prepareInlineLogAnalysis, canUseMembershipFeature,
     crypto: { randomUUID }, window: { electronAPI: api, innerHeight: 900, addEventListener(name, callback) { const set = windowListeners.get(name) || new Set(); set.add(callback); windowListeners.set(name, set); }, removeEventListener(name, callback) { windowListeners.get(name)?.delete(callback); } },
     document: { addEventListener() {}, removeEventListener() {}, body: { style: {} } }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, performance,
@@ -116,6 +116,32 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = asyn
   return { calls, prompts, clipboard, profiles, emit, focus() { for (const callback of windowListeners.get('focus') || []) callback(); }, render, drain, async mount() { return drain(); }, ui: () => rendered, setState(value) { state = value; }, setProps(value) { props = { ...props, ...value }; }, closeProps: () => closeProps,
     dispose() { for (const slot of slots) slot?.cleanup?.(); for (const timer of timers) clearTimeout(timer); } };
 }
+
+test('log scroll reuses columns and overscan; matching IDs alone cannot supply detail context', async t => {
+  const h = uiHarness(); t.after(h.dispose);
+  const entries = Array.from({ length: 240 }, (_, index) => fixtureRow('row-' + index, 'line ' + index));
+  h.setState({ source:'realtime', deviceId:'A', captureId:'cap-A', sourceIdentity:'source-A', running:true, buffers:['main'], entries });
+  await h.mount();
+  const columns = h.ui().colWidths;
+  const scroll = async row => {
+    h.ui().syncLogViewport(row * 28, 280);
+    await h.drain();
+    const window = h.ui().virtualLogRows;
+    assert.ok(window.entries.some(value => value.id === 'row-' + row));
+    assert.ok(window.entries.some(value => value.id === 'row-' + (row + 9)));
+    return window.start;
+  };
+  assert.equal(await scroll(120), await scroll(134));
+  await scroll(230);
+  await scroll(0);
+  assert.equal(h.ui().colWidths, columns);
+  h.ui().showDetail({ ...entries[118] });
+  await h.drain();
+  assert.equal(h.ui().detailEntry.context.length, 11);
+  h.ui().showDetail({ ...entries[118], raw:'a different capture' });
+  await h.drain();
+  assert.equal(h.ui().detailEntry.context.length, 1);
+});
 
 test('actual start callback reads B configuration while existing A source/filter stays bound until start reset', async t => {
   const h = uiHarness(); t.after(h.dispose); h.profiles.set(JSON.stringify(['B', 'realtime']), { sidebarOpen: false, aiPanelHeight: 440, detailWrap: true, colWidths: { ts: 140, pkg: 100, tag: 100 }, filter: { pkg: 'com.B' }, buffers: ['radio'], hasSavedView: true });

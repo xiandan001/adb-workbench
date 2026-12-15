@@ -1,6 +1,6 @@
 import { tr, useLocale } from '../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Home, PanelRightOpen, Settings, Presentation, Unlock, Volume2, Volume1, Loader2, ArrowLeft, PanelsTopLeft, Bell, AppWindow, Terminal, Pencil, CircleHelp, Power } from 'lucide-react';
+import { Home, PanelRightOpen, Settings, Presentation, Unlock, Volume2, Volume1, Loader2, ArrowLeft, PanelsTopLeft, Bell, AppWindow, Terminal, Pencil, Power } from 'lucide-react';
 import { isDarkTheme } from '../shared/theme';
 import { BUILTIN_SHORTCUTS, SHORTCUTS_KEY, HARMONY_SHORTCUTS_KEY, DEVICE_SHORTCUTS_KEY, SHORTCUTS_CHANGED, defaultDeviceShortcuts, readDeviceShortcuts, saveDeviceShortcuts, saveDeviceShortcutsForDevice, restoreSharedDeviceShortcuts, createShortcutExecutor, getDeviceShortcutCheck } from '../shared/deviceNavigationShortcuts';
 import DeviceShortcutEditor from './DeviceShortcutEditor';
@@ -119,7 +119,6 @@ export default function DeviceNavigationControls({ deviceId, isOnline, showToast
           disabled={!saved.config || !isOnline || Boolean(pending) || unsupported} aria-busy={pending === action.id} aria-label={displayLabel} aria-describedby={`${descriptionId}-${action.id}`}>
           <span className="device-navigation-icon" aria-hidden="true">{pending === action.id ? <Loader2 size={19} className="animate-spin" /> : <Icon size={19} />}</span>
           <span className="device-navigation-label"><span className="device-navigation-label-text">{pending === action.id ? tr("执行中…") : displayLabel}</span>{unsupported && <span className="line-clamp-2 break-words text-[10px] font-normal leading-3">{reason}</span>}</span>
-          {check?.status === 'unknown' && <CircleHelp size={12} className="shrink-0 text-amber-500" aria-hidden="true" />}
           </button><span id={`${descriptionId}-${action.id}`} className="sr-only">{reason}</span>
         </span>;
       })}

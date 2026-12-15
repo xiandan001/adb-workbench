@@ -14,6 +14,7 @@ function fixture(name, globals = {}) {
   const state = []; let cursor = 0, lazyCount = 0;
   const symbols = ['AiContextButton', 'AlertTriangle', 'Cable', 'ChevronDown', 'Download', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'RotateCw', 'SelectMenu', 'ShieldCheck', 'SerialConnectionSettings', 'SerialDataView', 'SerialDriverCheck', 'SerialSchemeControls', 'SerialSelfCheck', 'SerialSelfCheckButton', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
   const runtime = {
+    memo: component => component,
     ...Object.fromEntries(symbols.map(symbol => [symbol, symbol])), Fragment: 'fragment',
     jsx: (type, props, ...children) => ({ type, props: props || {}, children }),
     lazy: () => `lazy-${++lazyCount}`, tr: text => text, useLocale() {}, useEffect() {}, useId: () => 'serial-bar', isDarkTheme: () => false,

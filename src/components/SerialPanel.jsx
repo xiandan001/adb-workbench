@@ -1,5 +1,5 @@
 import { tr, useLocale } from '../shared/i18n';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
 import { Cable, Network, TerminalSquare } from 'lucide-react';
 import SerialConnectionSettings from './SerialConnectionSettings';
 import SerialDriverCheck from './SerialDriverCheck';
@@ -18,7 +18,12 @@ import { effectiveProtocolMemoryScope } from '../shared/rs232ProtocolMemory.js';
 import './SerialDesk.css';
 
 const SerialTerminal = lazy(() => import('./SerialTerminal'));
-const IpControlPanel = lazy(() => import('./IpControlPanel.jsx'));
+const IpControlPanel = memo(lazy(() => import('./IpControlPanel.jsx')));
+// Keep drafts and scroll state mounted. The parent still collects every
+// delta; hidden panes only need the latest snapshot when activated again.
+const bothHidden = (previous, next) => !previous.active && !next.active;
+const SendPane = memo(SerialSendPanel, bothHidden);
+const RecordPane = memo(SerialDataView, bothHidden);
 const WORKSPACE_LABELS = () => ({ rs232: tr("RS232调试"), terminal: tr("串口终端") });
 
 function recentProtocolReplies({ entries = [], sessionId }) {
@@ -408,8 +413,8 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
       {terminalOpened && <div hidden={mode !== 'terminal'}><Suspense fallback={<p className={`py-8 text-center text-sm ${theme.textMuted}`}>{tr("正在打开串口终端…")}</p>}><SerialTerminal key={snapshots.terminal.sessionId || 'unconnected'} active={mode === 'terminal'} theme={theme} isDark={isDark} snapshot={snapshots.terminal} settings={workspace.terminal} onSettings={changeTerminalSettings} onSave={() => save('terminal')} saving={pending.terminal === 'save'} busy={Boolean(pending.terminal)} showToast={showToast} /></Suspense></div>}
       {rs232Opened && <section hidden={workspace.mode !== 'rs232'} aria-label={tr('协议应答台')} className="serial-desk border-t border-slate-400/20 pt-4">
         <div className="serial-desk-layout">
-          <SerialSendPanel desk active={workspace.mode === 'rs232'} memoryScope={protocolMemoryScope} theme={theme} isDark={isDark} preferences={preferences} onPreferences={changePreferences} draft={workspace.draft} onDraft={draft => updateWorkspace({ draft })} commandsOpen={workspace.commandsOpen} onCommandsOpen={commandsOpen => updateWorkspace({ commandsOpen })} connected={snapshots.rs232.status === 'connected'} sending={snapshots.rs232.sending || pending.rs232 === 'send'} busy={Boolean(pending.rs232)} onSend={send} history={history} showToast={showToast} replySamples={recentProtocolReplies(snapshots.rs232)} />
-          <SerialDataView active={workspace.mode === 'rs232'} theme={theme} isDark={isDark} snapshot={snapshots.rs232} receiveMode={preferences.receiveMode} onMode={receiveMode => changePreferences({ receiveMode })} following={workspace.following} onFollowing={following => updateWorkspace({ following })} onSave={() => save('rs232')} onClear={() => act('rs232', 'clear', () => window.electronAPI.serialClear({ workspace: 'rs232' }))} saving={pending.rs232 === 'save'} busy={Boolean(pending.rs232)} showToast={showToast}
+          <SendPane desk active={workspace.mode === 'rs232'} memoryScope={protocolMemoryScope} theme={theme} isDark={isDark} preferences={preferences} onPreferences={changePreferences} draft={workspace.draft} onDraft={draft => updateWorkspace({ draft })} commandsOpen={workspace.commandsOpen} onCommandsOpen={commandsOpen => updateWorkspace({ commandsOpen })} connected={snapshots.rs232.status === 'connected'} sending={snapshots.rs232.sending || pending.rs232 === 'send'} busy={Boolean(pending.rs232)} onSend={send} history={history} showToast={showToast} replySamples={workspace.mode === 'rs232' ? recentProtocolReplies(snapshots.rs232) : []} />
+          <RecordPane active={workspace.mode === 'rs232'} theme={theme} isDark={isDark} snapshot={snapshots.rs232} receiveMode={preferences.receiveMode} onMode={receiveMode => changePreferences({ receiveMode })} following={workspace.following} onFollowing={following => updateWorkspace({ following })} onSave={() => save('rs232')} onClear={() => act('rs232', 'clear', () => window.electronAPI.serialClear({ workspace: 'rs232' }))} saving={pending.rs232 === 'save'} busy={Boolean(pending.rs232)} showToast={showToast}
             extraActions={<AiContextButton disabled={!snapshots.rs232.sessionId || !snapshots.rs232.entries?.length} context={{ reference: { kind: 'serial', workspace: 'rs232', sessionId: snapshots.rs232.sessionId || '' } }} />} />
         </div>
       </section>}

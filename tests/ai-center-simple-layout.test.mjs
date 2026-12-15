@@ -36,7 +36,9 @@ function harness(mode = 'analysis', overrides = {}) {
     for (const node of parse(source, { sourceType: 'module', plugins: ['jsx'] }).program.body) {
       if (node.type === 'ImportDeclaration') for (const item of node.specifiers) if (!(item.local.name in runtime)) runtime[item.local.name] = item.local.name;
     }
-    const plain = source.replace(/^import .+;\r?\n/gm, '').replace('export default function ', 'function ').replace(/export function /g, 'function ');
+    // This harness calls the component body directly, without React's memo wrapper.
+    const plain = source.replace(/^import .+;\r?\n/gm, '').replace(`export default memo(${name});`, '')
+      .replace('export default function ', 'function ').replace(/export function /g, 'function ');
     return vm.runInNewContext(`(function(){${transformSync(name + '.jsx', plain, { jsx: { runtime: 'classic', pragma: 'jsx', pragmaFrag: 'Fragment' } }).code};return ${name};})()`, runtime);
   }
   for (const name of ['AiWorkspaceHandoff', 'AiWorkspaceMaterials', 'AiWorkspaceDiagnostics', 'AiWorkspaceEvidence']) runtime[name] = load(name);

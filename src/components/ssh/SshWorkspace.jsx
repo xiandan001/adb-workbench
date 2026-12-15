@@ -1,43 +1,143 @@
 import { tr, useLocale } from '../../shared/i18n.js';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Loader2, Pencil, Plug, Plus, RotateCcw, Search, Server, Trash2, Unplug, X } from 'lucide-react';
-import SelectMenu from '../SelectMenu';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Ellipsis, Loader2, Maximize2, Minimize2, Monitor, Moon, PanelLeft, PanelTop, Pencil, Plug, Plus, RotateCcw, Server, TerminalSquare, Trash2, Unplug, X } from 'lucide-react';
+import SshHostPicker from './SshHostPicker';
+import './SshWorkspace.css';
 import SshConnectionDialog from './SshConnectionDialog';
 import SshSessionWorkspace from './SshSessionWorkspace';
 import SshTransferQueue from './SshTransferQueue';
 import { DEFAULT_SSH_LAYOUT, dirtySshPaths, emptySshView, normalizeSshLayout, readSshLayout, saveSshLayout, sshResult, sshWorkspaceReducer } from '../../shared/sshWorkspace';
 import { isDarkTheme } from '../../shared/theme';
+import { createSshSnapshotFeed, createSshDisplayReceiver, workspacePanes } from '../../shared/sshWorkspaceView';
 import { resolveSshReconnectProfile } from '../../shared/sshReconnect.js';
 import { defaultSshConnectionMemory, filterSshProfiles, readSshConnectionMemory, saveSshConnectionMemory, selectSshProfile } from '../../shared/connectionPreferences.js';
 
 
 const CLASSIC_THEME = Object.freeze({ isDark: true, card: 'bg-[#161b22] border-[#3E4145]', text: 'text-[#E8EAED]', textMuted: 'text-[#9AA0A6]', input: 'border-[#5F6368] bg-[#0D0E10] text-[#E8EAED]',
   button: { primary: 'bg-emerald-600 hover:bg-emerald-500 text-white', secondary: 'bg-[#2D2F33] hover:bg-[#3E4145] text-[#E8EAED]' } });
-export default function SshWorkspace({ active = true, theme: appTheme, showToast, worksetRequest, onWorksetContext }) {
+
+function SshHostMenu({ theme, appearance, onAppearance, profile, connecting, onEdit, onDelete, current, disconnecting, onDisconnect }) {
+  const id = useId();
+  const anchor = useRef(null), trigger = useRef(null);
+  const [open, setOpen] = useState(false);
+  const close = () => { setOpen(false); trigger.current?.focus({preventScroll:true}); };
+  useEffect(() => {
+    if (!open) return;
+    const outside = event => { if (!anchor.current?.contains(event.target)) setOpen(false); };
+    const escape = event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation(); close();
+    };
+    document.addEventListener('pointerdown',outside,true);
+    document.addEventListener('keydown',escape,true);
+    anchor.current?.querySelector('[role="menu"] button:enabled')?.focus({preventScroll:true});
+    return () => {
+      document.removeEventListener('pointerdown',outside,true);
+      document.removeEventListener('keydown',escape,true);
+    };
+  }, [open]);
+  const navigate = event => {
+    if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    const entries = [...event.currentTarget.querySelectorAll('button:enabled')];
+    const relative = entries.indexOf(document.activeElement) + (event.key === 'ArrowUp' ? -1 : 1);
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length-1 : (relative+entries.length)%entries.length;
+    entries[index]?.focus();
+  };
+  const entry = 'flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs hover:bg-current/5 focus-visible:bg-current/5 disabled:opacity-40';
+  return <div ref={anchor} className="relative shrink-0" onBlur={event=>{ if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+    <button ref={trigger} type="button" data-ssh-host-more="" title={tr('更多主机操作')} aria-label={tr('更多主机操作')}
+      aria-controls={open?id:undefined} aria-expanded={open} aria-haspopup="menu" onClick={()=>setOpen(value=>!value)}
+      className={`inline-flex size-9 items-center justify-center rounded-lg ${theme.button.secondary}`}><Ellipsis size={18}/></button>
+    {open && <div role="menu" id={id} aria-label={tr('更多主机操作')} onKeyDown={navigate}
+      className={`absolute right-0 top-full z-40 mt-1.5 max-h-[60vh] w-60 max-w-[80vw] overflow-y-auto rounded-xl border p-1.5 shadow-xl ${theme.card}`}>
+      <p className={`truncate px-2.5 py-1.5 text-[11px] ${theme.textMuted}`} title={profile?.name}>{profile?.name || tr('选择已保存的连接')}</p>
+      <button role="menuitem" type="button" className={entry} disabled={!profile || connecting}
+        onClick={()=>{close(); onEdit();}}><Pencil size={14}/>{tr('编辑已保存 SSH 连接')}</button>
+      <button role="menuitem" type="button" className={entry+' enabled:hover:text-red-500'} disabled={!profile || connecting}
+        onClick={()=>{close(); onDelete();}}><Trash2 size={14}/>{tr('删除已保存 SSH 连接')}</button>
+      <div role="group" aria-label={tr('SSH 工作区样式')} className="mt-1 border-t border-slate-400/20 pt-1">
+        <p className={`px-2.5 py-1.5 text-[11px] ${theme.textMuted}`}>{tr('SSH 工作区样式')}</p>
+        {[[ 'current',tr('当前软件主题') ],[ 'classic',tr('经典深色') ]].map(([value,label])=>
+          <button type="button" key={value} role="menuitemradio" aria-checked={value===appearance}
+            className={entry} onClick={()=>{close();onAppearance(value);}}>{value==='current'?<Monitor size={14}/>:<Moon size={14}/>}{label}
+            {value===appearance && <Check size={14} className="ml-auto text-emerald-500"/>}
+          </button>)}
+      </div>
+      {current?.status==='connected' && <div className="mt-1 border-t border-slate-400/20 pt-1">
+        <button type="button" role="menuitem" aria-label={tr('断开当前主机')} title={current.name} className={entry+' enabled:hover:text-red-500'}
+          disabled={disconnecting} onClick={()=>{close();onDisconnect();}}>
+          <Unplug size={14} className="shrink-0"/><span className="truncate">{tr('断开当前主机')} · {current.name}</span>
+        </button>
+      </div>}
+    </div>}
+  </div>;
+}
+
+export default memo(SshWorkspace);
+
+function SshWorkspace({ active = true, theme: appTheme, showToast, worksetRequest, onWorksetContext }) {
   useLocale();
   const STATUS = { connecting: tr("连接中"), 'verifying-host': tr("等待主机验证"), connected: tr("已连接"), disconnecting: tr("断开中"), disconnected: tr("已断开"), error: tr("连接失败") };
-  const id = useId();
   const [initialMemory] = useState(() => { try { return { value: readSshConnectionMemory(), error: '' }; } catch (failure) { return { value: defaultSshConnectionMemory(), error: failure.message }; } });
   const [memory, setMemory] = useState(initialMemory.value);
   const handledWorkset = useRef('');
   const reportedProfile = useRef(undefined);
   const [snapshot, setSnapshot] = useState({ revision: -1, profiles: [], sessions: [], transfers: [], fileRevisions: {}, historyRevisions: {} });
+  const [receiveSnapshot] = useState(() => createSshDisplayReceiver(setSnapshot));
   const [view, setView] = useState(emptySshView); const viewRef = useRef(view);
   const [layout, setLayout] = useState(() => { try { return readSshLayout(); } catch { return { ...DEFAULT_SSH_LAYOUT }; } });
+  const container = useRef(null);
+  const [narrow, setNarrow] = useState(false);
+  const [fileOverlay, setFileOverlay] = useState('');
+  const [focusId, setFocusId] = useState('');
   const theme = layout.appearance === 'classic' ? CLASSIC_THEME : appTheme;
   const isDark = isDarkTheme(theme);
   const [selectedProfile, setSelectedProfile] = useState(initialMemory.value.profileId); const [dialog, setDialog] = useState(null);
+  const [failedConnection, setFailedConnection] = useState(null);
+  const targetRevision = useRef(0);
   const [error, setError] = useState(initialMemory.error); const [connecting, setConnecting] = useState(false); const [busy, setBusy] = useState({});
   const [worksetNotice, setWorksetNotice] = useState('');
   const [closed, setClosed] = useState([]); const alive = useRef(true); const activeRef = useRef(active); const refreshRef = useRef(null);
   const draftPending = useRef(new Map()); const draftSignatures = useRef(new Map());
-  const sessions = snapshot.sessions.filter(session => !closed.includes(session.id));
+  const sessions = useMemo(() => snapshot.sessions.filter(session => !closed.includes(session.id)), [snapshot.sessions, closed]);
   const current = sessions.find(session => session.id === view.selectedSessionId) || sessions[0];
-  const visibleProfiles = filterSshProfiles(snapshot.profiles, memory);
+  const visibleProfiles = useMemo(() => filterSshProfiles(snapshot.profiles, memory), [snapshot.profiles, memory]);
   const profile = visibleProfiles.find(item => item.id === selectedProfile);
-  const button = `inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.secondary}`;
+  const button = `inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.secondary}`;
+  const icon = 'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs hover:bg-current/5 disabled:opacity-40 aria-pressed:bg-emerald-500/10 aria-pressed:text-emerald-600 dark:aria-pressed:text-emerald-400';
+  const focused = Boolean(current && current.id === focusId);
+  const selectedView = view.sessions[current?.id];
+  const panes = workspacePanes(selectedView, focused, narrow ? fileOverlay === current?.id : layout.filesOpen);
+  const dismissFiles = useCallback(() => setFileOverlay(''), []);
+  const commitLayout = useCallback(value => {
+    try { setLayout(saveSshLayout(value)); }
+    catch (failure) { setLayout(normalizeSshLayout(value)); setError(failure.message); }
+  }, []);
+  const toggleFiles = () => {
+    if (!panes.terminal && !panes.editor) onAction({type:'toggle-terminal',sessionId:current.id});
+    if (narrow) setFileOverlay(panes.files ? '' : current.id);
+    else commitLayout({ ...layout, filesOpen:!panes.files });
+  };
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    const element = container.current, main = element.closest('main');
+    const measure = () => {
+      const inset = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
+      const available = (main?.getBoundingClientRect().bottom ?? window.innerHeight) - element.getBoundingClientRect().top - (main?.scrollTop || 0) - inset;
+      element.style.setProperty('--ssh-available', Math.floor(available) + 'px');
+      setNarrow(element.clientWidth < 670);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (main) observer.observe(main);
+    return () => observer.disconnect();
+  }, [active]);
 
   const onAction = useCallback(action => {
+    if (action.type === 'select-session' || action.type === 'reveal-directory') targetRevision.current++;
     const next = sshWorkspaceReducer(viewRef.current, action); viewRef.current = next; setView(next);
     if (action.sessionId && action.type !== 'remove-session') {
       const paths = dirtySshPaths(next.sessions[action.sessionId]); const signature = JSON.stringify(paths);
@@ -50,29 +150,31 @@ export default function SshWorkspace({ active = true, theme: appTheme, showToast
     }
     return next;
   }, []);
+  const feedRef = useRef(null);
   useEffect(() => {
-    alive.current = true; let disposed = false; let loading = null; let requestedAgain = false;
+    alive.current = true;
+    const api = window.electronAPI;
     const accept = data => {
-      if (disposed || !data || !Array.isArray(data.sessions) || !Array.isArray(data.profiles) || !Array.isArray(data.transfers)) return;
-      setSnapshot(previous => Number.isFinite(data.revision) && data.revision < previous.revision ? previous : { ...previous, ...data });
+      if (alive.current) receiveSnapshot(data);
     };
-    const refresh = () => {
-      if (disposed) return;
-      if (loading) { requestedAgain = true; return loading; }
-      loading = (async () => { try { accept(sshResult(await window.electronAPI.sshSnapshot())); } catch (failure) { if (!disposed) setError(failure.message); } })().finally(() => { loading = null; if (requestedAgain) { requestedAgain = false; void refresh(); } });
-      return loading;
-    };
-    const off = window.electronAPI?.onSshChanged?.(accept);
-    refreshRef.current = refresh; void refresh();
-    const focus = () => { if (activeRef.current && !document.hidden) void refresh(); };
+    const feed = createSshSnapshotFeed(api, accept, setError);
+    feedRef.current = feed;
+    const off = api.onSshChanged(accept);
+    refreshRef.current = feed.refresh;
+    const focus = () => { if (activeRef.current && !document.hidden) void feed.focus(); };
     window.addEventListener('focus', focus);
-    return () => { disposed = true; alive.current = false; off?.(); window.removeEventListener('focus', focus); refreshRef.current = null; void window.electronAPI?.sshSubscribe?.({ active: false }).catch(() => {}); };
-  }, []);
+    return () => {
+      alive.current = false;
+      off?.(); window.removeEventListener('focus', focus);
+      feed.dispose(); refreshRef.current = null; feedRef.current = null;
+    };
+  }, [receiveSnapshot]);
   useEffect(() => {
-    activeRef.current = active; let disposed = false;
-    const sync = async () => { try { sshResult(await window.electronAPI.sshSubscribe({ active: active && !document.hidden })); if (!disposed && active && !document.hidden) void refreshRef.current?.(); } catch (failure) { if (!disposed) setError(failure.message); } };
-    void sync(); document.addEventListener('visibilitychange', sync);
-    return () => { disposed = true; document.removeEventListener('visibilitychange', sync); };
+    activeRef.current = active;
+    if (!active) targetRevision.current++;
+    const sync = () => { void feedRef.current?.subscribe(active && !document.hidden); };
+    sync(); document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
   }, [active]);
 
   const remember = value => {
@@ -110,14 +212,29 @@ export default function SshWorkspace({ active = true, theme: appTheme, showToast
     onWorksetContext?.({ part: 'ssh', value: profileId ? { profileId } : null });
   }, [snapshot.revision, profile?.id, onWorksetContext]);
 
-  const commitLayout = value => { try { const next = saveSshLayout(value); setLayout(next); } catch (failure) { setError(failure.message); } };
-  const connectSaved = async () => {
-    if (!profile || connecting) return;
-    if (!profile.hasSavedCredential) { setDialog({ profile }); return; }
-    setConnecting(true); setError('');
-    try { const result = sshResult(await window.electronAPI.sshConnect({ profileId: profile.id })); if (result.sessionId) onAction({ type: 'select-session', sessionId: result.sessionId }); void refreshRef.current?.(); }
+  const awaitConnection = async (pending, retry = null, reconnect = Boolean(retry?.reconnectSessionId)) => {
+    const target = targetRevision.current;
+    setConnecting(true); setError(''); setFailedConnection(null);
+    try {
+      const result = sshResult(await pending);
+      if (!alive.current || result.cancelled) return;
+      if (result.sessionId && activeRef.current && targetRevision.current === target) {
+        onAction({ type: 'select-session', sessionId:result.sessionId });
+      }
+      void refreshRef.current?.();
+      if (reconnect) showToast?.(tr('已建立新连接；旧输出和未保存编辑保留在原会话，不会重放命令'));
+    } catch (failure) {
+      if (!alive.current) return;
+      if (retry) setFailedConnection({retry, message:failure.message});
+      else setError(failure.message);
+    } finally { if (alive.current) setConnecting(false); }
+  };
+  const connectSaved = async (target = profile) => {
+    if (!target || connecting || !snapshot.profiles.includes(target)) return;
+    selectProfile(target.id);
+    if (!target.hasSavedCredential) { setDialog({ profile:target }); return; }
+    try { await awaitConnection(window.electronAPI.sshConnect({ profileId:target.id })); }
     catch (failure) { setError(failure.message); }
-    finally { if (alive.current) setConnecting(false); }
   };
   const actSession = async session => {
     if (busy[session.id]) return; setBusy(previous => ({ ...previous, [session.id]: true })); setError('');
@@ -137,42 +254,146 @@ export default function SshWorkspace({ active = true, theme: appTheme, showToast
       const ownProfile = resolveSshReconnectProfile(session, snapshot.profiles);
       if (!ownProfile.hasSavedCredential) { setDialog({ profile: ownProfile, reconnectSessionId: session.id }); return; }
       setBusy(previous => ({ ...previous, [session.id]: true }));
-      const result = sshResult(await window.electronAPI.sshReconnect({ sessionId: session.id }));
-      if (!alive.current || result.cancelled) return;
-      if (result.sessionId) onAction({ type: 'select-session', sessionId: result.sessionId });
-      void refreshRef.current?.();
-      showToast?.(tr('已建立新连接；旧输出和未保存编辑保留在原会话，不会重放命令'));
+      await awaitConnection(window.electronAPI.sshReconnect({ sessionId: session.id }), null, true);
     } catch (failure) { if (alive.current) setError(failure.message); }
     finally { if (alive.current) setBusy(previous => ({ ...previous, [session.id]: false })); }
   };
   const deleteProfile = async () => {
     if (!profile) return; setError('');
-    try { sshResult(await window.electronAPI.sshDeleteProfile({ profileId: profile.id })); selectProfile(''); void refreshRef.current?.(); }
+    try {
+      const result = sshResult(await window.electronAPI.sshDeleteProfile({ profileId: profile.id }));
+      if (result.cancelled) return;
+      selectProfile('');
+      void refreshRef.current?.();
+    }
     catch (failure) { setError(failure.message); }
   };
-  const revealTransferLocation = async (location, isCurrent) => {
+  const revealTransferLocation = useCallback(async (location, isCurrent) => {
     if (location.kind !== 'remote' || !activeRef.current || !isCurrent()) return;
     const latest = sshResult(await window.electronAPI.sshSnapshot());
     if (!alive.current || !activeRef.current || !isCurrent()) return;
     if (!latest.sessions.some(session => session.id === location.sessionId && session.status === 'connected')) throw new Error(tr("此 SSH 会话已断开，无法定位远端目录"));
-    setSnapshot(previous => latest.revision < previous.revision ? previous : { ...previous, ...latest });
+    receiveSnapshot(latest);
+    setFocusId('');
+    if (narrow) setFileOverlay(location.sessionId);
+    else if (!layout.filesOpen) commitLayout({ ...layout, filesOpen:true });
     onAction({ type: 'reveal-directory', sessionId: location.sessionId, path: location.path });
-  };
+  }, [commitLayout, layout, narrow, onAction, receiveSnapshot]);
+  const expandTransfers = useCallback(transfersOpen=>commitLayout({...layout,transfersOpen}),[commitLayout,layout]);
+  const refreshTransfers = useCallback(()=>refreshRef.current?.(),[]);
 
-  return <section aria-label={tr("SSH 工作区")} className={`flex min-w-0 flex-col gap-3 ${layout.appearance === 'classic' ? 'rounded-xl bg-[#0d1117] p-3' : ''} ${theme.text}`} style={{ minHeight: 'max(620px, calc(100vh - 170px))' }}>
-    <div className={`flex shrink-0 flex-wrap items-center gap-2 rounded-xl border p-3 ${theme.card}`}><Server size={18} className="text-emerald-500" />
-      <label className="relative min-w-40 flex-1"><span className="sr-only">{tr('搜索 SSH 名称或主机')}</span><Search size={13} className={`pointer-events-none absolute left-2.5 top-2.5 ${theme.textMuted}`} /><input value={memory.search} maxLength={200} onChange={event => remember({ ...memory, search: event.target.value })} placeholder={tr('搜索 SSH 名称或主机')} className={`w-full rounded-lg border py-2 pl-8 pr-3 text-xs ${theme.input}`} /></label>
-      <label className="sr-only" htmlFor={`${id}-profile`}>{tr("已保存 SSH 连接")}</label><SelectMenu id={`${id}-profile`} value={selectedProfile} isDark={isDark} onChange={selectProfile} options={visibleProfiles.map(item => ({ value: item.id, label: `${memory.recentIds.includes(item.id) ? tr('最近') + ' · ' : ''}${item.name} · ${item.username}@${item.host}:${item.port}` }))} placeholder={tr("选择已保存的连接")} emptyText={memory.search.trim() ? tr('没有匹配的 SSH 连接') : tr("暂无连接，点击新建连接")} className="min-w-48 flex-1" /><button type="button" onClick={connectSaved} disabled={!profile || connecting} className={button}>{connecting ? <Loader2 size={14} className="animate-spin" /> : <Plug size={14} />}{tr("连接")}</button><button type="button" onClick={() => setDialog({ profile: null })} className={button}><Plus size={14} />{tr("新建连接")}</button><button type="button" aria-label={tr("编辑已保存 SSH 连接")} onClick={() => setDialog({ profile })} disabled={!profile} className={button}><Pencil size={14} /></button><button type="button" aria-label={tr("删除已保存 SSH 连接")} onClick={deleteProfile} disabled={!profile} className={button}><Trash2 size={14} /></button><label className="sr-only" htmlFor={`${id}-appearance`}>{tr("SSH 工作区样式")}</label><SelectMenu id={`${id}-appearance`} compact isDark={isDark} value={layout.appearance} onChange={appearance => commitLayout({ ...layout, appearance })} options={[{ value: 'current', label: tr("当前软件主题") }, { value: 'classic', label: tr("经典深色") }]} className="w-32" /></div>
-    {error && <p role="alert" className="shrink-0 break-words text-xs text-red-500">{tr(error)}</p>}
-    {worksetNotice && <p role="status" className={`shrink-0 text-xs ${theme.textMuted}`}>{worksetNotice}</p>}
-    <div className="flex shrink-0 items-center gap-2"><div role="tablist" aria-label={tr("SSH 会话标签")} className="flex min-w-0 flex-1 overflow-x-auto">{sessions.map(session => <div key={session.id} className={`mr-1 flex shrink-0 items-center rounded-lg border ${current?.id === session.id ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-400/25'}`}><button type="button" role="tab" aria-selected={current?.id === session.id} onClick={() => onAction({ type: 'select-session', sessionId: session.id })} title={`${session.username}@${session.host}:${session.port}`} className="px-3 py-2 text-left text-xs"><span>{session.name}</span><span className={`ml-2 text-[10px] ${session.status === 'connected' ? 'text-emerald-500' : theme.textMuted}`}>{STATUS[session.status] || session.status}</span>{dirtySshPaths(view.sessions[session.id]).length > 0 && <span className="ml-1 text-amber-500">●</span>}</button><button type="button" aria-label={tr("关闭 SSH 会话 {0}", { 0: session.name })} onClick={() => actSession(session)} disabled={Boolean(busy[session.id])} className="mr-1 rounded p-1 disabled:opacity-40"><X size={13} /></button></div>)}</div>{current && <button type="button" onClick={() => actSession(current)} disabled={Boolean(busy[current.id])} className={button}><Unplug size={13} />{tr("断开当前主机")}</button>}</div>
-    {current?.error && <p role="alert" className="shrink-0 break-words text-xs text-amber-500">{tr(current.error)}</p>}
-    {current && ['disconnected', 'error'].includes(current.status) && <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 px-3 py-2">
-      <button type="button" onClick={() => reconnectSession(current)} disabled={Boolean(busy[current.id])} className={button}>{busy[current.id] ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}{tr('重新连接此主机')}</button>
-      <p className={'min-w-0 text-xs ' + theme.textMuted}>{current.username}@{current.host}:{current.port} · {tr('新建独立连接，原输出和草稿保留，不重放命令')}</p>
+  return <section ref={container} aria-label={tr("SSH 工作区")} data-focused={focused} data-dark={isDark}
+    className={`ssh-workspace ${layout.appearance === 'classic' ? 'rounded-xl bg-[#0d1117] p-3' : ''} ${theme.text}`}>
+    {!focused && <div className="ssh-host-bar flex shrink-0 flex-wrap items-center gap-2">
+      <SshHostPicker key={active?'visible':'hidden'} profiles={visibleProfiles} profile={profile} memory={memory} connecting={connecting}
+        onSelect={selectProfile} onSearch={search=>remember({...memory,search})} onConnect={connectSaved} theme={theme}/>
+      <button type="button" disabled={!profile || connecting} onClick={()=>connectSaved()}
+        className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-4 text-sm font-medium disabled:opacity-40 ${theme.button.primary}`}>
+        {connecting?<Loader2 size={15} className="animate-spin"/>:<Plug size={15}/>}{connecting?tr('正在连接…'):tr("连接")}
+      </button>
+      <button type="button" disabled={connecting} onClick={()=>setDialog({profile:null})} className={button}><Plus size={15}/>{tr("新建连接")}</button>
+      <SshHostMenu key={active?'active':'inactive'} theme={theme} appearance={layout.appearance} profile={profile} connecting={connecting}
+        onAppearance={appearance=>commitLayout({...layout,appearance})}
+        onEdit={()=>setDialog({profile})} onDelete={deleteProfile} current={current}
+        disconnecting={Boolean(busy[current?.id])} onDisconnect={()=>actSession(current)}/>
     </div>}
-    <div className="min-h-[480px] min-w-0 shrink-0" style={{ height: layout.transfersOpen ? 'max(480px, calc(100vh - 440px))' : 'max(480px, calc(100vh - 300px))' }}>{sessions.map(session => <div key={session.id} hidden={current?.id !== session.id} className="h-full min-h-0 min-w-0"><SshSessionWorkspace session={session} view={view.sessions[session.id]} active={active && current?.id === session.id} layout={layout} onLayout={value => setLayout(normalizeSshLayout(value))} onCommitLayout={commitLayout} onAction={onAction} fileRevision={snapshot.fileRevisions?.[session.id] || 0} historyRevision={snapshot.historyRevisions?.[session.id] || 0} theme={theme} isDark={isDark} showToast={showToast} /></div>)}{!sessions.length && <div className={`flex h-full items-center justify-center rounded-xl border p-6 text-center ${theme.card}`}><div><Server size={34} className="mx-auto mb-3 text-emerald-500" /><h2 className="text-lg font-semibold">{tr("连接 SSH，文件与终端同时操作")}</h2><p className={`mt-2 text-sm leading-6 ${theme.textMuted}`}>{tr("左侧浏览远端文件，右上预览或编辑，右下运行终端。")}<br />{tr("每个主机和终端独立，切换页面不影响后台连接与传输。")}</p><button type="button" onClick={() => setDialog({ profile: null })} className={`mt-5 rounded-lg px-5 py-2 text-sm ${theme.button.primary}`}>{tr("新建 SSH 连接")}</button></div></div>}</div>
-    <SshTransferQueue transfers={snapshot.transfers} sessions={snapshot.sessions} expanded={layout.transfersOpen} onExpanded={transfersOpen => commitLayout({ ...layout, transfersOpen })} onRevealLocation={revealTransferLocation} onRefresh={() => refreshRef.current?.()} theme={theme} showToast={showToast} />
-    {active && dialog && <SshConnectionDialog key={dialog.reconnectSessionId || dialog.profile?.id || 'new'} profile={dialog.profile} reconnectSessionId={dialog.reconnectSessionId} theme={theme} isDark={isDark} onClose={() => setDialog(null)} onSaved={profiles => { if (profiles) setSnapshot(previous => ({ ...previous, profiles })); void refreshRef.current?.(); }} onConnected={sessionId => { if (sessionId) onAction({ type: 'select-session', sessionId }); void refreshRef.current?.(); if (dialog.reconnectSessionId) showToast?.(tr('已建立新连接；旧输出和未保存编辑保留在原会话，不会重放命令')); }} />}
+    {error && <div role="alert" className="flex max-h-20 shrink-0 items-center justify-between gap-2 overflow-y-auto rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">
+      <span className="min-w-0 break-words">{tr(error)}</span>
+      <button type="button" className="shrink-0 rounded p-1 hover:bg-red-500/15" onClick={()=>setError('')} aria-label={tr('关闭')}><X size={14}/></button>
+    </div>}
+    {failedConnection && <div role="alert" className="flex shrink-0 items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2 text-xs">
+      <span className="min-w-0 flex-1 break-words text-red-500">{failedConnection.retry.draft.form.host} · {tr(failedConnection.message)}</span>
+      <button type="button" className={button} onClick={()=>{setDialog(failedConnection.retry);setFailedConnection(null);}}>{tr('重新填写')}</button>
+      <button type="button" className="rounded p-1 hover:bg-red-500/15" aria-label={tr('关闭')} onClick={()=>setFailedConnection(null)}><X size={14}/></button>
+    </div>}
+    {worksetNotice && <p role="status" className={`shrink-0 break-words text-xs ${theme.textMuted}`}>{worksetNotice}</p>}
+    {current && <div className="flex min-w-0 shrink-0 items-center gap-3">
+      <div role="tablist" aria-label={tr("SSH 会话标签")} className="ssh-session-tabs flex min-w-0 flex-1 items-stretch gap-1 overflow-x-auto">
+        {sessions.map(session=><div key={session.id} className={`ssh-session-tab flex min-w-0 shrink-0 items-center rounded-lg
+          ${current.id===session.id?'bg-emerald-500/10':'hover:bg-current/5'}`}>
+          <button type="button" role="tab" aria-selected={current.id===session.id}
+            aria-label={session.name+' · '+(STATUS[session.status] || session.status)}
+            onClick={()=>{ onAction({type:'select-session',sessionId:session.id}); dismissFiles(); if(focused)setFocusId(session.id); }}
+            title={session.username+'@'+session.host+':'+session.port+' · '+(STATUS[session.status] || session.status)}
+            className="inline-flex min-h-9 items-center gap-2 rounded-lg py-1.5 pl-3 pr-1 text-sm">
+            <span className={`size-2 shrink-0 rounded-full ${session.status==='connected'?'bg-emerald-500':session.status==='error'?'bg-red-400':'bg-amber-500'}`}/>
+            <span className="max-w-40 truncate font-medium">{session.name}</span>
+            {session.status !== 'connected' && <span className={`ssh-session-status text-[11px] ${theme.textMuted}`}>{STATUS[session.status] || session.status}</span>}
+            {dirtySshPaths(view.sessions[session.id]).length>0 && <span className="text-amber-500" title={tr('有未保存修改')}>●</span>}
+          </button>
+          <button type="button" aria-label={tr("关闭 SSH 会话 {0}",{0:session.name})} onClick={()=>actSession(session)}
+            disabled={Boolean(busy[session.id])} className="ssh-session-close mx-1 rounded p-1 hover:bg-current/10 disabled:opacity-40"><X size={13}/></button>
+        </div>)}
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {!focused && <>
+          <button type="button" data-ssh-toggle-files="" aria-pressed={panes.files} className={icon}
+            aria-label={panes.files?tr('收起文件区'):tr('展开文件区')} title={panes.files?tr('收起文件区'):tr('展开文件区')}
+            onClick={toggleFiles}><PanelLeft size={15}/><span className="ssh-action-label">{tr('文件')}</span></button>
+          <button type="button" data-ssh-toggle-editor="" aria-pressed={panes.editor} disabled={!selectedView?.documents.length}
+            className={icon} aria-label={panes.editor?tr('收起编辑区'):tr('展开编辑区')}
+            title={panes.editor?tr('收起编辑区'):tr('展开编辑区')}
+            onClick={()=>{dismissFiles();onAction({type:'toggle-editor',sessionId:current.id});}}>
+            <PanelTop size={15}/><span className="ssh-action-label">{tr('编辑器')}</span>
+            {selectedView?.documents.some(d=>d.dirty) && <span className="text-amber-500">●</span>}
+          </button>
+          <button type="button" data-ssh-toggle-terminal="" aria-pressed={panes.terminal} className={icon}
+            aria-label={panes.terminal?tr('收起终端区'):tr('展开终端区')}
+            title={panes.terminal?tr('收起终端区'):tr('展开终端区')}
+            onClick={()=>{dismissFiles();onAction({type:'toggle-terminal',sessionId:current.id});}}>
+            <TerminalSquare size={15}/><span className="ssh-action-label">{tr('终端')}</span>
+          </button>
+        </>}
+        <button type="button" data-ssh-focus="" className={icon} aria-pressed={focused}
+          onClick={()=>{dismissFiles();setFocusId(focused?'':current.id);}} title={focused?tr('退出专注'):tr('专注终端')}
+          aria-label={focused?tr('退出专注'):tr('专注终端')}>
+          {focused?<Minimize2 size={15}/>:<Maximize2 size={15}/>}<span className="ssh-action-label">{focused?tr('退出专注'):tr('专注终端')}</span>
+        </button>
+      </div>
+    </div>}
+    {current && ['disconnected','error'].includes(current.status) && <div className="flex max-h-28 shrink-0 flex-wrap items-center gap-2 overflow-y-auto rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+      <div className="min-w-0 flex-1 break-words text-xs leading-5">
+        <p className="font-medium">{current.username}@{current.host}:{current.port}{current.error?' · '+tr(current.error):''}</p>
+        <p className={theme.textMuted}>{tr('新建独立连接，原输出和草稿保留，不重放命令')}</p>
+      </div>
+      <button type="button" onClick={()=>reconnectSession(current)} disabled={connecting || Boolean(busy[current.id])} className={button}>
+        {busy[current.id]?<Loader2 size={13} className="animate-spin"/>:<RotateCcw size={13}/>}{tr('重新连接此主机')}
+      </button>
+    </div>}
+    <div className="ssh-session-content min-w-0 flex-1" data-editor-open={panes.editor && panes.terminal}>
+      {sessions.map(session=><div key={session.id} hidden={current?.id!==session.id} className="h-full min-h-0 min-w-0">
+        <SshSessionWorkspace session={session} view={view.sessions[session.id]} active={active && current?.id===session.id}
+          layout={layout} onCommitLayout={commitLayout} onAction={onAction}
+          filesOpen={narrow?fileOverlay===session.id:layout.filesOpen} overlay={narrow} onDismissFiles={dismissFiles} focused={focusId===session.id}
+          fileRevision={snapshot.fileRevisions?.[session.id]||0} historyRevision={snapshot.historyRevisions?.[session.id]||0} theme={theme} isDark={isDark} showToast={showToast}/>
+      </div>)}
+      {!sessions.length && <div className={`flex h-full min-h-0 flex-col items-center justify-center overflow-auto rounded-xl border p-4 ${theme.card}`}>
+        <div className="flex w-full max-w-lg flex-col items-center gap-3">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-500"><Server size={23}/></span>
+          <h2 className="text-center text-lg font-semibold">{tr('连接 SSH，文件与终端同时操作')}</h2>
+          {visibleProfiles.length>0 ? <div className="mt-1 max-h-[30vh] w-full overflow-auto rounded-xl border border-slate-400/20">
+            {visibleProfiles.slice(0,5).map(item=><button type="button" key={item.id} className="flex w-full items-center gap-3 border-b border-slate-400/15 px-4 py-3 text-left last:border-0 hover:bg-emerald-500/5 disabled:opacity-40"
+              onClick={()=>connectSaved(item)} disabled={connecting} title={tr('连接到 {0}',{0:item.name})}>
+              <Server size={16} className="shrink-0 text-emerald-500"/>
+              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{item.name}</span>
+                <span className={`block truncate font-mono text-xs ${theme.textMuted}`}>{item.username}@{item.host}:{item.port}</span></span>
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><Plug size={14}/>{tr('连接')}</span>
+            </button>)}
+          </div> : <>
+            <p className={`text-center text-sm ${theme.textMuted}`}>{memory.search?tr('没有匹配的 SSH 连接'):tr('每个主机和终端独立，切换页面不影响后台连接与传输。')}</p>
+            <button type="button" disabled={connecting} onClick={()=>setDialog({profile:null})} className={`rounded-lg px-5 py-2 text-sm ${theme.button.primary}`}>{tr('新建 SSH 连接')}</button>
+          </>}
+        </div>
+      </div>}
+    </div>
+    <div hidden={focused} className="shrink-0">
+      <SshTransferQueue transfers={snapshot.transfers} sessions={snapshot.sessions} expanded={layout.transfersOpen}
+        onExpanded={expandTransfers} onRevealLocation={revealTransferLocation}
+        onRefresh={refreshTransfers} theme={theme} showToast={showToast} />
+    </div>
+    {active && dialog && <SshConnectionDialog key={dialog.reconnectSessionId || dialog.profile?.id || 'new'}
+      profile={dialog.profile} reconnectSessionId={dialog.reconnectSessionId} draft={dialog.draft}
+      theme={theme} isDark={isDark} onClose={()=>setDialog(null)} onConnecting={awaitConnection}
+      onSaved={profiles=>{if (profiles) setSnapshot(previous=>({...previous,profiles})); void refreshRef.current?.();}} />}
   </section>;
 }

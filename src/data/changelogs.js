@@ -3,6 +3,19 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '5.0.17': {
+    title: 'v5.0.17',
+    date: '2026-12-15',
+    items: [
+      { type: 'feature', get text() { return tr('偏好设置新增 12 款应用内鼠标指针，可预览普通、点击、文本输入和禁用样式，也可恢复电脑默认指针。'); } },
+      { type: 'feature', get text() { return tr('SSH 工作区支持单独显示或隐藏文件、编辑器和终端面板，并可收藏常用目录和历史命令。'); } },
+      { type: 'feature', get text() { return tr('SSH 终端支持回滚和搜索最近 50,000 行，查找时显示当前匹配位置和匹配总数。'); } },
+      { type: 'feature', get text() { return tr('SFTP 支持预览 UTF-16、GB18030 等编码的文本，Markdown 文件可切换源码、分屏和预览视图。'); } },
+      { type: 'improve', get text() { return tr('优化应用性能'); } },
+      { type: 'improve', get text() { return tr('优化用户体验'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '5.0.16': {
     title: 'v5.0.16',
     date: '2026-12-11',

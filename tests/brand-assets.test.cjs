@@ -98,9 +98,12 @@ test('production raster and favicon use the approved master exports with alpha',
 
 test('brand header and startup use Veylo artwork while device icons stay unchanged', () => {
   const app = read('src/App.jsx').toString('utf8');
+  const sidebar = read('src/components/WorkbenchSidebar.jsx').toString('utf8');
   assert.match(app, /import brandIcon from '\.\.\/assets\/brand\/icon-128\.png'/);
-  assert.match(app, /<img src=\{brandIcon\}[^>]*aria-hidden="true"/);
-  assert.match(app, /<Smartphone size=\{20\}/);
+  assert.match(app, /<WorkbenchSidebar\b[^>]*brandIcon=\{brandIcon\}/);
+  assert.match(sidebar, /<img src=\{brandIcon\}[^>]*aria-hidden="true"/);
+  assert.match(sidebar, /\['devices', Smartphone,/);
+  assert.match(sidebar, /createElement\(icon, \{ size: 18,/);
   const html = read('index.html').toString('utf8');
   assert.match(html, /src="\/favicon\.svg"[^>]*width="72"/);
   assert.doesNotMatch(html, /<rect x="20" y="10"/);

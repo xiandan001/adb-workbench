@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Loader2, RefreshCw, Search } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
@@ -17,9 +17,12 @@ export default function ApplicationPicker({ device, value = '', onChange, theme,
   const current = state.key === key ? state : initial(key), dark = isDarkTheme(theme);
   const open = current.open && !disabled && Boolean(key);
   const placed = Boolean(position);
-  const recent = stored.items.find(item => item.deviceId === device?.id)?.packages || [];
-  const items = current.items.length ? current.items : recent.map(packageName => ({ packageName, label: packageName }));
-  const filtered = filterApplications(items, current.query, recent).slice(0, 100);
+  const recent = useMemo(() => stored.items.find(item => item.deviceId === device?.id)?.packages || [], [stored.items, device?.id]);
+  const filtered = useMemo(() => {
+    if (!open) return [];
+    const items = current.items.length ? current.items : recent.map(packageName => ({ packageName, label: packageName }));
+    return filterApplications(items, current.query, recent).slice(0, 100);
+  }, [open, current.items, current.query, recent]);
   const manualValid = validApplicationPackage(current.manualValue) && ((allowEmpty && !emptyOption) || Boolean(current.manualValue));
   const title = label || tr('当前应用');
   const triggerText = value || placeholder || (allowEmpty ? tr('选择应用（可选）') : tr('选择或输入应用包名'));

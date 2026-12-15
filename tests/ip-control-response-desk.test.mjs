@@ -54,6 +54,7 @@ function trafficFixture(initial, initialWidth = 720, initialDeskWidth = null) {
     ResizeObserver: class { constructor(onResize) { this.onResize = onResize; this.targets = new Set(); } observe(target) { observers.add(this); this.targets.add(target); publish(this); } disconnect() { observers.delete(this); } },
     ChevronRight: 'icon', IpControlRecordDetail: 'IpControlRecordDetail', IpControlRecordControls: 'IpControlRecordControls', SerialTransactionsView: 'SerialTransactionsView',
     useRef: initial => slots[position++] ||= { current: initial }, useMemo: fn => fn(),
+    memo: component => component, useCallback: fn => fn,
     useState(initial) { const slot = slots[position++] ||= { value: initial }; return [slot.value, value => { slot.value = typeof value === 'function' ? value(slot.value) : value; }]; },
     useLayoutEffect(fn, deps) { const slot = slots[position++] ||= {}; if (slot.deps?.length === deps.length && deps.every((value, index) => value === slot.deps[index])) return;
       slot.deps = deps; effects.push(() => { slot.cleanup?.(); slot.cleanup = fn(); }); },
@@ -107,6 +108,26 @@ test('response evidence opens the exact raw record, repeat jumps refocus, and pa
   locate(2); assert.equal(ui.controls().paused, false); assert.equal(ui.focused.length, count + 1);
   assert.equal(ui.find('IpControlRecordDetail'), undefined);
   ui.dispose(); locate(1); assert.equal(ui.focused.length, count + 1);
+});
+
+test('retained raw rows reflect an updated verdict and endpoint without accepting stale detail clicks', () => {
+  const row = { id: 2, at: 400, direction: 'RX', hex: 'ABCD' };
+  const retained = read({ entries: [row] });
+  const ui = trafficFixture(retained);
+  const record = () => ui.find('button', node => node.props['data-ip-record-id'] === 2);
+  const first = record();
+  assert.match(text(first), /127\.0\.0\.1:8192/);
+  const result = { ...transaction(1, 'matched'), writeState: 'written', rxRecordId: 2, replyCheck: { status: 'pass' } };
+  ui.update({ ...retained, host: '192.0.2.1', transactions: [result] });
+  assert.match(text(record()), /192\.0\.2\.1:8192/);
+  assert.match(text(record()), /PASS/);
+  ui.update({ ...retained, transactions: [{ ...result, replyCheck: { status: 'fail' } }] });
+  assert.match(text(record()), /FAIL/);
+  ui.update({ ...retained, recordEpoch: 2, entries: [{ ...row, hex: 'FEFE' }] });
+  ui.draw();
+  first.props.onClick({ currentTarget: {} });
+  assert.equal(ui.find('IpControlRecordDetail'), undefined);
+  ui.dispose();
 });
 
 test('missing raw evidence is never fabricated and UDP retains a distinct conservative ambiguity explanation', () => {

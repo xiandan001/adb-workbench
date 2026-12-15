@@ -1,5 +1,5 @@
 import { tr, useLocale } from '../../shared/i18n.js';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Boxes, Info, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { isDarkTheme } from '../../shared/theme';
 import AiToolsDialog from './AiToolsDialog';
@@ -20,7 +20,9 @@ import { NATIVE_ACCOUNT_PRESETS } from './aiProviderPresets';
 import { aiToolsCan, providerDraft, providerInput } from './aiToolsModel';
 import { connectionCompletionNotice, connectionFeedback, providerFeedbackCurrent, providerFeedbackToken } from './aiProviderHomeModel';
 
-export default function AiToolsWorkspace({ active = true, incomingTabRequest, theme, isDark = isDarkTheme(theme), showToast, onRequest, onOpenMembership, membershipActive }) {
+export default memo(AiToolsWorkspace);
+
+function AiToolsWorkspace({ active = true, incomingTabRequest, theme, isDark = isDarkTheme(theme), showToast, onRequest, onOpenMembership, membershipActive }) {
   useLocale();
   const [snapshot, setSnapshot] = useState(null); const snapshotRef = useRef(null); const requestRef = useRef(onRequest);
   const [loading, setLoading] = useState(false); const [error, setError] = useState(''); const [tab, setTab] = useState('providers');

@@ -1,4 +1,5 @@
 {
+  "无法识别文本编码或文件包含二进制数据，以下仅显示原始字节。": "The text encoding is unknown or the file contains binary data. Only a sample of raw bytes is shown.",
   "需要重新授权": "Reauthorization needed",
   "无法连接 AI 供应商，请检查网络或代理后重试。未自动重发。": "Cannot reach the AI provider. Check the network or proxy and retry. Nothing was resent automatically.",
   "无法解析 AI 供应商域名，请检查 DNS 或代理后重试。未自动重发。": "Cannot resolve the AI provider domain. Check DNS or your proxy and retry. Nothing was resent automatically.",

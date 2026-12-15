@@ -12,6 +12,7 @@ import * as shortcuts from '../src/shared/deviceNavigationShortcuts.js';
 const require = createRequire(import.meta.url), lucide = require('lucide-react');
 const locales = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'];
 const reason = '设备需支持音量组合键解锁；点击仅发送按键，请确认触摸是否恢复。';
+const sidebarReason = '已安装侧边栏应用；动态广播无法预检，可点击尝试';
 const sent = '已发送童锁解锁按键，请确认触摸是否恢复。';
 const element = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) });
 const walk = (node, predicate) => !node || typeof node !== 'object' ? [] : [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => walk(child, predicate))];
@@ -40,7 +41,9 @@ async function fixture(name = 'DeviceNavigationControls', { config, isOnline = t
     localStorage: storage, window: { electronAPI: new Proxy({}, { get() { assert.fail('No device API access in renderer fixture'); } }) },
     React: { createElement: element, Fragment: Symbol('Fragment') }, isDarkTheme: () => false,
     createShortcutExecutor: () => async args => { calls.push(args); return execute(args); },
-    useDeviceShortcutCapabilities: (_deviceId, _isOnline, value) => value.slots.filter(item => item.action === 'childLockUnlock').map(item => ({ id: item.id, status: 'unknown', reason })),
+    useDeviceShortcutCapabilities: (_deviceId, _isOnline, value) => value.slots.filter(item => ['sidebar', 'childLockUnlock'].includes(item.action)).map(item => ({
+      id: item.id, status: 'unknown', reason: item.action === 'sidebar' ? sidebarReason : reason
+    })),
     DeviceShortcutEditor: () => null, DeviceShortcutConfirm: () => null, SelectMenu: () => null };
   runInNewContext(await compile(name), sandbox);
   const props = { deviceId: 'selected-card-B', isOnline, theme: {}, showToast: value => toasts.push(value),
@@ -51,17 +54,22 @@ async function fixture(name = 'DeviceNavigationControls', { config, isOnline = t
 const buttons = tree => walk(tree, node => node.type === 'button' && cssClass(node, 'device-navigation-button'));
 const buttonFor = (tree, label) => { const found = buttons(tree).find(node => node.props['aria-label'] === label); assert.ok(found, `Missing button: ${label}`); return found; };
 
-test('five locales render the new Android factory child-lock button with an unknown-support hint and Unlock icon', async () => {
+test('five locales keep support hints on hover and for assistive technology without extra shortcut icons', async () => {
   try {
     for (const locale of locales) {
       await setLanguage(locale);
       const h = await fixture(), tree = h.draw(), rendered = buttons(tree);
       assert.deepEqual(rendered.map(node => node.props['aria-label']), ['回到桌面', '打开侧边栏', '打开系统设置', '童锁解锁'].map(label => tr(label)));
-      const child = buttonFor(tree, tr('童锁解锁'));
-      assert.equal(child.props.disabled, false);
-      assert.ok(walk(child, node => node.type === lucide.Unlock).length);
-      assert.ok(walk(child, node => node.type === lucide.CircleHelp).length);
-      assert.ok(text(tree).includes(tr(reason)));
+      for (const [label, icon, hint] of [['打开侧边栏', lucide.PanelRightOpen, sidebarReason], ['童锁解锁', lucide.Unlock, reason]]) {
+        const button = buttonFor(tree, tr(label));
+        assert.equal(button.props.disabled, false);
+        assert.equal(walk(button, node => node.type === icon).length, 1);
+        assert.equal(walk(button, node => node.type === lucide.CircleHelp).length, 0);
+        const wrapper = walk(tree, node => node.children.includes(button))[0];
+        assert.equal(wrapper.props.title, tr(label) + ' · ' + tr(hint));
+        const description = walk(wrapper, node => node.props.id === button.props['aria-describedby'])[0];
+        assert.equal(text(description), tr(hint));
+      }
       assert.equal(rendered.some(node => node.props['aria-label'] === tr('打开白板')), false);
       if (locale !== 'zh-CN') { assert.notEqual(tr('童锁解锁'), '童锁解锁'); assert.notEqual(tr(reason), reason); assert.notEqual(tr(sent), sent); }
       assert.deepEqual(h.calls, []);

@@ -22,6 +22,27 @@ test('nonce-verified Bash markers are consumed across all byte boundaries and ra
   assert.equal(h.integration.snapshot().promptId, 2);
   assert.ok(!JSON.stringify(h.integration.snapshot()).includes(nonce));
 });
+test('ANSI-only runs stay contiguous, but split OSC and incomplete escapes still go through the marker parser', () => {
+  const run = Buffer.from('\x1b[32m测试\x1b[0m\x1b[K\r\n'.repeat(900));
+  const title = Buffer.from('\x1b]0;标题\x1b\\');
+  const prompt = Buffer.from('\x1b[1muser$\x1b[0m ');
+  const raw = Buffer.concat([title, mark('R'), mark('A'), prompt, mark('B'), mark('C'), mark('E','6c73')]);
+  for (let cut = 0; cut <= raw.length; cut++) {
+    const h = fixture();
+    h.integration.feed(run);
+    assert.equal(h.data.length, 1);
+    h.integration.feed(raw.subarray(0, cut));
+    h.integration.feed(raw.subarray(cut));
+    assert.deepEqual(Buffer.concat(h.data), Buffer.concat([run, title, prompt]));
+    assert.deepEqual(h.markers.map(x => x.kind), ['prompt-start', 'prompt', 'running']);
+    assert.deepEqual(h.commands, ['ls']);
+  }
+  const h = fixture();
+  h.integration.feed(Buffer.concat([run, Buffer.from('\x1b')]));
+  h.integration.feed(mark('R').subarray(1));
+  assert.equal(h.integration.snapshot().status, 'ready');
+  assert.deepEqual(Buffer.concat(h.data), run);
+});
 test('raw TX is not an input to command capture; forged, replayed and out-of-order markers never learn', () => {
   const h = fixture();
   h.integration.feed(Buffer.concat([mark('R'), mark('A'), mark('B'), Buffer.from('Password: hidden\r\n'), mark('E', '736563726574'), mark('C'), mark('E', '66616b65', 'b'.repeat(64))]));

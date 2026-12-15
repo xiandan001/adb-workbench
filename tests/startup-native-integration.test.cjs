@@ -8,6 +8,27 @@ const parser = require('@babel/parser');
 const traverse = require('@babel/traverse').default;
 
 const source = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
+test('Windows 11 switches the compositor before startup without disabling GPU rendering', () => {
+  for (const [platform, release, expected] of [
+    ['win32', '10.0.22621', ['disable-direct-composition']],
+    ['win32', '10.0.22000', ['disable-direct-composition']],
+    ['win32', '10.0.19045', []], ['linux', '6.8.0', []], ['darwin', '23.4.0', []],
+  ]) {
+    const switches = [];
+    const stop = new Error('stop before opening any user data');
+    const app = {commandLine:{appendSwitch:key=>switches.push(key)}, getPath(){ throw stop; }};
+    assert.throws(() => vm.runInNewContext(source, {
+      process:{platform},
+      require(name) {
+        if (name === 'electron') return { app };
+        if (name === 'node:os') return { release:()=>release };
+        if (name === './lib/installer-startup-guard.cjs') return {runUnlessInstalling:(_ctx,start)=>start()};
+        return {};
+      },
+    }), err=>err===stop);
+    assert.deepEqual(switches, expected);
+  }
+});
 const ast = parser.parse(source, { sourceType: 'script' });
 function extract(select) {
   let found;
@@ -46,6 +67,12 @@ function harness() {
     directFirmware: { isProtected: () => false, cancelPending: () => calls.push('flash-wait-cancelled') },
     require(name) { assert.equal(name, './lib/harmony-media-window.cjs'); return { shutdownAll: async () => { calls.push('harmony-media'); } }; },
     startupPresentation: null, startupPresented: false, ipcMain: {},
+    mainTitleBar: {
+      windowOptions: () => ({ titleBarStyle: 'hidden' }),
+      argument: () => '--veylo-main-titlebar=#ffffff,#000000,custom',
+      attachWindow(window) { window.captionAttached = true; },
+    },
+    attachSerialTerminalShortcuts() {},
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1.25 }) },
     getMainWindowBounds: require('../electron/lib/main-window-bounds.cjs').getMainWindowBounds,
     console: { log() {} },
@@ -67,6 +94,9 @@ function harness() {
 test('first native window loads concurrently while hidden with unthrottled first frame and context before IPC', () => {
   const h = harness(); h.create();
   assert.equal(h.windows[0].options.show, false);
+  assert.equal(h.windows[0].options.paintWhenInitiallyHidden, true);
+  assert.equal(h.windows[0].options.titleBarStyle, 'hidden');
+  assert.ok(h.windows[0].captionAttached);
   assert.equal(h.windows[0].options.height, 960); assert.equal(h.windows[0].options.width, 1600);
   assert.equal(h.windows[0].options.x, 160); assert.equal(h.windows[0].options.y, 40);
   assert.equal(h.windows[0].options.webPreferences.backgroundThrottling, false);
@@ -136,6 +166,7 @@ test('confirmed quit cancels animation before awaiting potentially slow device c
 test('regular preload exposes only fixed one-way startup signals, never overlay controls', () => {
   const sent = []; const exposed = {};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8'), {
+    process: { argv: [] },
     require: () => ({ contextBridge: { exposeInMainWorld: (name, api) => { exposed[name] = api; } }, ipcRenderer: { send: (...args) => sent.push(args) }, webUtils: {} }),
   });
   const api = exposed.electronAPI; const flags = { startupAnimation: true, reducedMotion: false };

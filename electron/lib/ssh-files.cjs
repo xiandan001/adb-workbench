@@ -2,6 +2,7 @@ const { tr } = require('./localization.cjs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const policy = require('./ssh-files-policy.cjs');
+const { textPreview, binaryPreview, isTextPath } = require('./ssh-files-preview.cjs');
 const io = require('./ssh-files-io.cjs');
 const { createTransfers } = require('./ssh-files-transfers.cjs');
 
@@ -66,14 +67,18 @@ function createSshFiles({ getSftp, onChange = () => {}, assertSession = () => {}
       const raw = await io.directoryEntries(ctx, p);
       const entries = raw.map(entry => ({ name: entry.filename, ...policy.metadata(entry.attrs) })).filter(entry => entry.type !== 'special');
       entries.sort((a, b) => (a.type === 'directory' ? 0 : 1) - (b.type === 'directory' ? 0 : 1) || a.name.localeCompare(b.name));
-      page = { sessionId, path: p, entries, limit };
+      page = { sessionId, path: p, entries, limit, offset: 0 };
     }
-    const entries = page.entries.slice(0, page.limit); const rest = page.entries.slice(page.limit); let next;
-    if (rest.length) { next = randomUUID(); remember(cursors, next, { ...page, entries: rest }, 8); }
+    // A cursor owns a single immutable directory snapshot. Do not copy the
+    // remaining entries again on every page of a large listing.
+    const entries = page.entries.slice(page.offset, page.offset + page.limit);
+    const offset = page.offset + entries.length;
+    let next;
+    if (offset < page.entries.length) { next = randomUUID(); remember(cursors, next, { ...page, offset }, 8); }
     return { sessionId, path: page.path, entries, ...(next ? { cursor: next, truncated: true } : { truncated: false }) };
   }
 
-  async function preview({ sessionId, path: value, offset = 0, limit = policy.PAGE_BYTES } = {}) {
+  async function preview({ sessionId, path: value, offset = 0, limit = policy.PAGE_BYTES, encoding } = {}) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > policy.PAGE_BYTES) throw policy.fail('SFTP_RANGE_INVALID', tr("预览范围无效"));
     const ctx = await acquire(sessionId); const p = policy.remotePath(value); const stat = await io.noLinkPath(ctx, p);
     if (policy.typeOf(stat) !== 'file') throw policy.fail('SFTP_NOT_FILE', tr("只能预览普通文件，不能跟随符号链接"));
@@ -82,48 +87,42 @@ function createSshFiles({ getSftp, onChange = () => {}, assertSession = () => {}
     const mime = offset === 0 ? policy.imageMime(bytes) : null;
     const base = { sessionId, path: p, size: stat.size, readOnly: true, offset };
     if (mime) {
-      if (stat.size > policy.IMAGE_BYTES) return { ...base, kind: 'binary', reason: tr("图片超过 12 MiB，请下载后查看"), hasMore: false };
+      if (stat.size > policy.IMAGE_BYTES) return binaryPreview(base, bytes, tr("图片超过 12 MiB，请下载后查看"));
       const image = await io.readBytes(ctx, p, 0, policy.IMAGE_BYTES);
       if (image.bytes.length !== stat.size) throw policy.fail('SFTP_CHANGED', tr("图片读取不完整，请刷新后重试"));
-      if (policy.imageMime(image.bytes) !== mime || !policy.safeImageDimensions(image.bytes, mime)) return { ...base, kind: 'binary', reason: tr("图片格式无效或像素过大，请下载后查看"), hasMore: false };
+      if (policy.imageMime(image.bytes) !== mime || !policy.safeImageDimensions(image.bytes, mime)) return binaryPreview(base, bytes, tr("图片格式无效或像素过大，请下载后查看"));
       return { ...base, kind: 'image', dataUrl: `data:${mime};base64,${image.bytes.toString('base64')}`, nextOffset: stat.size, hasMore: false };
     }
-    let length = Math.min(limit, bytes.length); let text = policy.decodeText(bytes.subarray(0, length));
-    for (let trim = 1; text === null && trim <= 3 && length - trim > 0; trim++) {
-      const candidate = policy.decodeText(bytes.subarray(0, length - trim));
-      if (candidate !== null) { length -= trim; text = candidate; }
-    }
-    if (text === null && length <= 3) {
-      for (let take = length + 1; take <= Math.min(4, bytes.length); take++) {
-        const candidate = policy.decodeText(bytes.subarray(0, take));
-        if (candidate !== null) { length = take; text = candidate; break; }
-      }
-    }
-    if (text === null) return { ...base, kind: 'binary', reason: tr("该文件不是有效 UTF-8 文本，请下载后查看"), hasMore: false };
-    const nextOffset = offset + length;
-    return { ...base, kind: 'text', text, nextOffset, hasMore: nextOffset < stat.size };
+    return textPreview(base, bytes, limit, encoding);
   }
 
   async function openDocument(args = {}) {
     const result = await preview(args);
     if (documents.size >= 256) throw policy.fail('SFTP_DOCUMENT_LIMIT', tr("已打开 256 个编辑文件，请先关闭不再编辑的文件"));
     const documentId = randomUUID();
-    if (result.kind !== 'text' || result.size > policy.EDIT_BYTES) {
+    const verifyWholeSource = !args.offset && result.size > policy.PAGE_BYTES && result.kind === 'binary' && isTextPath(result.path);
+    if (result.size > policy.EDIT_BYTES || args.encoding != null || (!verifyWholeSource &&
+        (result.kind !== 'text' || result.encoding !== 'UTF-8' || result.paddingBytes))) {
       documents.set(documentId, { sessionId: args.sessionId, path: result.path, readOnly: true, expires: Infinity });
       return { ...result, documentId, readOnly: true };
     }
     const ctx = await acquire(args.sessionId); const read = await io.readBytes(ctx, result.path, 0, policy.EDIT_BYTES);
     const text = policy.decodeText(read.bytes);
-    if (text === null) {
+    if (text === null || verifyWholeSource) {
       documents.set(documentId, { sessionId: args.sessionId, path: result.path, readOnly: true, expires: Infinity });
-      return { ...result, kind: 'binary', text: undefined, documentId, readOnly: true };
+      // A source may start with ASCII yet contain legacy text, padding or binary
+      // data after page one. Inspect the bounded read before selecting a decoder.
+      const base = { sessionId:args.sessionId, path:result.path, size:read.stat.size, offset:0, documentId };
+      const full = textPreview(base, read.bytes, read.bytes.length);
+      if (full.kind !== 'text' || read.bytes.length <= policy.PAGE_BYTES) return full;
+      return textPreview(base, read.bytes, policy.PAGE_BYTES, full.encoding);
     }
     const current = await io.fingerprint(ctx, result.path, policy.EDIT_BYTES);
     if (current.hash !== policy.digest(read.bytes) || read.bytes.length !== current.stat.size) throw policy.fail('SFTP_CONFLICT', tr("远端文件已变化，请重新打开"));
     if (documents.size >= 256) throw policy.fail('SFTP_DOCUMENT_LIMIT', tr("已打开 256 个编辑文件，请先关闭不再编辑的文件"));
     const version = policy.revision(current.stat, current.hash);
     documents.set(documentId, { sessionId: args.sessionId, path: result.path, revision: version, expires: Infinity });
-    return { sessionId: args.sessionId, documentId, path: result.path, kind: 'text', text, size: current.stat.size, readOnly: false, revision: version, offset: 0, nextOffset: current.stat.size, hasMore: false };
+    return { sessionId: args.sessionId, documentId, path: result.path, kind: 'text', encoding:'UTF-8', text, size: current.stat.size, readOnly: false, revision: version, offset: 0, nextOffset: current.stat.size, hasMore: false };
   }
 
   async function saveDocument({ sessionId, documentId, revision, text } = {}) {

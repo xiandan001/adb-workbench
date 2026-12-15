@@ -30,7 +30,10 @@ test('owner replacement during await rejects late data and renderer error teleme
 });
 test('preload exposes fixed reporting operations without an access-token accessor', () => {
   const exposed = {}; const calls = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8'), { require: () => ({ contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } }, ipcRenderer: { invoke: (...args) => calls.push(args) }, webUtils: {} }) });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8'), {
+    process: { argv: [] },
+    require: () => ({ contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } }, ipcRenderer: { invoke: (...args) => calls.push(args) }, webUtils: {} }),
+  });
   exposed.electronAPI.feedbackContext(); exposed.electronAPI.feedbackPreview({ includeLogs: false });
   assert.deepEqual(calls.map(row => row[0]), ['feedback:context', 'feedback:preview']);
   assert.ok(!Object.keys(exposed.electronAPI).some(key => /^feedback.*token/i.test(key)));

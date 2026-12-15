@@ -10,14 +10,15 @@ export function formatBytes(value) {
 }
 
 export function sortArtifacts(items, order) {
-  return [...items].sort((a, b) => {
+  // Parse each timestamp only once, not on every comparison of a size batch.
+  return items.map(item => ({ item, time: new Date(item.updatedAt || item.createdAt || 0).getTime() })).sort((a, b) => {
     if (order === 'size') {
-      const size = (b.sizeBytes ?? -1) - (a.sizeBytes ?? -1);
+      const size = (b.item.sizeBytes ?? -1) - (a.item.sizeBytes ?? -1);
       if (size) return size;
     }
-    const difference = new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0);
+    const difference = b.time - a.time;
     return order === 'oldest' ? -difference : difference;
-  });
+  }).map(row => row.item);
 }
 
 export function resolveArtifactPreviewRequest(items, request, handledKey, busy = false) {

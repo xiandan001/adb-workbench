@@ -11,7 +11,8 @@ function harness({ native = true, missingContext = false, emptyMask = false, thr
   let sequence = 0; let play; let ready = 0; let finished = 0; let creations = 0;
   function makeCanvas(name) {
     const stack = []; let segments = [];
-    const context = { globalAlpha: 1, scale() {}, beginPath() { segments = []; }, roundRect() {},
+    const context = { globalAlpha: 1, scale() {}, beginPath() { segments = []; },
+      roundRect(x,y,w,h,r) { segments.push(['round',x,y,w,h,r]); },
       stroke() { if (name === 'host') strokes.push({ alpha: this.globalAlpha, segments: [...segments] }); },
       moveTo(x, y) { segments.push(['move', x, y]); }, lineTo(x, y) { segments.push(['line', x, y]); }, arc() {}, fill() {},
       fillText(text) { labels.push(text); }, fillRect() {}, createRadialGradient: () => ({ addColorStop: (offset, color) => colors.push([offset, color]) }),
@@ -43,7 +44,7 @@ test('native scene waits for play, preserves the 1000ms logo hold and finishes o
 test('scene morphs to the exact DIP target and retains a dim final wireframe until native handoff', () => {
   const h = harness({ ratio: 2 }); h.play({ target: { x: -80, y: 45, width: 1600, height: 900 } }); h.frame(0);
   assert.equal(h.host.width, 2880); assert.equal(h.host.height, 1620);
-  assert.deepEqual(h.frame(4180).strokes[0].segments.slice(0, 2), [['move', -80, 45], ['line', 1520, 45]]);
+  assert.deepEqual(h.frame(4180).strokes[0].segments[0], ['round', -80, 45, 1600, 900, 8]);
   assert.ok(Math.abs(h.strokes[0].alpha - .32) < 1e-9);
   const fade = h.frame(4290); assert.ok(Math.abs(fade.strokes[0].alpha - .16) < 1e-9);
   const done = h.frame(4400); assert.ok(Math.abs(done.strokes[0].alpha - .096) < 1e-9); assert.equal(h.finished(), 1);
@@ -57,14 +58,28 @@ test('approved morph reaches its exact midpoint at hold + 180ms transition + hal
   const sprites = h.frame(2630).draws.filter(item => item.name === 'sprite'); assert.equal(sprites.length, 820);
   const first = sprites[0];
   assert.ok(Math.abs(first.width - 5.4) < 1e-9);
-  assert.ok(Math.abs(first.x + first.width / 2 - (.25 * 730 + .5 * 1060 + .25 * 180 + Math.sin(3) * 20)) < 1e-9);
+  assert.ok(Math.abs(first.x + first.width / 2 - (.25 * 730 + .5 * 1060 + .25 * 188 + Math.sin(3) * 20)) < 1e-9);
   assert.ok(Math.abs(first.y + first.height / 2 - (.25 * 400 + .5 * 540 + .25 * 100 + Math.cos(3) * 20)) < 1e-9);
 });
 
 test('absent target retains the approved preview geometry and browser fallback has no native dependency', () => {
   const h = harness({ native: false }); assert.equal(h.frames.size, 1); h.frame(0);
-  assert.deepEqual(h.frame(4180).strokes[0].segments.slice(0, 2), [['move', 180, 100], ['line', 1740, 100]]);
+  assert.deepEqual(h.frame(4180).strokes[0].segments[0], ['round', 180, 100, 1560, 880, 8]);
   h.frame(4400); assert.equal(h.frames.size, 0);
+});
+
+test('no final wire or glowing particle is anchored at a square outer vertex', () => {
+  for (const ratio of [1, 1.25, 1.5, 2]) {
+    const h = harness({ ratio });
+    h.play({target:{x:100,y:100,width:960,height:640}}); h.frame(0);
+    const {draws,strokes} = h.frame(4400);
+    assert.deepEqual(strokes[0].segments[0], ['round',100,100,960,640,8]);
+    const points = draws.map(({x,y,width,height})=>[x+width/2,y+height/2]);
+    for (const [x,y] of [[100,100],[1060,100],[100,740],[1060,740]]) {
+      assert.ok(points.every(([a,b]) => Math.hypot(a-x,b-y) > 3));
+      assert.ok(strokes[0].segments.slice(1).every(([,a,b]) => a !== x || b !== y));
+    }
+  }
 });
 
 test('invalid targets and unavailable drawing fail open once after play without starting unbounded work', () => {

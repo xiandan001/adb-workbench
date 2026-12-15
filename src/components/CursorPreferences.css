@@ -1,0 +1,65 @@
+[data-cursor-picker] {
+  container: pointer-choices / inline-size;
+  border-top: 1px solid rgb(128 140 155 / 24%);
+  padding-block: 1rem .25rem;
+  margin-top: .5rem;
+  scroll-margin: 1.5rem;
+  --pointer-accent: #059669;
+}
+[data-workbench-tone="dark"] [data-cursor-picker] { --pointer-accent: #10ce9b; }
+.cursor-choice-row {
+  display: grid;
+  grid-template-columns: 4rem repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: .625rem;
+  margin-top: .75rem;
+}
+.cursor-choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  padding: .65rem .875rem;
+  min-width: 0;
+  min-height: 3.5rem;
+  border-radius: .75rem;
+  border: 1px solid rgb(128 140 155 / 32%);
+  background: rgb(128 140 155 / 5%);
+  font-size: .875rem;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  transition: background-color .12s, border-color .12s;
+}
+[data-cursor-id="system"] {
+  padding: .5rem .75rem;
+  border-radius: .55rem;
+  min-height: 2.125rem;
+  font-size: .8125rem;
+  gap: .375rem;
+}
+.cursor-choice-pair { display: inline-flex; flex: none; align-items: center; gap: .4rem; }
+.cursor-choice-pair [data-cursor-action] { cursor: var(--preview-action, pointer); }
+.cursor-choice-pair [data-cursor-text] { cursor: var(--preview-text, text); }
+.cursor-choice-pair [data-cursor-disabled] { cursor: var(--preview-disabled, not-allowed); }
+.cursor-choice:hover, .cursor-choice:focus-visible {
+  border-color: var(--pointer-accent);
+  background: rgb(16 185 129 / 6%);
+}
+.cursor-choice:focus-visible { outline: 2px solid var(--pointer-accent); outline-offset: 2px; }
+.cursor-choice[aria-pressed="true"] {
+  background: rgb(16 185 129 / 10%);
+  border-color: var(--pointer-accent);
+  box-shadow: inset 0 0 0 .5px var(--pointer-accent);
+}
+.cursor-choice svg:last-child { color: var(--pointer-accent); margin-left: auto; flex-shrink: 0; }
+html [data-cursor-picker] button.cursor-choice:enabled { cursor: var(--preview-pointer, auto); }
+@container pointer-choices (max-width: 46rem) {
+  .cursor-choice-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+  .cursor-choice-row > span { grid-column: 1 / -1; }
+  .cursor-choice-row .cursor-choice { flex-direction: column; justify-content: center; gap: .25rem; padding: .625rem .25rem; font-size: .8125rem; height: 100%; }
+  .cursor-choice-row .cursor-choice svg { position: absolute; top: .4rem; right: .4rem; }
+}
+@container pointer-choices (max-width: 29rem) {
+  .cursor-choice-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

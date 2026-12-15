@@ -516,7 +516,8 @@ export default function LogAnalyzer({ theme }) {
 
   // 日志列表列宽可拖拽调整（每列有 min/max 限制）
   // 列顺序：时间 | 级别 | 包名 | Tag | 消息
-  const colWidths = { ...viewPreferences.view.colWidths, level: 28 };
+  const { ts: tsWidth, pkg: pkgWidth, tag: tagWidth } = viewPreferences.view.colWidths;
+  const colWidths = useMemo(() => ({ ts:tsWidth, level:28, pkg:pkgWidth, tag:tagWidth }), [tsWidth, pkgWidth, tagWidth]);
   const setColWidths = useCallback(value => setViewField('colWidths', previous => {
     const next = typeof value === 'function' ? value({ ...previous, level: 28 }) : value;
     return { ts: next.ts, pkg: next.pkg, tag: next.tag };
@@ -697,7 +698,13 @@ export default function LogAnalyzer({ theme }) {
   }
 
   const syncLogViewport = useCallback((scrollTop, height) => {
-    pendingLogViewportRef.current = { scrollTop, height };
+    // Let native scrolling move within the overscan. Only advance the virtual
+    // window in small batches, keeping half the margin for the next frame.
+    const step = LOG_ROW_HEIGHT * (LOG_ROW_OVERSCAN / 2);
+    const windowTop = Math.floor(scrollTop / step) * step;
+    const pending = pendingLogViewportRef.current;
+    if (pending?.scrollTop === windowTop && pending.height === height) return;
+    pendingLogViewportRef.current = { scrollTop:windowTop, height };
     if (logViewportRafRef.current != null) return;
     logViewportRafRef.current = requestAnimationFrame(() => {
       logViewportRafRef.current = null;
@@ -1189,7 +1196,9 @@ export default function LogAnalyzer({ theme }) {
     catch { setNote(tr('该字段无法直接筛选，请在高级条件中核对。')); setNoteType('error'); }
   }, [setFilter]);
   const showDetail = useCallback(entry => {
-    const value = latestDocument.current, rows = value?.windowRows || [], index = rows.findIndex(row => logEntryIdentity(row, value.deviceId) === logEntryIdentity(entry, value.deviceId));
+    const value = latestDocument.current, rows = value?.windowRows || [];
+    const identity = logEntryIdentity(entry, value?.deviceId);
+    const index = rows.findIndex(row => row.id === entry.id && logEntryIdentity(row, value.deviceId) === identity);
     setDetailEntry({ entry: { ...entry }, context: index < 0 ? [entry] : rows.slice(Math.max(0, index - 5), index + 6), label: value?.sourceLabel || '', documentId: value?.documentId });
   }, []);
   function aroundEntry(entry) {

@@ -2,7 +2,7 @@ import { tr } from './i18n.js';
 export const SSH_LAYOUT_KEY = 'adb-workbench.ssh-layout.v1';
 export const MAX_SSH_DOCUMENTS = 12;
 const MAX_OPEN_BYTES = 64 * 1024 * 1024;
-export const DEFAULT_SSH_LAYOUT = Object.freeze({ version: 1, files: 0.27, editor: 0.48, transfersOpen: false, appearance: 'current' });
+export const DEFAULT_SSH_LAYOUT = Object.freeze({ version: 1, files: 0.27, editor: 0.42, filesOpen: true, transfersOpen: false, appearance: 'current' });
 const initialSession = () => ({ documents: [], activeDocumentId: '', activeTerminalId: '', directory: '', directoryRevision: 0 });
 export const emptySshView = () => ({ selectedSessionId: '', sessions: {} });
 
@@ -25,7 +25,10 @@ export function sshWorkspaceReducer(state, action) {
       if (index < 0) documents.push(document); else documents[index] = document;
       next = { ...current, documents, activeDocumentId: document.documentId };
     }
-  } else if (action.type === 'select-document') next = { ...current, activeDocumentId: action.documentId };
+    next.editorHidden = false;
+  } else if (action.type === 'select-document') next = { ...current, activeDocumentId: action.documentId, editorHidden:false };
+  else if (action.type === 'toggle-editor' && current.documents.length) next = { ...current, editorHidden:!current.editorHidden };
+  else if (action.type === 'toggle-terminal') next = { ...current, terminalHidden:!current.terminalHidden };
   else if (action.type === 'select-terminal') next = { ...current, activeTerminalId: action.terminalId };
   else if (action.type === 'directory') {
     if (action.revision !== undefined && action.revision !== (current.directoryRevision || 0)) return state;
@@ -72,7 +75,8 @@ export function normalizeSshLayout(value) {
   if (!value || value.version !== 1 || !Number.isFinite(value.files) || !Number.isFinite(value.editor) || typeof value.transfersOpen !== 'boolean') throw new Error(tr("SSH 布局数据无效"));
   const appearance = value.appearance === undefined ? 'current' : value.appearance;
   if (!['current', 'classic'].includes(appearance)) throw new Error(tr("SSH 布局主题无效"));
-  return { version: 1, files: Math.max(0.18, Math.min(0.45, value.files)), editor: Math.max(0.25, Math.min(0.75, value.editor)), transfersOpen: value.transfersOpen, appearance };
+  if (value.filesOpen !== undefined && typeof value.filesOpen !== 'boolean') throw new Error(tr("SSH 布局数据无效"));
+  return { version: 1, files: Math.max(0.18, Math.min(0.45, value.files)), editor: Math.max(0.25, Math.min(0.75, value.editor)), filesOpen:value.filesOpen !== false, transfersOpen: value.transfersOpen, appearance };
 }
 
 export function readSshLayout(storage = globalThis.localStorage) {

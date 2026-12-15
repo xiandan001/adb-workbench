@@ -1,0 +1,27 @@
+/* The OS supplies the cursor until a style is explicitly selected. Inherit
+   the arrow, leaving terminal, drag, resize and canvas cursors intact. */
+html[data-app-cursor],
+html[data-app-cursor] :is(dialog, .cursor-default) {
+  cursor: var(--app-cursor);
+}
+
+html[data-app-cursor] :is(button:enabled, a[href], summary, [role="button"], [role="tab"], .cursor-pointer,
+    input[type="checkbox"], input[type="radio"], .device-maintenance-toggle):not(:where(
+    :disabled, [aria-disabled="true"], .cursor-not-allowed, .cursor-wait, .cursor-crosshair, .select-text, [draggable="true"], [role="separator"])) {
+  cursor: var(--app-link-cursor);
+}
+
+html[data-app-cursor] :is(
+    input:is(:not([type]), [type=""], [type="text"], [type="search"], [type="password"],
+      [type="email"], [type="url"], [type="tel"], [type="number"]),
+    textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]
+  ):not(:where(:disabled, [aria-disabled="true"], .cursor-not-allowed, .cursor-wait,
+    .cursor-pointer, [draggable="true"], .xterm-helper-textarea)) {
+  cursor: var(--app-text-cursor);
+}
+
+html[data-app-cursor] :is(button:disabled, input:disabled, textarea:disabled, select:disabled,
+    [aria-disabled="true"], .cursor-not-allowed),
+html[data-app-cursor] :is(button:disabled, [role="button"][aria-disabled="true"]) :is(svg, span, .cursor-pointer) {
+  cursor: var(--app-disabled-cursor);
+}

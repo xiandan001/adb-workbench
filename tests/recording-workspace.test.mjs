@@ -76,6 +76,31 @@ test('new backend events beat a delayed initial snapshot and listeners clean up'
   assert.equal(updates.length, 1);
 });
 
+test('sibling device cards share one subscription and initial read, never actions or results', async () => {
+  const calls = [], first = [], second = [];
+  let listener, subscriptions = 0;
+  const sessions = [{id:'one', deviceId:'A'}, {id:'two', deviceId:'B'}];
+  const api = {
+    onRecordingState(callback) { listener = callback; subscriptions++; return () => { subscriptions--; }; },
+    async recordingSessionsList(args) { calls.push(args); return {success:true, sessions}; }
+  };
+  const a = watchDeviceRecordings(api, 'A', value => first.push(value.sessions));
+  const b = watchDeviceRecordings(api, 'B', value => second.push(value.sessions));
+  await flush();
+  assert.equal(subscriptions, 1);
+  assert.deepEqual(calls, [{}]);
+  assert.deepEqual(first, [[sessions[0]]]);
+  assert.deepEqual(second, [[sessions[1]]]);
+  a.dispose();
+  listener({sessions:[]});
+  assert.equal(first.length, 1);
+  assert.deepEqual(second.at(-1), []);
+  await b.refresh();
+  assert.deepEqual(calls, [{}, {deviceId:'B'}]);
+  b.dispose();
+  assert.equal(subscriptions, 0);
+});
+
 test('snapshot failure disables recording until a successful retry', async () => {
   const updates = [];
   let calls = 0;

@@ -13,8 +13,9 @@ function checkLimit(value, maximum) {
   }
 }
 
-function createSerialTerminalBuffer({ maxBytes = DEFAULT_MAX_BYTES, chunkBytes = CHUNK_BYTES } = {}) {
+function createSerialTerminalBuffer({ maxBytes = DEFAULT_MAX_BYTES, chunkBytes = CHUNK_BYTES, initialBytes = maxBytes } = {}) {
   checkLimit(maxBytes, MAX_BYTES);
+  checkLimit(initialBytes, maxBytes);
   checkLimit(chunkBytes, CHUNK_BYTES);
   let ring = null;
   let sessionId = null;
@@ -46,7 +47,14 @@ function createSerialTerminalBuffer({ maxBytes = DEFAULT_MAX_BYTES, chunkBytes =
     const nextOffset = endOffset + bytes.length;
     if (!Number.isSafeInteger(nextOffset)) throw terminalError('SERIAL_TERMINAL_OFFSET_INVALID', tr("串口终端数据位置超出范围，请重新连接"));
     if (!bytes.length) return endOffset;
-    if (!ring) ring = Buffer.alloc(maxBytes);
+    // A growing ring has not wrapped yet, so existing offsets remain absolute.
+    if (!ring || (ring.length < maxBytes && nextOffset > ring.length)) {
+      let capacity = ring?.length || initialBytes;
+      while (capacity < nextOffset && capacity < maxBytes) capacity = Math.min(maxBytes, capacity * 2);
+      const larger = Buffer.alloc(capacity);
+      ring?.copy(larger);
+      ring = larger;
+    }
     // A large callback copies only the retained suffix; ordinary appends touch
     // only new bytes and wrap at most once, never clone the whole history.
     const sourceStart = Math.max(0, bytes.length - maxBytes);
@@ -73,6 +81,14 @@ function createSerialTerminalBuffer({ maxBytes = DEFAULT_MAX_BYTES, chunkBytes =
     const length = Math.min(chunkBytes, endOffset - position);
     const start = position % maxBytes;
     const firstLength = Math.min(length, maxBytes - start);
+    if (request.binary === true) {
+      const bytes = new Uint8Array(length);
+      if (length) {
+        bytes.set(ring.subarray(start, start + firstLength));
+        if (length > firstLength) bytes.set(ring.subarray(0, length - firstLength), firstLength);
+      }
+      return { ...state, nextOffset: position + length, bytes, truncated: offset < state.startOffset };
+    }
     const hex = length ? ring.subarray(start, start + firstLength).toString('hex')
       + (firstLength < length ? ring.subarray(0, length - firstLength).toString('hex') : '') : '';
     return { ...state, nextOffset: position + length, hex, truncated: offset < state.startOffset };

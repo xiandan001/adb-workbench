@@ -1,4 +1,4 @@
-import { tr } from '../shared/i18n';
+import { tr, useLocale } from '../shared/i18n';
 
 function ruleText(rule) {
   if (!rule || typeof rule !== 'object') return '';
@@ -7,6 +7,7 @@ function ruleText(rule) {
 }
 
 export default function TaskAgentEvidence({ context }) {
+  useLocale();
   const data = [
     [tr('已存判定'), context.status], ...(context.caseStatus || context.caseIndex != null ? [[tr('参数行读回验收'), context.caseStatus]] : []), [tr('证据引用'), context.evidenceRef],
     [tr('校验规则快照'), ruleText(context.rule)], [tr('期望值'), context.expected], [tr('实际值'), context.actual],

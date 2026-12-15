@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include "resize-cursors.h"
+#include "window-corners.h"
 
 namespace {
 constexpr UINT_PTR kSubclass = 1;
@@ -191,6 +193,63 @@ napi_value Boolean(napi_env env, bool result) {
   return value;
 }
 
+napi_value InstallWindowCorners(napi_env env, napi_callback_info info) {
+  napi_value args[2];
+  size_t count = 2;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 1) return Boolean(env, false);
+  const HWND window = ReadWindow(env, args[0]);
+  return Boolean(env, window && window_corners::Attach(window));
+}
+
+napi_value SetFrameTone(napi_env env, napi_callback_info info) {
+  napi_value args[3];
+  size_t count = 3;
+  bool dark = false;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
+      napi_get_value_bool(env, args[1], &dark) != napi_ok) return Boolean(env, false);
+  const HWND window = ReadWindow(env, args[0]);
+  if (!window) return Boolean(env, false);
+  HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW)};
+  const bool custom = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                      !(contrast.dwFlags & HCF_HIGHCONTRASTON);
+  const COLORREF color = custom ? (dark ? RGB(62, 65, 69) : RGB(201, 207, 216)) : DWMWA_COLOR_DEFAULT;
+  return Boolean(env, SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &color, sizeof(color))));
+}
+
+napi_value SetResizeCursor(napi_env env, napi_callback_info info) {
+  napi_value args[10];
+  size_t count = 10;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok ||
+      (count != 3 && count != 6 && count != 9))
+    return Boolean(env, false);
+  const HWND window = ReadWindow(env, args[0]);
+  if (!window) return Boolean(env, false);
+  napi_valuetype first, second;
+  if (napi_typeof(env, args[1], &first) != napi_ok || napi_typeof(env, args[2], &second) != napi_ok)
+    return Boolean(env, false);
+  const bool clear = count == 3 && first == napi_null && second == napi_null;
+  double start = 0, end = 0;
+  const auto integer = [&](size_t index, int max, double& out) {
+    return napi_get_value_double(env, args[index], &out) == napi_ok && out >= 0 && out <= max && std::floor(out) == out;
+  };
+  if (!clear && (!integer(1, 0xffffff, start) || !integer(2, 0xffffff, end))) return Boolean(env, false);
+  const auto readImage = [&](size_t index, resize_cursors::CursorImage& image) {
+    void* pixels = nullptr;
+    size_t length = 0;
+    double x, y;
+    if (napi_get_buffer_info(env, args[index], &pixels, &length) != napi_ok || !pixels ||
+        length != sizeof(image.pixels) || !integer(index + 1, resize_cursors::kDip - 1, x) ||
+        !integer(index + 2, resize_cursors::kDip - 1, y)) return false;
+    std::memcpy(image.pixels, pixels, length);
+    image.tip = {static_cast<LONG>(x), static_cast<LONG>(y)};
+    return true;
+  };
+  resize_cursors::CursorImage hand, pointer;
+  if ((count >= 6 && !readImage(3, hand)) || (count == 9 && !readImage(6, pointer))) return Boolean(env, false);
+  return Boolean(env, resize_cursors::Configure(window, static_cast<DWORD>(start), static_cast<DWORD>(end),
+      count >= 6 ? &hand : nullptr, count == 9 ? &pointer : nullptr, clear));
+}
+
 napi_value SetMaximizeRect(napi_env env, napi_callback_info info) {
   napi_value args[6];
   size_t count = 6;
@@ -228,10 +287,13 @@ NAPI_MODULE_INIT() {
   napi_value message;
   napi_create_uint32(env, kStateMessage, &message);
   const napi_property_descriptor properties[]{
+    {"installWindowCorners", nullptr, InstallWindowCorners, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setFrameTone", nullptr, SetFrameTone, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setResizeCursor", nullptr, SetResizeCursor, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setMaximizeRect", nullptr, SetMaximizeRect, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"clearMaximizeRect", nullptr, ClearMaximizeRect, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stateMessage", nullptr, nullptr, nullptr, nullptr, message, napi_default, nullptr}
   };
-  napi_define_properties(env, exports, 3, properties);
+  napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
   return exports;
 }

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Copy } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
+import SelectMenu from './SelectMenu.jsx';
 
 const configFor = (tab, url) => {
   if (tab === 'claude') return `claude mcp add --transport http android-log-analyzer ${url}`;
@@ -12,6 +13,7 @@ export default function LogMcpGuidance({ port, running, isDark, configTab, onCon
   useLocale();
   const [copyStatus, setCopyStatus] = useState(null);
   const [scope, setScope] = useState('all');
+  const scopeId = useId();
   const url = `http://127.0.0.1:${port}/mcp${scope === 'all' ? '' : `?scope=${scope}`}`;
   const config = configFor(configTab, url);
   const configTabs = [{ id: 'trae', label: tr('Trae / Cursor 配置') }, { id: 'claude', label: 'Claude Code' }, { id: 'codex', label: 'Codex' }];
@@ -62,14 +64,12 @@ export default function LogMcpGuidance({ port, running, isDark, configTab, onCon
       {!running && <p className="text-xs leading-5">{tr('先在 AI 日志助手的设置里开启 MCP，再配置客户端。')}</p>}
       <p className="text-xs leading-5 opacity-80">{tr('客户端只配置这个本机地址，无需密钥或配对。开启服务后，本机客户端可读取留存的测试报文或当前打开的证据；外部 Agent 可能使用云模型。')}</p>
       <div className="space-y-2 border-t border-current/10 pt-3">
-        <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-          {tr('工具范围')}
-          <select value={scope} onChange={event => { setScope(event.target.value); setCopyStatus(null); }}
-            className={`max-w-full rounded-lg border border-current/20 px-2 py-1.5 text-xs ${isDark ? 'bg-[#1A252A] text-slate-100' : 'bg-white text-slate-800'}`}>
-            <option value="all">{tr('完整工具')}</option>
-            {topics.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select>
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+          <label htmlFor={scopeId}>{tr('工具范围')}</label>
+          <SelectMenu compact id={scopeId} ariaLabel={tr('工具范围')} accent="cyan" isDark={isDark} className="w-52 max-w-full"
+            value={scope} onChange={value => { setScope(value); setCopyStatus(null); }}
+            options={[{value:'all', label:tr('完整工具')}, ...topics.map(([value, label]) => ({ value, label }))]} />
+        </div>
         <p className="text-xs leading-5 opacity-80">{tr('只做一类任务时，选择对应范围以减少 Agent 看到的工具。替换客户端原有地址，不要同时保留完整配置；修改后重新连接。')}</p>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <code className={`select-all break-all text-sm ${accent}`}>{url}</code>

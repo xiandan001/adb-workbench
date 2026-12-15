@@ -10,7 +10,7 @@ test('pasted event references select the real row and original reference only in
   const source = readFileSync(file,'utf8').replace(/^import .+;\r?\n/gm,'').replace('export default function','function');
   const jsx = transformSync('EvidenceTimeline.jsx',source,{jsx:{runtime:'classic',pragma:'createElement',pragmaFrag:'Fragment'}}).code;
   let cursor=0;const state=[], selected=[];
-  const component=runInNewContext(jsx+'\nEvidenceTimeline',{createElement,Fragment, useLocale(){},useEffect(){},useRef:()=>({current:null}),
+  const component=runInNewContext(jsx+'\nEvidenceTimeline',{createElement,Fragment, SelectMenu:'SelectMenu', useId:()=> 'evidence-source', useLocale(){},useEffect(){},useRef:()=>({current:null}),
     useState(initial){ const i=cursor++; if (!(i in state)) state[i]=initial; return [state[i],value=>{state[i]=value;}]; },
     tr:value=>value, ...Object.fromEntries(['Clock3','FileText','Flag','Play'].map(key=>[key,key]))});
   const original={id:'event-0',eventRef:'ep-first',kind:'log',source:'logs',references:[{name:'evidence/device-timeline.jsonl',line:14}]};

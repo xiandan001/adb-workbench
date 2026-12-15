@@ -1,0 +1,68 @@
+.ssh-file-editor {
+  container: ssh-editor / inline-size;
+  overflow: hidden;
+}
+.ssh-editor-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+.ssh-editor-body > textarea { min-width: 0; }
+.ssh-editor-body[data-mode="preview"] > textarea { display: none; }
+.ssh-editor-body[data-mode="split"] > * { flex: 1 1 0%; min-width: 0; width: 0; }
+.ssh-editor-body[data-mode="split"] > .ssh-md-reader { border-left: 1px solid rgb(148 163 184 / 25%); }
+.ssh-editor-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+  background: rgb(148 163 184 / 10%);
+  padding: 2px;
+}
+.ssh-editor-switch button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 8px; border-radius: 5px; font-size: 12px; white-space: nowrap; }
+.ssh-editor-switch button:hover { background: rgb(148 163 184 / 15%); }
+.ssh-editor-switch button[aria-pressed="true"] { background: rgb(16 185 129 / 15%); color: #047857; }
+.ssh-workspace[data-dark="true"] .ssh-editor-switch button[aria-pressed="true"] { color: #6ee7b7; }
+@container ssh-editor (max-width: 750px) {
+  .ssh-editor-switch button span, .ssh-save-caption { display: none; }
+  .ssh-editor-switch button { padding: 6px; }
+}
+.ssh-md-reader {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 20px 28px;
+  overflow: auto;
+  user-select: text;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.75;
+  --md-line: rgb(148 163 184 / 28%);
+  --md-accent: #047857;
+  --md-surface: rgb(148 163 184 / 12%);
+}
+.ssh-workspace[data-dark="true"] .ssh-md-reader { --md-accent: #6ee7b7; }
+.ssh-md-reader :is(h1,h2,h3,h4,h5,h6) { line-height: 1.35; font-weight: 650; margin: 1.25em 0 .5em; }
+.ssh-md-reader h1 { font-size: 1.5em; padding-bottom: .45em; border-bottom: 1px solid var(--md-line); }
+.ssh-md-reader h2 { font-size: 1.26em; }
+.ssh-md-reader h3 { font-size: 1.12em; }
+.ssh-md-reader :is(p,ul,ol,blockquote,pre,.ssh-md-table) { margin-block: .7em; }
+.ssh-md-reader > :first-child { margin-top: 0; }
+.ssh-md-reader :is(ul,ol) { padding-left: 1.55em; }
+.ssh-md-reader :is(ul,ol) :is(ul,ol) { margin-block: .15em; }
+.ssh-md-reader ul { list-style: disc; }
+.ssh-md-reader ol { list-style: decimal; }
+.ssh-md-reader li::marker { color: var(--md-accent); }
+.ssh-md-reader .ssh-md-task { list-style: none; }
+.ssh-md-reader input { margin-right: .5em; accent-color: var(--md-accent); }
+.ssh-md-reader hr { margin-block: 1.3em; border-color: var(--md-line); }
+.ssh-md-reader blockquote { padding: .15em 1em; border-left: 3px solid #10b981; background: var(--md-surface); }
+.ssh-md-reader .ssh-md-link { color: var(--md-accent); text-decoration: underline; text-underline-offset: 3px; }
+.ssh-md-reader .ssh-md-image, .ssh-md-reader .ssh-md-notice { font-size: .9em; opacity: .75; }
+.ssh-md-reader :not(pre) > code { padding: .12em .3em; border-radius: 4px; background: var(--md-surface); font-size: .93em; }
+.ssh-md-reader pre { padding: 12px; overflow: auto; font-size: 13px; line-height: 1.5; border-radius: 7px; background: var(--md-surface); }
+.ssh-md-table { overflow-x: auto; }
+.ssh-md-table table { min-width: 100%; border-collapse: collapse; font-size: 13px; }
+.ssh-md-table :is(th,td) { border: 1px solid var(--md-line); padding: .35em .7em; }
+.ssh-md-table th { background: var(--md-surface); font-weight: 600; }

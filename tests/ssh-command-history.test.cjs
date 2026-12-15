@@ -9,6 +9,19 @@ const { createSshCommandHistory } = require('../electron/lib/ssh-command-history
 const identity = { host: 'host-one.example', port: 22, username: 'tester' };
 const FILE_NAME = 'ssh-command-history.v1.json';
 
+test('favorites stay encrypted and host-bound, survive deduplication and support explicit removal',t=>{
+  const f=fixture(t);
+  const entry=f.store.record(identity,'fixture favorite');
+  assert.equal(f.store.favorite(identity,entry.id,true).entries[0].favorite,true);
+  f.store.record(identity,'fixture favorite');
+  assert.equal(createSshCommandHistory(f.options).list(identity).entries[0].favorite,true);
+  assert.throws(()=>f.store.favorite({...identity,host:'other'},entry.id,false),{code:'SSH_HISTORY_ENTRY_INVALID'});
+  assert.equal(f.store.list(identity).entries[0].favorite,true);
+  assert.throws(()=>f.store.favorite(identity,entry.id,1),{code:'SSH_HISTORY_ENTRY_INVALID'});
+  assert.equal(f.store.favorite(identity,entry.id,false).entries[0].favorite,undefined);
+  assert.equal(createSshCommandHistory(f.options).list(identity).entries[0].favorite,undefined);
+});
+
 function fixture(t, { available = true } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-history-test-'));
   t.after(() => {

@@ -32,8 +32,13 @@ test('encrypted selection never becomes an import token until a valid decrypted 
 });
 test('sidebar preferences immediately follow membership without removing background task stack', () => {
   const source = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
-  const nav = source.slice(source.indexOf('<nav'), source.indexOf('</nav>'));
-  assert.ok(nav.indexOf('AI 日志助手') < nav.indexOf('会员中心'));
-  assert.ok(nav.indexOf('会员中心') < nav.indexOf('偏好设置'));
-  assert.ok(source.includes('<BackgroundTaskStack'));
+  const sidebar = readFileSync(new URL('../src/components/WorkbenchSidebar.jsx', import.meta.url), 'utf8');
+  const destinations = group => {
+    const rows = sidebar.match(new RegExp('const ' + group + ' = \\[([\\s\\S]*?)\\];'))[1];
+    return [...rows.matchAll(/\[['"]([^'"]+)['"]/g)].map(match => match[1]);
+  };
+  assert.equal(destinations('centerItems').at(-1), 'logs');
+  assert.deepEqual(destinations('utilityItems').slice(0, 2), ['member', 'settings']);
+  assert.match(sidebar, /<nav\b[\s\S]*centerItems\.map\(renderItem\)[\s\S]*<footer\b[\s\S]*utilityItems\.map\(renderItem\)[\s\S]*renderStatus\?\.\(rail\)/);
+  assert.match(source, /<WorkbenchSidebar\b[\s\S]*renderStatus=\{[\s\S]*<BackgroundTaskStack\b/);
 });

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import '../electron/cursor-window.js'
 import LogWindowApp from './components/LogWindowApp.jsx'
 import UiMotionPreferences from './components/UiMotionPreferences'
 import { initializeLanguage } from './shared/i18n.js'

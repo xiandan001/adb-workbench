@@ -7,7 +7,7 @@ import './styles/preferences.css';
 import brandIcon from '../assets/brand/icon-128.png';
 import themes from './data/themes';
 import { getChangelog } from './data/changelogs';
-import DeviceCard from './components/DeviceCard';
+import DeviceCard from './components/DeviceCardSlot';
 import ConnectionHistoryPage from './components/ConnectionHistoryPage';
 import { MemberCenter, PerformanceDashboard, TaskCenter, TroubleshootingWizard, ArtifactCenter, QualityCenter, SerialPanel, warmWorkbenchPage } from './components/deferredWorkbenchPages.jsx';
 import MembershipDialog from './components/MembershipDialog';
@@ -34,6 +34,8 @@ import SelectMenu from './components/SelectMenu';
 import ScreenshotResult from './components/ScreenshotResult';
 import SettingsCategoryTabs from './components/SettingsCategoryTabs';
 import SettingsSoftwareDirectory from './components/SettingsSoftwareDirectory';
+import CursorPreferences from './components/CursorPreferences';
+import { saveCursor } from '../electron/ui-cursor.js';
 import StartupPreferences from './components/StartupPreferences';
 import LanguagePreferences from './components/LanguagePreferences';
 import InitialLanguageDialog from './components/InitialLanguageDialog';
@@ -71,6 +73,14 @@ const FirmwareWorkspace = lazy(() => import('./components/FirmwareWorkspace'));
 const SettingsLegal = lazy(() => import('./components/SettingsLegal'));
 const DataMigrationSettings = lazy(() => import('./components/DataMigrationSettings'));
 
+// Keep local drafts and in-flight migrations once visited, but do not mount
+// their listeners or fetch migration state just to open Preferences.
+function VisitedSettingsSection({ hidden, ...props }) {
+  const [visited, setVisited] = useState(!hidden);
+  if (!hidden && !visited) setVisited(true);
+  return hidden && !visited ? null : <section hidden={hidden} {...props} />;
+}
+
 async function requestAiTools(command, args = {}) {
   const response = await window.electronAPI.aiToolsRequest({ command, args });
   if (!response?.success) throw Object.assign(new Error(response?.error?.message || tr("AI 工具操作未完成")), { code: response?.error?.code, backupId: response?.error?.backupId });
@@ -100,7 +110,7 @@ function App() {
   const applicationMemoryRef = useRef(applicationBoot.value);
   const [applicationSaveError, setApplicationSaveError] = useState(applicationBoot.error);
   const selectedApplication = navigationContext?.deviceId === activeDeviceId ? navigationContext.packageName || '' : applicationForDevice(applicationMemory, activeDeviceId);
-  const applicationContext = { deviceId: activeDeviceId, packageName: selectedApplication };
+  const applicationContext = useMemo(() => ({ deviceId: activeDeviceId, packageName: selectedApplication }), [activeDeviceId, selectedApplication]);
   const [loading, setLoading] = useState(false);
   const [discoveryNotice, setDiscoveryNotice] = useState({ channels: [], failure: '', initial: true });
   const { errors: deviceOperationErrors, showError: showDeviceOperationError, dismissError: dismissDeviceOperationError } = useDeviceOperationErrors();
@@ -163,6 +173,7 @@ function App() {
   };
   const [activeSettingsSection, setActiveSettingsSection] = useState('settings-commands');
   const [activeSettingsCategory, setActiveSettingsCategory] = useState('software');
+  const shownSetting = activeSettingsCategory === 'software' ? activeSettingsSection : '';
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [wifiIp, setWifiIp] = useState('');
   const [isConnecting, setIsConnecting] = useState(false);
@@ -418,7 +429,7 @@ function App() {
   // VIP 会员状态
   const { status: vipStatus, refresh: refreshVipStatus, acceptVerifiedStatus } = useMembershipStatus();
 
-  const openMembership = ({ deviceId = activeDeviceId, feature, capability } = {}) => {
+  const openMembership = useCallback(({ deviceId = activeDeviceId, feature, capability } = {}) => {
     if (membershipOriginRef.current?.open) return;
     const selectedId = activeTab === 'troubleshoot' ? deviceId : activeDeviceId;
     rememberMembershipOrigin({
@@ -427,7 +438,8 @@ function App() {
     });
     if (selectedId !== activeDeviceId) setActiveDeviceId(selectedId);
     void refreshVipStatus();
-  };
+  }, [activeDeviceId, activeTab, rememberMembershipOrigin, refreshVipStatus]);
+  const openToolsMembership = useCallback(() => openMembership({ deviceId: '', feature: tr('AI 工具管理'), capability: 'ai-tools' }), [openMembership]);
   const returnFromMembership = () => {
     const origin = membershipOriginRef.current;
     if (!origin?.open) return;
@@ -775,10 +787,15 @@ function App() {
     return [...builtIns, ...searchDestinations(), ...(globalCommandSettings.customCommands || []), ...indexedSearch.records];
   }, [globalCommandSettings.customCommands, indexedSearch.records, locale]);
 
-  const openTaskRun = (id) => {
+  const openTaskRun = useCallback((id) => {
     const requestId = ++activityTaskRequestRef.current;
     setActivityTaskId(id); setActivityTaskRequest(requestId); setActiveTab('tasks');
-  };
+  }, [setActiveTab]);
+  const openAiTask = useCallback(id => { setActivityTaskId(''); setAiTaskId(id); setActiveTab('tasks'); }, [setActiveTab]);
+  const openRelatedTask = useCallback(({ runId, scriptId }) => {
+    if (runId) openTaskRun(runId);
+    else if (scriptId) openAiTask(scriptId);
+  }, [openTaskRun, openAiTask]);
   const taskRequestHandled = ({ id, requestId }) => {
     if (activityTaskRequestRef.current === requestId) setActivityTaskId(previous => previous === id ? '' : previous);
   };
@@ -1887,7 +1904,12 @@ function App() {
 
           <div className="flex flex-wrap items-center gap-2">
             <DiagnosticCaptureButton theme={t} open={diagnosticOpen} onOpenChange={setDiagnosticOpen} />
-            <WorkbenchWorksets theme={t} devices={devices} deviceId={activeDeviceId} packageName={selectedApplication} page={activeTab} onRestore={restoreWorkset} />
+            <WorkbenchWorksets theme={t} devices={devices} deviceId={activeDeviceId} packageName={selectedApplication} page={activeTab} onRestore={restoreWorkset}
+              renderTarget={deviceCards.length > 0 && ['devices', 'troubleshoot', 'quality', 'tasks', 'performance', 'artifacts'].includes(activeTab)
+                ? close => <WorkbenchContextBar devices={deviceCards} activeDevice={activeDevice} deviceNames={deviceNames} onDeviceChange={chooseDevice}
+                    listPlaceholder={listPlaceholder} packageName={selectedApplication} onApplicationChange={chooseApplication}
+                    theme={t} onEnvironment={() => { close(); setEnvironmentCheckModalOpen(true); }} />
+                : undefined} />
             <button type="button" onClick={() => setCommandPaletteOpen(true)} title={tr('搜索功能、设置和报告')} aria-label={tr('搜索功能、设置和报告')} className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm ${t.button.secondary}`}><Search size={16} /><span className="hidden sm:inline">{tr('搜索')}</span></button>
           </div>
 
@@ -1912,9 +1934,6 @@ function App() {
             </div>
           )}
           <LanguageLoadNotice />
-          {['devices', 'troubleshoot', 'quality', 'tasks', 'performance', 'artifacts'].includes(activeTab) &&
-            <WorkbenchContextBar devices={deviceCards} activeDevice={activeDevice} deviceNames={deviceNames} onDeviceChange={chooseDevice} listPlaceholder={listPlaceholder}
-              packageName={selectedApplication} onApplicationChange={chooseApplication} theme={t} onEnvironment={() => setEnvironmentCheckModalOpen(true)} />}
           {centerTabs && <div className="w-full min-w-0"><WorkbenchCenterTabs center={centerTabs} activeTab={currentCenterTab} onIntent={warmWorkbenchPage} onChange={page => {
             if (page === 'ai-analysis' || page === 'ai-task') {
               const mode = page === 'ai-task' ? 'task' : 'analysis';
@@ -2167,9 +2186,9 @@ function App() {
               <AiWorkspace active={activeTab === 'ai-workspace'} theme={t} devices={devices} activeDeviceId={activeDeviceId} applicationContext={applicationContext} incomingHandoffId={incomingHandoffId} usageTargetRef={setAiUsageTarget}
                 modeRequest={aiWorkspaceModeRequest} onModeChange={setAiWorkspaceMode}
                 incomingReportRef={incomingReportRef}
-                onOpenRelatedTask={({ runId, scriptId }) => { if (runId) openTaskRun(runId); else if (scriptId) { setActivityTaskId(''); setAiTaskId(scriptId); setActiveTab('tasks'); } }}
+                onOpenRelatedTask={openRelatedTask}
                 showToast={showToast} onOpenMembership={openMembership} membershipActive={canUseMembershipFeature(vipStatus, 'ai-workspace')}
-                onOpenTasks={id => { setActivityTaskId(''); setAiTaskId(id); setActiveTab('tasks'); }} />
+                onOpenTasks={openAiTask} />
             </Suspense>
           </div>}
           {sshVisited && <div hidden={activeTab !== 'ssh'}>
@@ -2179,7 +2198,7 @@ function App() {
           </div>}
           {aiToolsVisited && <div hidden={activeTab !== 'ai-tools'}>
             <Suspense fallback={<div className={t.textMuted}>{tr("正在加载 AI 工具管理…")}</div>}>
-              <AiToolsWorkspace active={activeTab === 'ai-tools'} incomingTabRequest={searchDestination?.kind === 'ai-tool' ? searchDestination : null} theme={t} isDark={isDark} showToast={showToast} onRequest={requestAiTools} onOpenMembership={() => openMembership({ deviceId: '', feature: tr('AI 工具管理'), capability: 'ai-tools' })} membershipActive={canUseMembershipFeature(vipStatus, 'ai-tools')} />
+              <AiToolsWorkspace active={activeTab === 'ai-tools'} incomingTabRequest={searchDestination?.kind === 'ai-tool' ? searchDestination : null} theme={t} isDark={isDark} showToast={showToast} onRequest={requestAiTools} onOpenMembership={openToolsMembership} membershipActive={canUseMembershipFeature(vipStatus, 'ai-tools')} />
             </Suspense>
           </div>}
           {activeTab === 'troubleshoot' && (
@@ -2285,7 +2304,7 @@ function App() {
 
           {activeTab === 'settings' && (
             <div className="preferences-frame">
-              <div data-settings-category-bar="" className={`sticky top-0 z-[8] pb-4 ${settingsNavShellClass}`}>
+              <div data-settings-category-bar="" className={`sticky top-0 z-[8] pb-2 mb-4 ${settingsNavShellClass}`}>
                 <SettingsCategoryTabs active={activeSettingsCategory} onChange={openSettingsCategory} theme={t} isDark={isDark} />
               </div>
 
@@ -2295,15 +2314,15 @@ function App() {
               <SettingsSoftwareDirectory sections={settingsSections} active={activeSettingsSection} select={openSettingsSection}
                 theme={t} normalClass={settingsNavItemClass} selectedClass={settingsNavActiveItemClass} />
               <div className="min-w-0">
-              <section id="settings-commands" hidden={activeSettingsSection !== 'settings-commands'} className="min-w-0 scroll-mt-24">
+              <VisitedSettingsSection id="settings-commands" hidden={shownSetting !== 'settings-commands'} className="min-w-0 scroll-mt-24">
               <GlobalCommandSettings
                 settings={globalCommandSettings}
                 theme={theme}
                 onChange={setGlobalCommandSettings}
               />
-              </section>
+              </VisitedSettingsSection>
 
-              <section id="settings-cast" hidden={activeSettingsSection !== 'settings-cast'} className={settingsSectionClass}>
+              {shownSetting === 'settings-cast' && <section id="settings-cast" className={settingsSectionClass}>
               <h3 className={`text-lg font-semibold mb-4 ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("Scrcpy 投屏设置")}</h3>
               <p className={`text-sm mb-6 ${isDarkTheme(t) ? 'text-[#9AA0A6]' : 'text-[#80868B]'}`}>{tr("这些设置将在启动新的投屏会话时应用。")}</p>
 
@@ -2360,9 +2379,9 @@ function App() {
                     options={['0', '1920', '1280', '1024', '720'].map(value => ({ value, label: value === '0' ? tr("不限制") : value }))} />
                 </div>
               </div>
-              </section>
+              </section>}
 
-              <section id="settings-paths" hidden={activeSettingsSection !== 'settings-paths'} className={settingsSectionClass}>
+              {shownSetting === 'settings-paths' && <section id="settings-paths" className={settingsSectionClass}>
                 <div className="mb-5">
                   <h3 className={`text-lg font-semibold ${isDarkTheme(t) ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("保存路径")}</h3>
                   <p className={`text-sm mt-1 ${isDarkTheme(t) ? 'text-[#9AA0A6]' : 'text-[#80868B]'}`}>{tr("集中管理截图、录屏、巡检、性能、任务和质量产物目录。")}</p>
@@ -2659,9 +2678,9 @@ function App() {
                   <p className={`text-xs mt-1.5 ${isDarkTheme(t) ? 'text-[#80868B]' : 'text-[#9AA0A6]'}`}>{tr("回归基线、回归报告和设备守护报告将保存到此目录，默认为 %APPDATA%/adb-workbench/quality-center/")}</p>
                 </div>
                 </div>
-              </section>
+              </section>}
 
-              <section id="settings-appearance" hidden={activeSettingsSection !== 'settings-appearance'} className={settingsSectionClass}>
+              {shownSetting === 'settings-appearance' && <section id="settings-appearance" className={settingsSectionClass}>
                 <LanguagePreferences theme={t} isDark={isDark} />
                 <StartupPreferences theme={t} isDark={isDark} />
                 {/* Theme Selection */}
@@ -2748,19 +2767,20 @@ function App() {
                     })}
                   </div>
                 </div>
-              </section>
+                <CursorPreferences theme={t} />
+              </section>}
 
-              <section id="settings-data" hidden={activeSettingsSection !== 'settings-data'} className={settingsSectionClass}>
+              <VisitedSettingsSection id="settings-data" hidden={shownSetting !== 'settings-data'} className={settingsSectionClass}>
                 <Suspense fallback={<p className="p-4 text-sm" role="status">{tr('加载中…')}</p>}><DataMigrationSettings theme={t} showToast={showToast} /></Suspense>
-              </section>
+              </VisitedSettingsSection>
 
-              <section id="settings-support" hidden={activeSettingsSection !== 'settings-support'} className={settingsSectionClass}>
+              <VisitedSettingsSection id="settings-support" hidden={shownSetting !== 'settings-support'} className={settingsSectionClass}>
                 <h3 className={`mb-3 text-lg font-semibold ${t.text}`}>{tr('支持与诊断')}</h3>
                 <FeedbackSection theme={t} onOpen={() => setFeedbackOpen(true)} />
                 <ApplicationLogSection theme={t} />
-              </section>
+              </VisitedSettingsSection>
 
-              <section id="settings-danger" hidden={activeSettingsSection !== 'settings-danger'} className={settingsSectionClass}>
+              {shownSetting === 'settings-danger' && <section id="settings-danger" className={settingsSectionClass}>
                 {/* 重置所有设置（放在最后） */}
                 <div className="py-2">
                   <div className="flex items-center justify-between">
@@ -2779,6 +2799,8 @@ function App() {
                           confirmLabel: tr("重置"),
                           rememberKey: 'settings.resetAll',
                           onConfirm: async () => {
+                          try { saveCursor('system'); }
+                          catch { showToast(tr('指针设置保存失败，请重试。')); return; }
                           setCustomThemes([]);
                           setCurrentTheme('default');
                           for (const key of Object.keys(paths)) pathPreferences.edit(key, '');
@@ -2806,7 +2828,7 @@ function App() {
                       <RotateCcw size={16} />{tr("重置")}</button>
                   </div>
                 </div>
-              </section>
+              </section>}
 
               </div>
               </div>

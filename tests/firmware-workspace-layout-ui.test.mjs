@@ -15,7 +15,7 @@ const icons = Object.fromEntries('CheckCircle2 ChevronDown Copy Download Externa
 
 function renderWorkspace(view, direct) {
   const render = runInNewContext(`(function(){${code};return FirmwareWorkspace;})()`, {
-    ...icons, jsx, createElement: jsx, tr: label => label, useLocale() {}, isDarkTheme: () => false, formatBytes: String,
+    ...icons, jsx, createElement: jsx, memo: component => component, tr: label => label, useLocale() {}, isDarkTheme: () => false, formatBytes: String,
     useFirmwareWorkspace: () => ({ platform: 'rk', status: { state: 'installed' }, ...view }),
     useFirmwareDirect: () => direct,
     firmwareDriverAction: () => view.driverAction ?? null,

@@ -1,5 +1,6 @@
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { createFrameCursor } = require('./frame-cursor.cjs');
 
 const HEIGHT = 32;
 const DEFAULT_COLOR = '#ffffff';
@@ -33,6 +34,7 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
   let appearance = mainTitleBarAppearance(initialColor);
   let lastWrite = normalizeMainTitleBarColor(initialColor) ? { color: appearance.color } : null;
   const customControls = Boolean(snapBridge);
+  const frameCursor = createFrameCursor(snapBridge);
   const page = pathToFileURL(resolve(appRoot, 'dist/index.html')).href;
   const windows = new WeakMap();
   const windowOptions = () => ({ titleBarStyle: 'hidden', ...(!customControls && { titleBarOverlay: { ...appearance } }) });
@@ -57,6 +59,12 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
     return null;
   }
 
+  function syncFrameTone(owner) {
+    if (!snapBridge?.setFrameTone || owner.isDestroyed()) return;
+    try { snapBridge.setFrameTone(owner.getNativeWindowHandle(), appearance.symbolColor === '#ffffff'); }
+    catch { /* Leave the system border unchanged if unavailable. */ }
+  }
+
   function update(event, value) {
     const owner = ownerFor(event);
     const color = normalizeMainTitleBarColor(value);
@@ -66,7 +74,9 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
       if (!customControls) {
         try { owner.setTitleBarOverlay(next); } catch { return null; }
       }
+      const toneChanged = next.symbolColor !== appearance.symbolColor;
       appearance = next;
+      if (toneChanged) syncFrameTone(owner);
     }
     if (lastWrite?.color !== color) {
       const write = { color };
@@ -94,6 +104,15 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
     if (!customControls || windows.has(owner)) return;
     const tracked = { snapState: 0 };
     windows.set(owner, tracked);
+    // Own the window shape independently of the renderer's maximize button.
+    // It must survive route changes and caption hit-test detachment.
+    try { snapBridge.installWindowCorners?.(owner.getNativeWindowHandle()); }
+    catch { /* Keep the standard OS frame when unavailable. */ }
+    if (snapBridge.setFrameTone) {
+      syncFrameTone(owner);
+      // WM_THEMECHANGED also covers entering and leaving high contrast.
+      owner.hookWindowMessage(0x031a, () => syncFrameTone(owner));
+    }
     const notify = () => notifyState(owner);
     for (const event of ['maximize', 'unmaximize', 'restore']) owner.on(event, notify);
     owner.hookWindowMessage(snapBridge.stateMessage, value => {
@@ -141,11 +160,13 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
       event.returnValue = owner ? snapshot(owner) : null;
     });
     ipcMain.handle('main-titlebar:set-theme', update);
+    ipcMain.handle('main-titlebar:cursor', (event, id, hand, arrow) =>
+      Boolean(snapBridge?.setResizeCursor && ownerFor(event) && frameCursor.update(id, hand, arrow)));
     ipcMain.handle('main-titlebar:command', command);
     ipcMain.handle('main-titlebar:maximize-bounds', updateBounds);
   }
 
-  return { windowOptions, argument, attachWindow, register };
+  return { windowOptions, argument, attachWindow, attachCursor: frameCursor.attach, register };
 }
 
 module.exports = { createMainTitleBar, loadMainCaption, mainTitleBarAppearance, normalizeMainTitleBarColor };

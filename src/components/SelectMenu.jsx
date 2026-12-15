@@ -3,6 +3,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 
+// The listbox is at most 280px high. Overscan both sides for fast scrolling.
+const ROW_HEIGHT = 36;
+const WINDOW_SIZE = 24;
+const windowStart = (index, length) => Math.max(0, Math.min(index - 8, length - WINDOW_SIZE));
+
 export default function SelectMenu({ id, ariaLabel, value, options, onChange, isDark, placeholder = tr("请选择"), emptyText = tr("暂无可选项"), compact = false, accent = 'emerald', disabled = false, className = '' }) {
   useLocale();
   const listId = useId();
@@ -12,9 +17,23 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState(null);
   const [activeValue, setActiveValue] = useState(null);
+  const [first, setFirst] = useState(0);
   const selected = options.find(option => option.value === value);
   const expanded = open && !disabled;
-  const currentIndex = options.findIndex(option => option.value === activeValue && !option.disabled);
+  const currentIndex = expanded ? options.findIndex(option => option.value === activeValue && !option.disabled) : -1;
+  const windowed = options.length > 160;
+  const start = windowed ? Math.min(first, options.length - WINDOW_SIZE) : 0;
+  const end = windowed ? start + WINDOW_SIZE : options.length;
+  const visible = currentIndex >= start && currentIndex < end;
+  function activate(index) {
+    setActiveValue(options[index]?.value ?? null);
+    if (windowed && (!expanded || index < start || index >= end)) {
+      setFirst(windowStart(index, options.length));
+      // A manual scroll can unmount the highlighted option without changing
+      // its index. Home/End must still bring that same option back into view.
+      if (menuRef.current) menuRef.current.scrollTop = Math.max(0, index - 3) * ROW_HEIGHT;
+    }
+  }
   const highlight = accent === 'cyan'
     ? (isDark ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-400' : 'border-cyan-400 bg-cyan-50 text-cyan-700')
     : (isDark ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300' : 'border-emerald-400 bg-emerald-50 text-emerald-700');
@@ -26,7 +45,7 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
     if (disabled) return;
     const index = options.findIndex(option => option.value === value && !option.disabled);
     const initial = index >= 0 ? index : options.findIndex(option => !option.disabled);
-    setActiveValue(options[initial]?.value ?? null);
+    activate(initial);
     typeaheadRef.current = { text: '', at: 0 };
     setPosition(null);
     setOpen(true);
@@ -59,7 +78,7 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
         const index = (Math.max(start, 0) + offset) % options.length;
         const option = options[index];
         if (option && !option.disabled && option.label.trim().toLocaleLowerCase().startsWith(text)) {
-          setActiveValue(option.value);
+          activate(index);
           break;
         }
       }
@@ -73,13 +92,14 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
     const direction = event.key === 'ArrowUp' || event.key === 'End' ? -1 : 1;
     let index = event.key === 'Home' ? -1 : event.key === 'End' || (currentIndex < 0 && direction < 0) ? options.length : currentIndex;
     for (index += direction; index >= 0 && index < options.length; index += direction) {
-      if (!options[index].disabled) { setActiveValue(options[index].value); return; }
+      if (!options[index].disabled) { activate(index); return; }
     }
   }
 
   useLayoutEffect(() => {
     if (!expanded) return undefined;
-    const updatePosition = () => {
+    const updatePosition = event => {
+      if (event?.type === 'scroll' && event.target === menuRef.current) return;
       const rect = triggerRef.current?.getBoundingClientRect();
       const menu = menuRef.current;
       if (!rect || !menu) return;
@@ -119,7 +139,7 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
     return () => document.removeEventListener('pointerdown', outside);
   }, [expanded]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const menu = menuRef.current;
     const option = menu?.querySelector(`[data-index="${currentIndex}"]`);
     if (!expanded || !menu || !option) return;
@@ -132,7 +152,7 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
       <button
         ref={triggerRef} id={id} type="button" value={String(value ?? '')} role="combobox"
         aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={expanded} aria-controls={expanded ? listId : undefined}
-        aria-activedescendant={expanded && currentIndex >= 0 ? `${listId}-${currentIndex}` : undefined}
+        aria-activedescendant={expanded && visible ? `${listId}-${currentIndex}` : undefined}
         disabled={disabled} onKeyDown={onKeyDown} onClick={() => expanded ? setOpen(false) : openMenu()}
         onBlur={event => { if (!menuRef.current?.contains(event.relatedTarget)) setOpen(false); }}
         title={selected?.label || placeholder}
@@ -143,21 +163,26 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
       </button>
       {expanded && createPortal(
         <div ref={menuRef} id={listId} role="listbox" aria-labelledby={id}
-          style={{ position: 'fixed', ...position, visibility: position ? 'visible' : 'hidden' }}
+          style={{ position: 'fixed', ...position, visibility: position ? 'visible' : 'hidden', overflowAnchor:'none' }}
+          onScroll={windowed ? event => setFirst(windowStart(Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT), options.length)) : undefined}
           className={`z-[240] overflow-y-auto overscroll-contain rounded-lg border py-1 shadow-2xl ${isDark ? 'bg-[#2D2F33] border-[#5F6368]' : 'bg-white border-slate-200'}`}
         >
           {!options.length && <p className={`px-3 py-3 text-xs leading-5 ${isDark ? 'text-[#BDC1C6]' : 'text-slate-500'}`}>{emptyText}</p>}
-          {options.map((option, index) => (
-            <button key={String(option.value)} id={`${listId}-${index}`} data-index={index} value={String(option.value)}
+          {start > 0 && <div aria-hidden="true" style={{height:start * ROW_HEIGHT}} />}
+          {options.slice(start,end).map((option, offset) => {
+            const index = start + offset;
+            return <button key={String(option.value)} id={`${listId}-${index}`} data-index={index} value={String(option.value)}
+              aria-posinset={index + 1} aria-setsize={options.length} style={windowed ? {height:ROW_HEIGHT} : undefined}
               type="button" role="option" tabIndex={-1} aria-selected={option.value === value} disabled={option.disabled}
               onMouseDown={event => event.preventDefault()} onMouseEnter={() => { if (!option.disabled) setActiveValue(option.value); }}
               onClick={() => selectOption(option)} title={option.label}
               className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${option.value === value ? selectedClass : index === currentIndex ? (isDark ? 'bg-[#3E4145] text-[#E8EAED]' : 'bg-slate-100 text-slate-800') : isDark ? 'hover:bg-[#3E4145] text-[#E8EAED]' : 'hover:bg-slate-50 text-slate-700'}`}
             >
-              <span className="min-w-0 flex-1 break-words">{option.label}</span>
+              <span className={windowed ? 'min-w-0 flex-1 truncate' : 'min-w-0 flex-1 break-words'}>{option.label}</span>
               {option.value === value && <Check size={13} className="shrink-0" />}
-            </button>
-          ))}
+            </button>;
+          })}
+          {end < options.length && <div aria-hidden="true" style={{height:(options.length-end) * ROW_HEIGHT}} />}
         </div>, triggerRef.current?.closest('dialog[open]') || document.body
       )}
     </div>

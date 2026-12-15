@@ -88,13 +88,33 @@ const source = fs.readFileSync(new URL('../src/components/TaskResultMatrix.jsx',
   .replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
 const transpiled = transformSync('TaskResultMatrix.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
 
+test('matrix round choices stay numeric and only original built-in step names are translated', () => {
+  let chosen, menu;
+  const Component = vm.runInNewContext(transpiled + '\nTaskResultMatrix', {
+    ...model, Check, Circle, CircleX, Clock, Image, Minus, SkipForward, getTaskStatusLabel,
+    jsx: createElement, useLocale: () => 'en-US', useMemo: fn => fn(), useId: () => 'round-test',
+    useState: value => [value, () => {}], SelectMenu: props => { menu = props; return null; },
+    tr: (value, _args, locale) => locale !== 'zh-CN' && value === '读取设备型号' ? 'Read device model' : value,
+  });
+  const task = {
+    mode: 'stress', scriptId: 'default-smoke-test', scriptSteps: [{ id: 'model', type: 'shell', label: '读取设备型号' }],
+    deviceRuns: [{ deviceId: 'target', stressRounds: [{ index: 2, steps: [] }, { index: 9, steps: [] }] }],
+  };
+  const render = scriptId => renderToStaticMarkup(Component({ task: { ...task, scriptId }, onRound: value => { chosen = value; } }));
+  assert.match(render(task.scriptId), /Read device model/);
+  assert.equal(menu.value, 9);
+  menu.onChange(menu.options[1].value);
+  assert.equal(chosen, 2);
+  assert.match(render('custom'), /读取设备型号/);
+});
+
 test('rendered result table opens exact cell evidence, only abnormalities hides normal cells', async () => {
   const states = [], effects = [], requested = [];
   let cursor = 0;
   const sample = 'data:image/png;base64,iVBORw0KGgo=';
   const Component = vm.runInNewContext(transpiled + '\nTaskResultMatrix', {
     ...model, Check, Circle, CircleX, Clock, Image, Minus, SkipForward, getTaskStatusLabel,
-    jsx: createElement, useMemo: fn => fn(), useId: () => 'matrix-test',
+    jsx: createElement, useLocale: () => 'zh-CN', useMemo: fn => fn(), useId: () => 'matrix-test',
     useEffect: run => effects.push(run),
     useState(value) {
       const index = cursor++;

@@ -29,7 +29,7 @@ test('local evidence distinguishes planned, sent, acknowledged, matched and unma
     .replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
   const code = transformSync('TaskAgentEvidence.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
   const Component = vm.runInNewContext(code + '\nTaskAgentEvidence', {
-    jsx: createElement, tr: (s, args = {}) => s.replace(/\{(\d+)\}/g, (a, k) => args[k] ?? a) });
+    jsx: createElement, useLocale: () => 'zh-CN', tr: (s, args = {}) => s.replace(/\{(\d+)\}/g, (a, k) => args[k] ?? a) });
   const context = { title: 'Read level', status: 'unverified', medium: 'rs232', round: 4, caseIndex: 1,
     requestedHex: 'AABB', tx: 'AABB', ack: 'CC', rx: null, observedRx: 'DD', missing: ['rx'], expected: '03', actual: null };
   const body = label(Component({ context }));

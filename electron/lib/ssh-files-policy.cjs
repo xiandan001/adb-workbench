@@ -40,6 +40,17 @@ function typeOf(stat) {
 }
 function metadata(stat) { return { type: typeOf(stat), size: stat.size, mtime: stat.mtime, mode: stat.mode }; }
 function sameMetadata(a, b) { return ['type', 'size', 'mtime', 'mode'].every(key => a[key] === b[key]); }
+// Windows OpenSSH can report ACL-derived permissions for a path (0600)
+// but generic permissions for its handle (0666). Only relax this cross-check;
+// compare each source to itself strictly before and after the read.
+function matchesOpenFile(p, pathStat, handleStat) {
+  const a = metadata(pathStat), b = metadata(handleStat);
+  if (a.type !== 'file' || b.type !== 'file') return false;
+  if (sameMetadata(a, b)) return true;
+  return /^\/[a-z]:\//i.test(p) && Number.isInteger(a.mode) && Number.isInteger(b.mode)
+    && [0o100666, 0o100444].includes(b.mode) && ((a.mode ^ b.mode) & ~0o666) === 0
+    && a.size === b.size && a.mtime === b.mtime;
+}
 function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function revision(stat, hash) { return digest(JSON.stringify({ ...metadata(stat), hash })); }
 function isMissing(error) { return error?.code === 2 || error?.code === 'ENOENT'; }
@@ -47,9 +58,17 @@ function textBytes(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > EDIT_BYTES || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)) throw fail('SFTP_TEXT_INVALID', tr("文本内容无效或超过 2 MiB 编辑限制"));
   return Buffer.from(text, 'utf8');
 }
-function decodeText(bytes) {
-  if (bytes.includes(0)) return null;
-  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
+function decodeText(bytes, encoding = 'UTF-8', offset = 0) {
+  try {
+    // Preserve the UTF-8 BOM for round-trip editing; only strip a UTF-16
+    // signature at the actual start of a read-only file.
+    const text = new TextDecoder(encoding, { fatal:true, ignoreBOM:encoding === 'UTF-8' || offset > 0 }).decode(bytes);
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code < 32 && ![9,10,12,13,27].includes(code)) return null;
+    }
+    return text;
+  } catch { return null; }
 }
 function imageMime(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
@@ -84,4 +103,4 @@ function safeImageDimensions(bytes, mime) {
   return width > 0 && height > 0 && width <= 32768 && height <= 32768 && width * height <= 40000000;
 }
 
-module.exports = { PAGE_BYTES, EDIT_BYTES, IMAGE_BYTES, CHUNK_BYTES, MAX_ENTRIES, MAX_DEPTH, fail, remotePath, remoteName, localName, localPath, within, typeOf, metadata, sameMetadata, digest, revision, isMissing, textBytes, decodeText, imageMime, safeImageDimensions };
+module.exports = { PAGE_BYTES, EDIT_BYTES, IMAGE_BYTES, CHUNK_BYTES, MAX_ENTRIES, MAX_DEPTH, fail, remotePath, remoteName, localName, localPath, within, typeOf, metadata, sameMetadata, matchesOpenFile, digest, revision, isMissing, textBytes, decodeText, imageMime, safeImageDimensions };

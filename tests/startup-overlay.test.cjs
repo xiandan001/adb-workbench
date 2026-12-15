@@ -63,7 +63,20 @@ test('disabled and reduced-motion modes wait only for the actual main frame and 
   const h = fixture(t); h.prefs({ startupAnimation: false, reducedMotion: false });
   assert.equal(h.windows.length, 0); h.tick(500); assert.equal(h.mainWindow.shows, 0);
   h.emit('startup:ready'); assert.equal(h.mainWindow.shows, 1);
-  assert.equal(h.mainWindow.inactiveShows, 0); assert.deepEqual(h.mainWindow.opacities, [1]); assert.equal(h.mainWindow.ignoreMouse, false);
+  assert.equal(h.mainWindow.inactiveShows, 0); assert.deepEqual(h.mainWindow.opacities, []);
+  assert.deepEqual(h.calls.filter(row => row[0] === 'main'), [['main','show']]);
+});
+
+test('a failed overlay fade immediately hands off to the already opaque window', t => {
+  const h = fixture(t); h.prefs();
+  const overlay = h.windows[0];
+  overlay.setOpacity = () => { throw Error('overlay is no longer available'); };
+  h.mainWindow.emit('ready-to-show'); h.emit('startup:ready');
+  h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay);
+  h.tick(20);
+  assert.equal(overlay.destroyed, true);
+  h.tick(10000);
+  assert.deepEqual(h.calls.filter(row => row[0] === 'main'), [['main','show']]);
 });
 
 test('a ready main frame before reduced-motion preferences opens immediately without deliberate delay', t => {
@@ -106,12 +119,12 @@ test('finished particles cannot reveal an unready main; both painted and native 
   const h = fixture(t); h.prefs(); const overlay = h.windows[0];
   h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay);
   assert.equal(h.mainWindow.shows, 0); assert.equal(overlay.destroyed, false);
-  assert.equal(h.mainWindow.inactiveShows, 1); assert.deepEqual(h.mainWindow.opacities, [0]); assert.equal(h.mainWindow.ignoreMouse, true);
+  assert.equal(h.mainWindow.inactiveShows, 0); assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.ignoreMouse, undefined);
   h.emit('startup:ready'); h.tick(300); assert.equal(h.mainWindow.shows, 0); assert.equal(overlay.destroyed, false);
   h.mainWindow.emit('ready-to-show'); h.tick(140);
-  assert.equal(overlay.destroyed, false); assert.ok(h.mainWindow.opacities.at(-1) > 0 && h.mainWindow.opacities.at(-1) < 1);
+  assert.equal(overlay.destroyed, false); assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.opacities.at(-1), 0.5);
   h.tick(140); assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.destroyed, true);
-  assert.equal(h.mainWindow.opacities.at(-1), 1); assert.equal(h.mainWindow.ignoreMouse, false);
+  assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.ignoreMouse, undefined);
   assert.ok(h.calls.findIndex(row => row[0] === 'main' && row[1] === 'show') < h.calls.findIndex(row => row[0] === 'overlay' && row[1] === 'destroy'));
 });
 
@@ -119,17 +132,18 @@ test('native readiness alone cannot reveal while React content is still loading'
   const h = fixture(t); h.prefs(); const overlay = h.windows[0]; h.mainWindow.emit('ready-to-show');
   h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay); h.tick(600);
   assert.equal(h.mainWindow.shows, 0); assert.equal(overlay.destroyed, false);
-  h.emit('startup:ready'); h.tick(280); assert.equal(h.mainWindow.shows, 1); assert.equal(h.mainWindow.ignoreMouse, false);
+  h.emit('startup:ready'); h.tick(280); assert.equal(h.mainWindow.shows, 1); assert.equal(h.mainWindow.ignoreMouse, undefined);
 });
 
-test('warmup hides native pixels and disables input before nonactivating show, then fade is monotonic', t => {
+test('only the click-through overlay fades, the main window is opaque and interactive from its first show', t => {
   const h = fixture(t); h.prefs(); const overlay = h.windows[0];
-  assert.deepEqual(h.calls.filter(row => row[0] === 'main'), [['main', 'opacity', 0], ['main', 'inputIgnored', true], ['main', 'showInactive']]);
+  assert.deepEqual(h.calls.filter(row => row[0] === 'main'), []);
   h.mainWindow.emit('ready-to-show'); h.emit('startup:ready'); h.emit('startup-overlay:ready', overlay); h.tick(4400);
-  assert.deepEqual(h.mainWindow.opacities, [0]); assert.equal(h.mainWindow.focuses, 0);
-  h.emit('startup-overlay:finished', overlay); h.tick(279); assert.equal(overlay.destroyed, false); assert.equal(h.mainWindow.ignoreMouse, true);
-  h.tick(1); assert.equal(overlay.destroyed, true); assert.equal(h.mainWindow.ignoreMouse, false);
-  assert.ok(h.mainWindow.opacities.every((value, index, values) => !index || value >= values[index - 1]));
+  assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.focuses, 0);
+  h.emit('startup-overlay:finished', overlay); h.tick(279); assert.equal(overlay.destroyed, false); assert.equal(h.mainWindow.ignoreMouse, undefined);
+  h.tick(1); assert.equal(overlay.destroyed, true); assert.equal(h.mainWindow.ignoreMouse, undefined);
+  assert.deepEqual(h.calls.filter(row => row[0] === 'main'), [['main', 'show']]);
+  assert.equal(overlay.opacities.length, 13);
   assert.ok(overlay.opacities.every((value, index, values) => !index || value <= values[index - 1]));
 });
 
@@ -137,30 +151,30 @@ test('finished scene retains a nonblank holding surface until meaningful slow/er
   const h = fixture(t); h.prefs(); const overlay = h.windows[0]; h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay);
   h.tick(6000); assert.equal(h.mainWindow.shows, 0); assert.equal(overlay.destroyed, false);
   h.emit('startup:failed'); assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.destroyed, true);
-  assert.equal(h.mainWindow.opacities.at(-1), 1); assert.equal(h.mainWindow.ignoreMouse, false);
+  assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.ignoreMouse, undefined);
 });
 
-test('activation during fade restores opacity/input, shows before destroying overlay and cancels all later steps', t => {
+test('activation during fade keeps the ready window visible and cancels all later steps', t => {
   const h = fixture(t); h.prefs(); const overlay = h.windows[0]; h.mainWindow.emit('ready-to-show'); h.emit('startup:ready');
   h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay); h.tick(100); h.api.reveal();
-  const values = [...h.mainWindow.opacities]; h.tick(20000);
-  assert.deepEqual(h.mainWindow.opacities, values); assert.equal(values.at(-1), 1); assert.equal(h.mainWindow.ignoreMouse, false); assert.equal(h.mainWindow.shows, 1);
+  const values = [...overlay.opacities]; h.tick(20000);
+  assert.deepEqual(overlay.opacities, values); assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.ignoreMouse, undefined); assert.equal(h.mainWindow.shows, 1);
   assert.ok(h.calls.findIndex(row => row[0] === 'main' && row[1] === 'show') < h.calls.findIndex(row => row[0] === 'overlay' && row[1] === 'destroy'));
 });
 
-test('quit during fade hides the warmed window before restoring properties and never reveals on late callbacks', t => {
+test('quit during overlay fade never shows or focuses the main window again', t => {
   const h = fixture(t); h.prefs(); const overlay = h.windows[0]; h.mainWindow.emit('ready-to-show'); h.emit('startup:ready');
   h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay); h.tick(80); h.api.dispose();
   const finalCalls = [...h.calls]; h.tick(20000); h.emit('startup:ready'); h.mainWindow.emit('ready-to-show'); h.api.reveal();
-  assert.deepEqual(h.calls, finalCalls); assert.equal(h.mainWindow.shows, 0); assert.equal(overlay.destroyed, true);
-  assert.deepEqual(h.calls.filter(row => row[0] === 'main').slice(-3), [['main', 'hide'], ['main', 'opacity', 1], ['main', 'inputIgnored', false]]);
+  assert.deepEqual(h.calls, finalCalls); assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.destroyed, true);
+  assert.deepEqual(h.calls.filter(row => row[0] === 'main'), [['main', 'show']]);
 });
 
-test('renderer failure during fade restores the owner and cancels opacity callbacks immediately', t => {
+test('renderer failure during fade keeps the owner and cancels overlay callbacks immediately', t => {
   const h = fixture(t); h.prefs(); const overlay = h.windows[0]; h.mainWindow.emit('ready-to-show'); h.emit('startup:ready');
   h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:finished', overlay); h.tick(120);
-  h.mainWindow.webContents.emit('render-process-gone'); const values = [...h.mainWindow.opacities]; h.tick(20000);
-  assert.deepEqual(h.mainWindow.opacities, values); assert.equal(values.at(-1), 1); assert.equal(h.mainWindow.ignoreMouse, false);
+  h.mainWindow.webContents.emit('render-process-gone'); const values = [...overlay.opacities]; h.tick(20000);
+  assert.deepEqual(overlay.opacities, values); assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.ignoreMouse, undefined);
   assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.destroyed, true);
 });
 
@@ -168,7 +182,7 @@ test('even an in-progress fade cannot extend the absolute ten-second concealment
   const h = fixture(t); h.tick(9700); h.prefs(); const overlay = h.windows[0];
   h.mainWindow.emit('ready-to-show'); h.emit('startup:ready'); h.emit('startup-overlay:ready', overlay); h.tick(100); h.emit('startup-overlay:finished', overlay);
   h.tick(200); assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.destroyed, true);
-  assert.equal(h.mainWindow.opacities.at(-1), 1); assert.equal(h.mainWindow.ignoreMouse, false); h.tick(10000); assert.equal(h.mainWindow.shows, 1);
+  assert.deepEqual(h.mainWindow.opacities, []); assert.equal(h.mainWindow.ignoreMouse, undefined); h.tick(10000); assert.equal(h.mainWindow.shows, 1);
 });
 
 test('overlay load timeout fails open at two seconds and ignores late ready events', t => {

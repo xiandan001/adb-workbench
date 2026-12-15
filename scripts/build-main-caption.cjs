@@ -24,7 +24,7 @@ function build() {
   }
 
   try {
-    for (const file of ['binding.gyp', 'main-caption.cpp']) {
+    for (const file of ['binding.gyp', 'main-caption.cpp', 'window-corners.h', 'resize-cursors.h']) {
       fs.copyFileSync(path.join(root, 'native', 'main-caption', file), path.join(scratch, file));
     }
     const headers = path.join(scratch, 'headers');
@@ -40,11 +40,23 @@ function build() {
       `--nodedir=${headers}`, '--msvs_version=2022'], { cwd: scratch, windowsHide: true, stdio: 'inherit', env });
     if (result.error || result.status !== 0) throw new Error('Main caption compilation failed; check Electron headers, Python and MSVC Build Tools.');
 
+    const compiled = path.join(scratch, 'build', 'Release', name);
+    // Check the complete bridge in a short-lived process before replacing the
+    // last good build. Loading it here would lock the DLL during cleanup.
+    const check = spawnSync(process.execPath, ['-e', `
+      const bridge = require(process.argv[1]);
+      if (!['installWindowCorners', 'setFrameTone', 'setResizeCursor', 'setMaximizeRect', 'clearMaximizeRect'].every(key => typeof bridge[key] === 'function') ||
+          !Number.isInteger(bridge.stateMessage) || bridge.stateMessage < 0x8000 || bridge.stateMessage >= 0xc000) {
+        throw Error('Main caption exports incomplete');
+      }
+    `, compiled], { cwd: scratch, windowsHide: true, stdio: 'inherit', env });
+    if (check.error || check.status !== 0) throw new Error('Main caption bridge verification failed.');
+
     const output = path.join(root, 'build', 'generated', 'main-caption', name);
     const pending = `${output}.${randomUUID()}`;
     fs.mkdirSync(path.dirname(output), { recursive: true });
     try {
-      fs.copyFileSync(path.join(scratch, 'build', 'Release', name), pending, fs.constants.COPYFILE_EXCL);
+      fs.copyFileSync(compiled, pending, fs.constants.COPYFILE_EXCL);
       fs.renameSync(pending, output);
     } finally {
       if (fs.existsSync(pending)) fs.unlinkSync(pending);

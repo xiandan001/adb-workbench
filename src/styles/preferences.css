@@ -6,6 +6,36 @@
   container: preferences / inline-size;
 }
 
+/* Cover the scrollport's top padding (up to 2rem). The scrollport clips
+   the excess on narrow windows. Keep the tabs sharp and block clicks through. */
+[data-settings-category-bar]::before,
+[data-settings-category-bar]::after {
+  content: "";
+  position: absolute;
+  background-color: inherit;
+}
+[data-settings-category-bar]::before { inset: -2rem 0 100%; }
+[data-settings-category-bar]::after {
+  inset: 100% 0 auto;
+  height: 1rem;
+  mask-image: linear-gradient(black, transparent);
+  pointer-events: none;
+}
+
+@supports (backdrop-filter: blur(8px)) {
+  @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+    [data-settings-category-bar]::before,
+    [data-settings-category-bar]::after {
+      backdrop-filter: blur(8px);
+      background-color: rgb(248 250 252 / 72%);
+    }
+    [data-workbench-tone="dark"] [data-settings-category-bar]::before,
+    [data-workbench-tone="dark"] [data-settings-category-bar]::after {
+      background-color: rgb(24 24 24 / 72%);
+    }
+  }
+}
+
 .preferences-category-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

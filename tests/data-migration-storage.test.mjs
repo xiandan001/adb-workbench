@@ -9,6 +9,7 @@ import { UI_WORKSPACE_KEY, defaultUiWorkspace } from '../src/shared/workbenchUiS
 import { SSH_CONNECTION_MEMORY_KEY, REPRODUCTION_CONFIG_KEY, defaultSshConnectionMemory, defaultReproductionConfig, revalidateReproductionConfig } from '../src/shared/connectionPreferences.js';
 const require = createRequire(import.meta.url);
 const backend = require('../electron/lib/data-migration-policy.cjs');
+const cursor = require('../electron/lib/ui-cursor-spec.json');
 
 function storage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -18,6 +19,48 @@ function storage(initial = {}) {
 
 test('renderer and backend preference allowlists agree exactly', () => {
   assert.deepEqual(PORTABLE_PREF_KEYS, backend.PORTABLE_PREF_KEYS);
+});
+
+test('app cursor migration accepts only known local IDs and restores the system default by removing the key', () => {
+  assert.equal(cursor.key, 'adb-workbench.ui-cursor.v1');
+  assert.ok(PORTABLE_PREF_KEYS.includes(cursor.key));
+  const target = storage({ currentTheme: 'graphite' });
+  for (const id of cursor.ids) {
+    const prefs = { [cursor.key]: JSON.stringify(id) };
+    const exported = collectMigrationPreferences(storage(prefs));
+    assert.deepEqual(backend.normalizePreferences(exported), prefs);
+    applyMigrationPreferences(prefs, target);
+    assert.equal(target.getItem(cursor.key), id === 'system' ? null : prefs[cursor.key]);
+    assert.equal(readMigratedPreference(cursor.key, 'system', target), id);
+  }
+  const previous = target.getItem(cursor.key);
+  for (const raw of ['jade', '"unknown"', '"../file.svg"', '"https://fixture.invalid/icon.svg"', '"jade"'.padEnd(65),
+    'null', '3', '["jade"]', '{"id":"jade"}', '"__proto__"']) {
+    const prefs = { [cursor.key]: raw };
+    assert.throws(() => collectMigrationPreferences(storage(prefs)));
+    assert.throws(() => backend.normalizePreferences(prefs));
+    assert.throws(() => applyMigrationPreferences({ currentTheme: 'light', ...prefs }, target));
+    assert.equal(target.getItem(cursor.key), previous);
+    assert.equal(target.getItem('currentTheme'), 'graphite');
+  }
+});
+
+test('same-window cursor notification occurs once after successful migration and never on failed writes', () => {
+  const previous = globalThis.window, events = [];
+  const target = storage({ [cursor.key]: '"jade"' });
+  globalThis.window = { dispatchEvent: event => events.push([event.type, target.getItem(cursor.key)]) };
+  try {
+    applyMigrationPreferences({ currentTheme: 'default' }, target);
+    applyMigrationPreferences({ [cursor.key]: '"cat"' }, target, [cursor.key]);
+    applyMigrationPreferences({ [cursor.key]: '"system"' }, target);
+    applyMigrationPreferences({ [cursor.key]: '"orbit"' }, target);
+    applyMigrationPreferences({}, target, [cursor.key]);
+    const write = target.setItem;
+    target.setItem = (key, raw) => { if (key === 'currentTheme') throw Error('quota'); write(key, raw); };
+    assert.throws(() => applyMigrationPreferences({ [cursor.key]: '"paw"', currentTheme: 'light' }, target), /quota/);
+    assert.equal(target.getItem(cursor.key), null);
+    assert.deepEqual(events, ['"cat"', null, '"orbit"', null].map(raw => ['workbench:cursor-changed', raw]));
+  } finally { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; }
 });
 
 test('4.7.21 portable metadata restores config only and never exports private terminal drafts or AI basket content', () => {

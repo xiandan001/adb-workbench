@@ -1,7 +1,7 @@
 const EMPTY = Object.freeze({ count: 0, at: () => null, ordinalAt: () => 0 });
 
-function literalPattern(text) {
-  return new RegExp(text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'), 'giu');
+function literalPattern(text, caseSensitive) {
+  return new RegExp(text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'), caseSensitive ? 'gu' : 'giu');
 }
 
 function lowerBound(length, isBefore) {
@@ -71,13 +71,13 @@ function logicalLine(buffer, row, cols) {
 }
 
 /** Closed rows use absolute row and match numbers, so a scroll never renumbers the retained lines. */
-export function createSerialSearchIndex(term, query) {
+export function createSerialSearchIndex(term, query, { caseSensitive = false } = {}) {
   const buffer = term.buffer?.active;
   const cols = term.cols;
   if (!buffer || !Number.isInteger(cols) || cols < 1 || typeof query !== 'string' || !query.trim()) return EMPTY;
   const groups = [];
   let baseRow = 0, preceding = 0, scanned = 0;
-  const pattern = literalPattern(query);
+  const pattern = literalPattern(query, caseSensitive);
   const endOf = group => group.preceding + group.matches.length / 2;
   const count = () => groups.length ? endOf(groups.at(-1)) - preceding : 0;
 
@@ -157,7 +157,37 @@ export function createSerialSearchIndex(term, query) {
     return group.matches[local * 2] < Math.min(rowLimit, offset + len) ? group.preceding - preceding + local + 1 : 0;
   }
 
-  return { get count() { return count(); }, at, ordinalAt, scan, anchor, rescanFrom };
+  // Visit only cells on screen, even for a very long wrapped logical line.
+  function visitRows(first, end, paint) {
+    let i = lowerBound(groups.length, n => groups[n].nextRow <= first + baseRow);
+    for (; i < groups.length && groups[i].row < end + baseRow; i++) {
+      const { row, nextRow, matches, offsets, textLength, preceding: before } = groups[i];
+      for (let y = Math.max(row, first + baseRow); y < Math.min(nextRow, end + baseRow); y++) {
+        const line = buffer.getLine(y - baseRow);
+        if (!line) continue;
+        const from = offsets[y - row], to = offsets[y - row + 1] ?? textLength;
+        let n = lowerBound(matches.length / 2, k => matches[2 * k + 1] <= from);
+        if (n * 2 >= matches.length || matches[n * 2] >= to) continue;
+        let cursor = from, left = -1;
+        for (let x = 0; x < Math.min(line.length, cols) && cursor < to && matches[2 * n] < to; x++) {
+          const cell = line.getCell(x, reuseCell);
+          const length = cellTextLength(cell);
+          if (!length) continue;
+          const after = cursor + length;
+          while (matches[2 * n] < after) {
+            if (left < 0) left = x;
+            if (matches[2 * n + 1] > after && after < to) break;
+            paint(y - baseRow, left, x + cell.getWidth(), before - preceding + n + 1);
+            left = -1;
+            n++;
+          }
+          cursor = after;
+        }
+      }
+    }
+  }
+
+  return { get count() { return count(); }, at, ordinalAt, scan, anchor, rescanFrom, visitRows };
 }
 
 /** Literal, case-insensitive search of the current visible/retained xterm buffer. */

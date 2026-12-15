@@ -4,7 +4,7 @@ import {
   Bot, Cable, ClipboardList, Crown, Gauge, HardDriveDownload, MessageSquare,
   PanelLeftClose, PanelLeftOpen, Server, Settings, Smartphone, Sparkles,
 } from 'lucide-react';
-import { tr } from '../shared/i18n.js';
+import { tr, useLocale } from '../shared/i18n.js';
 import '../styles/workbenchSidebar.css';
 
 const modeKey = 'adb-workbench.sidebar-mode.v1';
@@ -81,6 +81,7 @@ export function WorkbenchSidebarButton({ label, showHint = false, children, onCl
 export default function WorkbenchSidebar({
   activeTab, activeCenter, locale, primary, brandIcon, onNavigate, onIntent, onFeedback, renderStatus,
 }) {
+  useLocale();
   const [mode, setMode] = useState(readWorkbenchSidebarMode);
   const navId = useId();
   const rail = mode === 'rail';

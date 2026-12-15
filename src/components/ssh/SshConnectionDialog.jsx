@@ -4,17 +4,17 @@ import { KeyRound, Loader2, X } from 'lucide-react';
 import SelectMenu from '../SelectMenu';
 import { sshResult } from '../../shared/sshWorkspace';
 
-export default function SshConnectionDialog({ profile, reconnectSessionId, theme, isDark, onClose, onSaved, onConnected }) {
+export default function SshConnectionDialog({ profile, reconnectSessionId, draft, theme, isDark, onClose, onSaved, onConnecting }) {
   useLocale();
   const dialogRef = useRef(null);
   const id = useId();
   const alive = useRef(true);
-  const [form, setForm] = useState(() => ({ name: profile?.name || '', host: profile?.host || '', port: String(profile?.port || 22), username: profile?.username || '', authType: profile?.authType || 'password' }));
+  const [form, setForm] = useState(() => draft?.form || { name: profile?.name || '', host: profile?.host || '', port: String(profile?.port || 22), username: profile?.username || '', authType: profile?.authType || 'password' });
   const [password, setPassword] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [keyFile, setKeyFile] = useState(null);
-  const [saveProfile, setSaveProfile] = useState(!reconnectSessionId);
-  const [rememberCredentials, setRememberCredentials] = useState(Boolean(profile?.hasSavedCredential));
+  const [saveProfile, setSaveProfile] = useState(draft?.saveProfile ?? !reconnectSessionId);
+  const [rememberCredentials, setRememberCredentials] = useState(draft?.rememberCredentials ?? Boolean(profile?.hasSavedCredential));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const reusable = profile?.hasSavedCredential && profile.authType === form.authType && profile.host === form.host.trim()
@@ -51,12 +51,19 @@ export default function SshConnectionDialog({ profile, reconnectSessionId, theme
       const request = { profile: { ...(profile?.id ? { id: profile.id } : {}), ...form, host: form.host.trim(), username: form.username.trim(), name: form.name.trim() || form.host.trim(), port },
         ...(Object.keys(auth).length ? { auth } : {}), saveProfile: kind === 'save' || saveProfile, rememberCredentials: (kind === 'save' || saveProfile) && rememberCredentials };
       setBusy(kind);
-      const result = sshResult(await (reconnectSessionId
-        ? window.electronAPI.sshReconnect({ sessionId: reconnectSessionId, ...(Object.keys(auth).length ? { auth } : {}) })
-        : window.electronAPI[kind === 'save' ? 'sshSaveProfile' : 'sshConnect'](request)));
+      if (kind === 'connect') {
+        const pending = reconnectSessionId
+          ? window.electronAPI.sshReconnect({ sessionId: reconnectSessionId, ...(Object.keys(auth).length ? { auth } : {}) })
+          : window.electronAPI.sshConnect(request);
+        // The workspace owns only the pending result and non-secret form fields.
+        onConnecting(pending, { profile, reconnectSessionId, draft:{form, saveProfile, rememberCredentials} });
+        onClose();
+        return;
+      }
+      const result = sshResult(await window.electronAPI.sshSaveProfile(request));
       if (!alive.current || result.cancelled) return;
       setPassword(''); setPassphrase(''); setKeyFile(null);
-      if (kind === 'save') onSaved(result.profiles); else onConnected(result.sessionId);
+      onSaved(result.profiles);
       onClose();
     } catch (failure) { if (alive.current) setError(failure.message || tr("SSH 操作未完成")); }
     finally { if (alive.current) setBusy(''); }

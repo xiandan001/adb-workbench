@@ -4,15 +4,15 @@
   position: fixed;
   inset: env(titlebar-area-height, 32px) 0 auto;
   z-index: 25;
-  height: 7px;
-  border-top: 1px solid rgb(15 23 42 / .12);
-  background: linear-gradient(to bottom, rgb(15 23 42 / .18), transparent);
+  height: 5px;
+  border-top: 1px solid rgb(17 25 39 / .07);
+  background: linear-gradient(to bottom, rgb(17 25 39 / .075), transparent);
   pointer-events: none;
 }
 
 .workbench-window-chrome[data-workbench-tone="dark"]::before {
-  border-top-color: rgb(255 255 255 / .08);
-  background: linear-gradient(to bottom, rgb(0 0 0 / .48), transparent);
+  border-top-color: rgb(255 255 255 / .055);
+  background: linear-gradient(to bottom, rgb(2 5 11 / .20), transparent);
 }
 
 /* The workbench owns the divider in both native and custom caption modes. */

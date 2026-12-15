@@ -1,6 +1,7 @@
 import { Clock3, FileText, Flag, Play } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { tr, useLocale } from '../shared/i18n';
+import SelectMenu from './SelectMenu.jsx';
 
 function sourceLabel(value) {
   switch (value) {
@@ -46,6 +47,7 @@ function stepStatus(status) {
 
 export default function EvidenceTimeline({ timeline, selectedId, onSelect, onOpen, isDark, subtle }) {
   useLocale();
+  const sourceId = useId();
   const [source, setSource] = useState('all');
   const [reference, setReference] = useState(''), [invalidRef, setInvalidRef] = useState(false);
   const list = useRef(null), active = useRef(null);
@@ -86,19 +88,18 @@ export default function EvidenceTimeline({ timeline, selectedId, onSelect, onOpe
     </details>}
     {timeline.partial && <p className={`text-xs ${subtle}`}>{tr('仅展示包内已采集的事件，部分记录缺失或超出预览范围。')}</p>}
     {!!events.length && <>
-      <label className="flex items-center gap-2 text-xs"><span className={subtle}>{tr('事件来源')}</span>
-        <select className="min-w-0 rounded-md border border-current/20 bg-transparent px-2 py-1.5 text-xs"
-          style={{ colorScheme: isDark ? 'dark' : 'light' }} value={source} onChange={event => {
-            const next = event.target.value;
+      <div className="flex items-center gap-2 text-xs">
+        <label className={subtle} htmlFor={sourceId}>{tr('事件来源')}</label>
+        <SelectMenu compact id={sourceId} ariaLabel={tr('事件来源')} isDark={isDark} className="w-36"
+          value={source} options={sources.map(value => ({value, label:sourceLabel(value)}))}
+          onChange={next => {
             setSource(next);
             if (selected && next !== 'all' && selected.source !== next) {
               const target = timeline.events.find(item => item.source === next);
               if (target) onSelect(target);
             }
-          }}>
-          {sources.map(value => <option key={value} value={value}>{sourceLabel(value)}</option>)}
-        </select>
-      </label>
+          }} />
+      </div>
       <ul ref={list} className="max-h-[36vh] space-y-1 overflow-auto pr-1 lg:max-h-[35vh]">
         {events.map(event => <li key={event.id} ref={event.id === selectedId ? active : null}>
           <button type="button" data-evidence-event={event.id} onClick={() => onSelect(event)} aria-current={event.id === selectedId ? 'true' : undefined}

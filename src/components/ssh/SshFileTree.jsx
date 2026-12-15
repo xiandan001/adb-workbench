@@ -1,10 +1,13 @@
 import { tr, getLocale, useLocale } from '../../shared/i18n.js';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUp, ChevronRight, File, FilePlus2, Folder, FolderPlus, Home, Link2, Loader2, MoveRight, Pencil, RefreshCw, Trash2, Upload } from 'lucide-react';
-import SelectMenu from '../SelectMenu';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowDownToLine, ChevronDown, Ellipsis, ListFilter, RefreshCw, Search, Upload, X } from 'lucide-react';
 import SshFileContextMenu from './SshFileContextMenu';
-import { clearSshDirectoryLoading, createSshDirectoryRequests, formatSshBytes, reconcileSshSelection, remoteChild, remoteParent, sshResult } from '../../shared/sshWorkspace';
-import { isDarkTheme } from '../../shared/theme';
+import SshDirectoryList from './SshDirectoryList.jsx';
+import SshDirectoryPath from './SshDirectoryPath.jsx';
+import useSshDirectory from './useSshDirectory.js';
+import { formatSshBytes, remoteChild, remoteParent, sshResult } from '../../shared/sshWorkspace';
+import { directoryRows, scopedSelection } from '../../shared/sshDirectoryView.js';
+import { folderIdentity } from '../../shared/sshDirectoryFavorites.js';
 
 function NameDialog({ operation, theme, onSubmit, onClose }) {
   useLocale();
@@ -26,81 +29,49 @@ function NameDialog({ operation, theme, onSubmit, onClose }) {
 
 export default function SshFileTree({ session, active, path, directoryRevision = 0, onPath, onOpen, onMoved, onDeleted, refreshKey, theme, showToast }) {
   useLocale();
-  const [rootPath, setRootPath] = useState(path || '');
-  const [pathInput, setPathInput] = useState(path || '');
-  const [nodes, setNodes] = useState({});
-  const [expanded, setExpanded] = useState({});
-  const [visible, setVisible] = useState({});
-  const [selected, setSelected] = useState(null);
+  const [query,setQuery] = useState('');
+  const [paths,setPaths] = useState([]);
+  const [detailsPath,setDetailsPath] = useState('');
   const [error, setError] = useState('');
   const [operation, setOperation] = useState(null);
   const [menu, setMenu] = useState(null);
   const [busy, setBusy] = useState(false);
-  const alive = useRef(true);
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState('name');
-  const sortId = useId();
-  const requests = useRef(createSshDirectoryRequests());
-  const navigationRevision = useRef(directoryRevision);
-  const nodesRef = useRef(nodes);
-  const loadRef = useRef(null);
-  const rootRef = useRef(rootPath);
+  const anchor=useRef('');
   const connected = session.status === 'connected';
-  const button = `rounded p-1.5 disabled:opacity-35 ${theme.button.secondary}`;
-  useEffect(() => { nodesRef.current = nodes; }, [nodes]);
-  useLayoutEffect(() => {
-    requests.current.invalidate(); navigationRevision.current = directoryRevision;
-    setNodes(clearSshDirectoryLoading);
-    const nextPath = path || '';
-    if (rootRef.current !== nextPath) setSelected(null);
-    rootRef.current = nextPath; setRootPath(nextPath); setPathInput(nextPath); setMenu(null);
-  }, [directoryRevision, path, connected]);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { if (!active) Promise.resolve().then(() => { if (alive.current) setMenu(null); }); }, [active]);
-
-  const load = useCallback(async (directory, { asRoot = false, more = false, force = false } = {}) => {
-    if (!connected || !alive.current) return;
-    const key = directory || '.';
-    const known = nodesRef.current[directory];
-    const append = more && Boolean(known?.cursor);
-    if (!asRoot && known?.loaded && !force && !more) { setExpanded(previous => ({ ...previous, [directory]: !previous[directory] })); return; }
-    const request = requests.current.begin(key, asRoot);
-    if (!request) return;
-    const requestedNavigation = navigationRevision.current;
-    setError('');
-    setNodes(previous => {
-      const next = asRoot ? clearSshDirectoryLoading(previous) : previous;
-      return { ...next, [directory]: { ...next[directory], loading: true, error: '' } };
-    });
-    try {
-      const result = sshResult(await window.electronAPI.sshList({ sessionId: session.id, path: directory, ...(append ? { cursor: known.cursor } : {}) }), tr("无法读取远端目录"));
-      if (result.sessionId !== session.id) throw new Error(tr("目录所属 SSH 会话不匹配"));
-      if (!alive.current || !requests.current.isCurrent(request)) return;
-      const entries = [...(append ? known?.entries || [] : []), ...(result.entries || [])];
-      const unique = [...new Map(entries.map(item => [item.name, item])).values()];
-      setNodes(previous => ({ ...previous, [directory]: { ...previous[directory], loading: false }, [result.path]: { entries: unique, loaded: true, loading: false, cursor: result.cursor, truncated: result.truncated } }));
-      setExpanded(previous => ({ ...previous, [result.path]: true }));
-      if (asRoot) {
-        const previousRoot = rootRef.current;
-        rootRef.current = result.path;
-        setRootPath(result.path); setPathInput(result.path); onPath(result.path, requestedNavigation);
-        setSelected(previous => reconcileSshSelection(previous, previousRoot, result.path, unique));
-      }
-    } catch (failure) {
-      if (alive.current && requests.current.isCurrent(request)) { setError(failure.message); setNodes(previous => ({ ...previous, [directory]: { ...previous[directory], loading: false, error: failure.message } })); }
-    } finally { requests.current.finish(request); }
-  }, [connected, onPath, session.id]);
-  useEffect(() => { loadRef.current = load; }, [load]);
-  useEffect(() => {
-    if (active && connected) void loadRef.current?.(rootRef.current, { asRoot: true, force: true });
-  }, [active, connected, refreshKey, directoryRevision]);
+  const identity = folderIdentity(session);
+  const resetSelection = useCallback(() => {setPaths([]); setDetailsPath(''); anchor.current=''; setMenu(null);},[]);
+  const navigate = useCallback(()=>{ resetSelection(); setQuery(''); }, [resetSelection]);
+  const { rootPath, nodes, expanded, recent, load } = useSshDirectory({
+    sessionId:session.id, connected, active, path, directoryRevision, refreshKey, onPath, onNavigate:navigate, setError,
+  });
+  const button = `inline-flex size-6 shrink-0 items-center justify-center rounded enabled:hover:bg-slate-400/15 disabled:opacity-35 ${theme.textMuted}`;
+  const rows=useMemo(()=>directoryRows(rootPath,nodes,expanded,sort,showHidden,query),[rootPath,nodes,expanded,sort,showHidden,query]);
+  const selectedPaths=useMemo(()=>new Set(paths),[paths]);
+  const selection=useMemo(()=>paths.length ? rows.filter(item=>!item.hint && selectedPaths.has(item.path)) : [],[rows,selectedPaths,paths.length]);
+  const selected=selection.length===1?selection[0]:null;
+  const many=selection.length>1;
+  const rootNode=nodes[rootPath];
+  const downloadBlocked=!connected || busy || !selection.length || selected?.type==='symlink' || selection.length>100;
+  useEffect(()=>{if (!active || !connected) setMenu(null);},[active,connected]);
+  const browse=directory=>void load(directory,{asRoot:true,force:true});
+  const choose=(item,event)=>{
+    const next=scopedSelection(rows,paths,anchor.current,item,event);
+    setDetailsPath('');
+    if (!event.shiftKey || !anchor.current) anchor.current=item.path;
+    setPaths(next);
+    if (!connected || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (item.type==='directory') { if (query.trim()) browse(item.path); else void load(item.path); }
+    else if (item.type==='file') onOpen(item.path);
+  };
 
   const run = async action => {
     if (busy || !connected) return;
     setBusy(true); setError('');
-    try { const result = sshResult(await action()); if (!result.cancelled) { showToast?.(tr("SSH 文件操作已提交")); await load(rootPath, { asRoot: true, force: true }); } }
+    try { const result = sshResult(await action()); if (!result.cancelled) showToast?.(tr("SSH 文件操作已提交")); }
     catch (failure) { setError(failure.message); }
-    finally { if (alive.current) setBusy(false); }
+    finally { setBusy(false); }
   };
   const destination = selected?.type === 'directory' ? selected.path : selected?.path ? remoteParent(selected.path) : rootPath;
   const nameSubmit = async name => {
@@ -115,25 +86,20 @@ export default function SshFileTree({ session, active, path, directoryRevision =
       if (['rename', 'move'].includes(operation.type)) {
         const source = result.source || operation.path; const path = result.path || target;
         onMoved?.({ source, path });
-        setSelected(previous => {
-          if (!previous || (previous.path !== source && !previous.path.startsWith(`${source}/`))) return previous;
-          const nextPath = path + previous.path.slice(source.length);
-          return { ...previous, path: nextPath, name: nextPath.split('/').at(-1) };
-        });
+        resetSelection();
       }
-      await load(rootPath, { asRoot: true, force: true });
       if (operation.type === 'createfile') onOpen(result.path || target);
     }
   };
   const fileAction = (action, item = selected, basePath = rootPath) => {
     const parent = item?.type === 'directory' ? item.path : item?.path ? remoteParent(item.path) : basePath;
-    if (action === 'properties') { setSelected(item); return; }
+    if (action === 'properties') { setPaths([item.path]); setDetailsPath(item.path); return; }
     if (action === 'copyPath') { void navigator.clipboard.writeText(item?.path || basePath).then(() => showToast?.(tr("远端路径已复制")), () => showToast?.(tr("复制失败，请手动复制路径"))); return; }
     if (!connected) return;
     if (action === 'open') { if (item?.type === 'directory') void load(item.path, { asRoot: true, force: true }); else if (item?.type === 'file') onOpen(item.path); }
     else if (action === 'refresh') void load(basePath, { asRoot: true, force: true });
     else if (action === 'uploadFiles' || action === 'uploadDirectory') void run(() => window.electronAPI.sshUpload({ sessionId: session.id, destination: parent, kind: action === 'uploadFiles' ? 'files' : 'directory' }));
-    else if (action === 'download' && item) void run(() => window.electronAPI.sshDownload({ sessionId: session.id, sources: [item.path] }));
+    else if (action === 'download' && !downloadBlocked) void run(() => window.electronAPI.sshDownload({ sessionId: session.id, sources: selection.map(entry=>entry.path) }));
     else if (action === 'mkdir' || action === 'createfile') setOperation({ type: action, path: parent, name: '' });
     else if (action === 'rename' && item) setOperation({ type: 'rename', path: item.path, name: item.name });
     else if (action === 'move' && item) setOperation({ type: 'move', path: item.path, name: item.path });
@@ -143,70 +109,98 @@ export default function SshFileTree({ session, active, path, directoryRevision =
       return result;
     });
   };
-  const openMenu = (event, item) => {
-    event.preventDefault(); event.stopPropagation(); setSelected(item);
-    const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ x: event.clientX || rect.left + 16, y: event.clientY || rect.bottom, item, rootPath, sessionId: session.id });
+  const openMenu = (event, item, mode = 'item') => {
+    event.preventDefault(); event.stopPropagation();
+    if (mode==='item' && (!item || !selectedPaths.has(item.path))) {
+      setPaths(item?[item.path]:[]); anchor.current=item?.path||'';
+    }
+    const rect=event.currentTarget.getBoundingClientRect();
+    setMenu({ x:event.clientX||rect.left+16, y:event.clientY||rect.bottom, item, rootPath, sessionId:session.id, mode });
   };
-  const menuItems = menu ? [
-    ...(menu.item && menu.item.type !== 'symlink' ? [{ id: 'open', label: menu.item.type === 'directory' ? tr("打开目录") : tr("打开 / 编辑"), disabled: !connected }] : []),
-    { id: 'uploadFiles', label: tr("上传文件…"), disabled: !connected || busy || !menu.rootPath }, { id: 'uploadDirectory', label: tr("上传文件夹…"), disabled: !connected || busy || !menu.rootPath },
-    ...(menu.item ? [{ id: 'download', label: tr("下载…"), disabled: !connected || busy }] : []),
-    { id: 'createfile', label: tr("新建文件…"), separator: true, disabled: !connected || busy || !menu.rootPath }, { id: 'mkdir', label: tr("新建目录…"), disabled: !connected || busy || !menu.rootPath },
-    ...(menu.item ? [{ id: 'rename', label: tr("重命名…"), disabled: !connected || busy }, { id: 'move', label: tr("移动…"), disabled: !connected || busy }] : []),
-    { id: 'copyPath', label: tr("复制路径"), separator: true, disabled: !menu.rootPath }, { id: 'refresh', label: tr("刷新"), disabled: !connected },
-    ...(menu.item ? [{ id: 'properties', label: tr("属性") }, { id: 'delete', label: tr("删除…"), danger: true, separator: true, disabled: !connected || busy }] : []),
+  const contextItems = menu ? [
+    ...(menu.item && !many && menu.item.type !== 'symlink' ? [{ id: 'open', label: menu.item.type === 'directory' ? tr("打开目录") : tr("打开 / 编辑"), disabled: !connected }] : []),
+    ...(menu.mode==='actions'?[{id:'home',label:tr('返回 SSH 主目录'),disabled:!connected}]:[]),
+    { id: 'uploadFiles', label: tr("上传文件…"), disabled: !connected || busy || !menu.rootPath },
+    { id: 'uploadDirectory', label: tr("上传文件夹…"), disabled: !connected || busy || !menu.rootPath },
+    ...(selection.length ? [{ id: 'download', label: many ? tr('下载已选 {0} 项',{0:selection.length}) : tr("下载…"),disabled:downloadBlocked }] : []),
+    { id: 'createfile', label: tr("新建远端文件"), separator:true, disabled: !connected || busy || !menu.rootPath },
+    { id: 'mkdir', label: tr("新建远端目录"), disabled: !connected || busy || !menu.rootPath },
+    ...(menu.item && !many ? [{ id:'rename',label:tr("重命名…"),disabled:!connected||busy },{id:'move',label:tr("移动…"),disabled:!connected||busy}] : []),
+    { id:'copyPath',label:tr("复制路径"),separator:true,disabled:!menu.rootPath || many },
+    { id:'refresh',label:tr("刷新"),disabled:!connected },
+    ...(menu.item && !many ? [{id:'properties',label:tr("属性")},{id:'delete',label:tr("删除…"),danger:true,separator:true,disabled:!connected||busy}] : []),
   ] : [];
-  const keyboard = event => {
-    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-    const buttons = [...event.currentTarget.closest('[role="tree"]').querySelectorAll('[role="treeitem"]')];
-    const index = buttons.indexOf(event.currentTarget);
-    buttons[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
-    event.preventDefault();
+  const sortItems=[
+    ...[['name',tr('按名称')],['size',tr('按大小')],['mtime',tr('按修改时间')]].map(([id,label])=>({id,label:(sort===id?'✓  ':'')+label})),
+    {id:'hidden',label:(showHidden?'✓  ':'')+tr('显示隐藏项'),separator:true},
+  ];
+  const menuAction=action=>{
+    if (!menu || menu.sessionId!==session.id || menu.rootPath!==rootPath) return;
+    if (menu.mode==='sort') {
+      if (action==='hidden') { resetSelection(); setShowHidden(current=>!current); }
+      else setSort(action);
+      return;
+    }
+    if (action==='home') browse('');
+    else fileAction(action,many?null:menu.item,menu.rootPath);
   };
-  const branch = (directory, depth = 0) => {
-    if (depth > 24) return <p className={`px-2 py-1 text-xs ${theme.textMuted}`}>{tr("层级较深，请在路径栏打开该目录")}</p>;
-    const node = nodes[directory];
-    const count = visible[directory] || 200;
-    const entries = (node?.entries || []).filter(item => showHidden || !item.name.startsWith('.')).sort((a, b) => {
-      const directories = Number(b.type === 'directory') - Number(a.type === 'directory');
-      if (directories) return directories;
-      if (sort === 'size' && a.size !== b.size) return (b.size || 0) - (a.size || 0);
-      if (sort === 'mtime' && a.mtime !== b.mtime) return (b.mtime || 0) - (a.mtime || 0);
-      return a.name.localeCompare(b.name, undefined, { numeric: true });
-    });
-    return <div key={directory}>
-      {entries.slice(0, count).map(item => {
-        const itemPath = remoteChild(directory, item.name);
-        const isDirectory = item.type === 'directory';
-        return <div key={itemPath}><button type="button" role="treeitem" aria-level={depth + 1} aria-selected={selected?.path === itemPath} aria-expanded={isDirectory ? Boolean(expanded[itemPath]) : undefined} title={itemPath} onContextMenu={event => openMenu(event, { ...item, path: itemPath })} onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event, { ...item, path: itemPath }); else keyboard(event); }}
-          onClick={() => { setSelected({ ...item, path: itemPath }); if (isDirectory) void load(itemPath); else if (item.type === 'file') onOpen(itemPath); }}
-          style={{ paddingLeft: 8 + depth * 14 }} className={`flex w-full min-w-0 items-center gap-1.5 rounded py-1.5 pr-2 text-left text-xs ${selected?.path === itemPath ? 'bg-emerald-500/15' : 'hover:bg-slate-400/10'}`}>
-          {isDirectory ? <ChevronRight size={12} className={`shrink-0 ${expanded[itemPath] ? 'rotate-90' : ''}`} /> : <span className="w-3 shrink-0" />}{isDirectory ? <Folder size={14} className="shrink-0 text-amber-500" /> : item.type === 'symlink' ? <Link2 size={14} className="shrink-0" /> : <File size={14} className="shrink-0" />}<span className="min-w-0 truncate">{item.name}</span>{nodes[itemPath]?.loading && <Loader2 size={12} className="ml-auto shrink-0 animate-spin" />}
-        </button>{isDirectory && expanded[itemPath] && branch(itemPath, depth + 1)}</div>;
-      })}
-      {node?.loading && <p className={`px-3 py-2 text-xs ${theme.textMuted}`}>{tr("正在读取目录…")}</p>}
-      {node?.loaded && !entries.length && <p className={`px-3 py-2 text-xs ${theme.textMuted}`}>{node.entries.length ? tr("隐藏项已折叠") : tr("空目录")}</p>}
-      {entries.length > count && <button type="button" onClick={() => setVisible(previous => ({ ...previous, [directory]: count + 200 }))} className={`px-3 py-2 text-xs ${theme.textMuted}`}>{tr("显示更多条目…")}</button>}
-      {node?.cursor && <button type="button" onClick={() => load(directory, { more: true })} disabled={node.loading} className={`px-3 py-2 text-xs ${theme.textMuted}`}>{tr("加载下一页目录")}</button>}
-      {node?.truncated && !node.cursor && <p className="px-3 py-2 text-xs text-amber-500">{tr("目录过大，仅显示已返回条目")}</p>}
-    </div>;
-  };
+  const count=rows.length-(rows.at(-1)?.hint?1:0);
+  const filtering=Boolean(query.trim());
 
   return <section aria-label={tr("SSH 远端文件")} className={`flex h-full min-h-0 min-w-0 flex-col rounded-lg border ${theme.card}`} onDragOver={event => { if (connected) event.preventDefault(); }} onDrop={event => {
     event.preventDefault(); const files = [...(event.dataTransfer?.files || [])];
     if (connected && files.length) void run(() => window.electronAPI.sshUploadDropped({ sessionId: session.id, destination: destination || rootPath }, files));
   }}>
-    <div className="flex items-center gap-1 border-b border-slate-400/20 px-2 py-2"><h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{tr("SFTP 文件")}</h3><button type="button" aria-label={tr("刷新 SSH 文件")} title={tr("刷新")} disabled={!connected} onClick={() => load(rootPath, { asRoot: true, force: true })} className={button}><RefreshCw size={13} /></button><button type="button" aria-label={tr("返回 SSH 主目录")} title={tr("主目录")} disabled={!connected} onClick={() => load('', { asRoot: true, force: true })} className={button}><Home size={13} /></button><button type="button" aria-label={tr("SSH 上级目录")} title={tr("上级目录")} disabled={!connected || rootPath === '/'} onClick={() => load(remoteParent(rootPath), { asRoot: true, force: true })} className={button}><ArrowUp size={13} /></button></div>
-    <form className="flex gap-1 p-2" onSubmit={event => { event.preventDefault(); void load(pathInput, { asRoot: true, force: true }); }}><input aria-label={tr("SSH 远端路径")} value={pathInput} onChange={event => setPathInput(event.target.value)} disabled={!connected} placeholder={tr("远端目录")} className={`min-w-0 flex-1 rounded border px-2 py-1.5 text-xs ${theme.input}`} /><button type="submit" disabled={!connected} className={`rounded px-2 text-xs ${theme.button.secondary}`}>{tr("打开")}</button></form>
-    <div className="flex flex-wrap gap-1 px-2 pb-2"><button type="button" aria-label={tr("上传 SSH 文件")} title={tr("上传文件到当前目录")} disabled={!connected || busy || !rootPath} onClick={() => fileAction('uploadFiles')} className={button}><Upload size={13} /></button><button type="button" aria-label={tr("上传 SSH 文件夹")} title={tr("上传文件夹到当前目录")} disabled={!connected || busy || !rootPath} onClick={() => fileAction('uploadDirectory')} className={button}><Folder size={13} /></button><button type="button" aria-label={tr("下载 SSH 选中项")} title={tr("下载选中项")} disabled={!connected || !selected || busy} onClick={() => fileAction('download')} className={button}><ArrowDownToLine size={13} /></button><button type="button" aria-label={tr("新建 SSH 文件")} title={tr("新建空文件并编辑")} disabled={!connected || !rootPath} onClick={() => fileAction('createfile')} className={button}><FilePlus2 size={13} /></button><button type="button" aria-label={tr("新建 SSH 目录")} title={tr("新建目录")} disabled={!connected || !rootPath} onClick={() => fileAction('mkdir')} className={button}><FolderPlus size={13} /></button><button type="button" aria-label={tr("重命名 SSH 选中项")} title={tr("重命名")} disabled={!connected || !selected} onClick={() => fileAction('rename')} className={button}><Pencil size={13} /></button><button type="button" aria-label={tr("移动 SSH 选中项")} title={tr("移动到远端绝对路径")} disabled={!connected || !selected} onClick={() => fileAction('move')} className={button}><MoveRight size={13} /></button><button type="button" aria-label={tr("删除 SSH 选中项")} title={tr("删除选中项（需要确认）")} disabled={!connected || !selected || busy} onClick={() => fileAction('delete')} className={button}><Trash2 size={13} /></button></div>
-    <div className="flex flex-wrap items-center gap-2 px-2 pb-2"><label className="sr-only" htmlFor={sortId}>{tr("SSH 文件排序")}</label><SelectMenu id={sortId} compact isDark={isDarkTheme(theme)} value={sort} onChange={setSort} options={[{ value: 'name', label: tr("按名称") }, { value: 'size', label: tr("按大小") }, { value: 'mtime', label: tr("按修改时间") }]} className="min-w-0 flex-1" /><label className={`flex items-center gap-1 text-[10px] ${theme.textMuted}`}><input type="checkbox" checked={showHidden} onChange={event => setShowHidden(event.target.checked)} />{tr("显示隐藏项")}</label></div>
-    {error && <p role="alert" className="break-words px-2 pb-2 text-xs text-red-500">{tr(error)}</p>}
+    <div className="flex shrink-0 items-center gap-1 border-b border-slate-400/15 px-2 py-1.5">
+      <h3 className="mr-auto min-w-0 truncate pl-1 text-xs font-semibold" title={tr('拖入上传 · Ctrl / Shift 多选')}>{tr('SFTP 文件')}</h3>
+      <button type="button" aria-label={tr('上传 SSH 文件')} title={tr('上传文件到当前目录')} disabled={!connected || busy || !rootPath} onClick={()=>fileAction('uploadFiles')} className={button}><Upload size={14}/></button>
+      <button type="button" aria-label={tr('刷新 SSH 文件')} title={tr('刷新')} disabled={!connected || rootNode?.loading} onClick={()=>browse(rootPath)} className={button}><RefreshCw size={14} className={rootNode?.loading?'animate-spin':''}/></button>
+      <button type="button" aria-label={tr('SSH 文件操作')} title={tr('SSH 文件操作')} className={button} aria-haspopup="menu" onClick={event=>openMenu(event,selected,'actions')}><Ellipsis size={16}/></button>
+    </div>
+    <SshDirectoryPath key={JSON.stringify([session.id,identity])} root={rootPath} identity={identity} active={active} recent={recent} connected={connected}
+      theme={theme} showToast={showToast} onNavigate={browse}/>
+    <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
+      <div className="relative min-w-0 flex-1">
+        <Search size={13} aria-hidden="true" className={`pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 ${theme.textMuted}`}/>
+        <input type="search" aria-label={tr('搜索当前目录')} placeholder={tr('搜索当前目录')} maxLength={255} value={query}
+          onChange={event=>{resetSelection();setQuery(event.target.value);}}
+          onKeyDown={event=>{if (event.key==='Escape' && !event.nativeEvent.isComposing) {event.preventDefault();navigate();}}}
+          className={`h-7 w-full min-w-0 rounded-md border px-7 text-xs outline-none focus:border-emerald-500 [&::-webkit-search-cancel-button]:hidden ${theme.input}`}/>
+        {query && <button type="button" aria-label={tr('清空搜索')} className={`absolute right-0.5 top-0.5 ${button}`} onClick={navigate}><X size={13}/></button>}
+      </div>
+      {filtering && <span role="status" className={`shrink-0 text-xs tabular-nums ${theme.textMuted}`}>{rootNode?.loading?'…':count}</span>}
+      <button type="button" aria-label={tr('SSH 文件排序')} title={tr('SSH 文件排序')} className={button} aria-haspopup="menu" onClick={event=>openMenu(event,null,'sort')}><ListFilter size={14}/></button>
+    </div>
+    {error && <p role="alert" className="max-h-16 overflow-auto break-words px-2 pb-2 text-xs text-red-500">{tr(error)}</p>}
     {!connected && <p className={`px-3 py-2 text-xs ${theme.textMuted}`}>{tr("连接后可浏览文件；断开不会丢失已打开的编辑内容。")}</p>}
-    <div role="tree" aria-label={tr("SSH 文件树")} onContextMenu={event => openMenu(event, null)} className="min-h-0 flex-1 overflow-auto px-1 pb-2">{rootPath ? branch(rootPath) : <p className={`p-3 text-xs ${theme.textMuted}`}>{connected ? tr("正在读取主目录…") : tr("尚未连接")}</p>}</div>
-    {selected && <div aria-label={tr("SSH 选中项属性")} className={`space-y-0.5 border-t border-slate-400/15 px-2 py-1.5 text-[10px] ${theme.textMuted}`}><p className="truncate" title={selected.path}>{selected.path}</p><p>{tr("{0} · {1} · 权限 {2}", { 0: selected.type === 'directory' ? tr("目录") : selected.type === 'symlink' ? tr("符号链接") : tr("文件"), 1: formatSshBytes(selected.size), 2: typeof selected.mode === 'number' ? (selected.mode & 0o7777).toString(8).padStart(4, '0') : selected.mode || '—' })}</p><p>{tr("修改：{0}", { 0: selected.mtime ? new Date(typeof selected.mtime === 'number' && selected.mtime < 1e12 ? selected.mtime * 1000 : selected.mtime).toLocaleString(getLocale()) : '—' })}</p></div>}
-    <p className={`border-t border-slate-400/15 px-2 py-1.5 text-[10px] ${theme.textMuted}`}>{tr("可拖入本地文件；符号链接不自动跟随。")}</p>
+    <SshDirectoryList rows={rows} selected={selectedPaths} nodes={nodes} expanded={filtering?{}:expanded}
+      key={JSON.stringify([rootPath,query,showHidden,sort])} onSelect={choose} onMenu={openMenu} theme={theme}
+      fallback={!rootPath && !error ? connected?tr('正在读取主目录…'):tr('尚未连接'):''}/>
+    {selection.length>0 && <div className={`shrink-0 border-t border-slate-400/15 px-2 py-1 text-xs ${theme.textMuted}`}>
+      <div className="flex min-w-0 items-center gap-1">
+        {many ? <button type="button" disabled={downloadBlocked} aria-label={tr('下载 SSH 选中项')}
+          className="inline-flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-1 text-emerald-500 enabled:hover:bg-emerald-500/10 disabled:opacity-50" onClick={()=>fileAction('download')}>
+          <ArrowDownToLine size={14} className="shrink-0"/><span className="truncate">{tr('下载已选 {0} 项',{0:selection.length})}</span>
+        </button> : <>
+          <button type="button" aria-label={tr('SSH 选中项属性')} aria-expanded={detailsPath===selected.path} title={selected.path}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left hover:bg-slate-400/10"
+            onClick={()=>setDetailsPath(detailsPath===selected.path?'':selected.path)}>
+            <ChevronDown size={12} className={`shrink-0 ${detailsPath===selected.path?'':'-rotate-90'}`}/>
+            <span className="min-w-0 truncate">{selected.name}</span>
+            {selected.type==='file' && <span className="ml-auto shrink-0 tabular-nums">{formatSshBytes(selected.size)}</span>}
+          </button>
+          <button type="button" aria-label={tr('下载 SSH 选中项')} title={tr('下载选中项')} disabled={downloadBlocked} onClick={()=>fileAction('download')} className={button}><ArrowDownToLine size={14}/></button>
+        </>}
+        <button type="button" className={button} onClick={resetSelection} aria-label={tr('取消选择')} title={tr('取消选择')}><X size={13}/></button>
+      </div>
+      {selection.length>100 && <p className="text-amber-500">{tr('每次最多下载 100 项，请分批选择。')}</p>}
+      {selected && detailsPath===selected.path && <div className="max-h-24 space-y-1 overflow-auto break-all px-1 py-1">
+        <p>{selected.path}</p>
+        <p>{tr("{0} · {1} · 权限 {2}", { 0: selected.type === 'directory' ? tr("目录") : selected.type === 'symlink' ? tr("符号链接") : tr("文件"), 1: formatSshBytes(selected.size), 2: typeof selected.mode === 'number' ? (selected.mode & 0o7777).toString(8).padStart(4, '0') : selected.mode || '—' })}</p>
+        <p>{tr("修改：{0}", { 0: selected.mtime ? new Date(typeof selected.mtime === 'number' && selected.mtime < 1e12 ? selected.mtime * 1000 : selected.mtime).toLocaleString(getLocale()) : '—' })}</p>
+      </div>}
+    </div>}
     {active && operation && <NameDialog operation={operation} theme={theme} onSubmit={nameSubmit} onClose={() => setOperation(null)} />}
-    {active && menu && <SshFileContextMenu key={`${menu.x}-${menu.y}-${menu.item?.path || ''}`} x={menu.x} y={menu.y} items={menuItems} theme={theme} onClose={() => setMenu(null)} onAction={action => { if (menu.sessionId === session.id) fileAction(action, menu.item, menu.rootPath); }} />}
+    {active && menu && <SshFileContextMenu key={`${menu.x}-${menu.y}-${menu.item?.path || ''}`} x={menu.x} y={menu.y} items={menu.mode==='sort'?sortItems:contextItems} theme={theme} onClose={() => setMenu(null)} onAction={menuAction} />}
   </section>;
 }

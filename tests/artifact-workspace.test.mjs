@@ -27,3 +27,18 @@ test('artifact sort includes older items and places unknown size last', () => {
   assert.deepEqual(sortArtifacts(items, 'oldest').map(item => item.id), ['old', 'unknown', 'new']);
   assert.equal(items[0].id, 'old');
 });
+
+test('artifact sorting parses timestamps once, preserves ties, and returns the same row objects', () => {
+  let reads = 0;
+  const items = Object.freeze(Array.from({ length: 2000 }, (_, i) => Object.freeze({
+    id: i, sizeBytes: 20, get updatedAt() { reads++; return i % 2 ? '' : '2026-01-02T12:00:00Z'; },
+    createdAt: '2026-01-01T12:00:00Z',
+  })));
+  const ordered = sortArtifacts(items, 'size');
+  assert.equal(reads, items.length);
+  assert.equal(ordered.length, items.length);
+  for (let i = 0; i < 1000; i++) {
+    assert.equal(ordered[i], items[i * 2]);
+    assert.equal(ordered[1000 + i], items[i * 2 + 1]);
+  }
+});

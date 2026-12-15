@@ -6,6 +6,11 @@ const path = require('path');
 const fs = require('fs');
 
 require('./lib/installer-startup-guard.cjs').runUnlessInstalling({ app }, () => {
+// Use the redirected window surface on Windows 11. This keeps the frame and
+// client on the same desktop composition path without disabling GPU rendering.
+if (process.platform === 'win32' && Number(require('node:os').release().split('.')[2]) >= 22000) {
+  app.commandLine.appendSwitch('disable-direct-composition');
+}
 configureUserDataPath();
 const applicationLog = require('./lib/application-log.cjs');
 applicationLog.installEarlyHooks?.();
@@ -130,6 +135,7 @@ function createWindow() {
     ...mainTitleBar?.windowOptions(),
     autoHideMenuBar: true,
     show: !presentStartup,
+    paintWhenInitiallyHidden: true,
     backgroundColor: '#081417',
     icon: path.join(__dirname, '../icon.png'),
     webPreferences: {
@@ -212,6 +218,9 @@ app.whenReady().then(async () => {
       appRoot, isDev, snapBridge: loadMainCaption({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot }),
       saveColor: color => settings.writeSettingsPatch({ mainTitleBarColor: color }) });
     mainTitleBar.register(ipcMain);
+    app.on('browser-window-created', (_, win) => {
+      if (win.isResizable()) mainTitleBar.attachCursor(win);
+    });
   }
   // 因为 createWindow() 会立即加载页面，渲染进程会马上调用 app:checkChangelog
   // 查询 pendingChangelog；如果此时还没设置标志位，弹窗就会丢失。

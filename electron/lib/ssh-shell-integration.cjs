@@ -5,6 +5,7 @@ const path = require('node:path');
 const MAX_OSC_BYTES = 16 * 1024;
 const MAX_COMMAND_BYTES = 4096;
 const PREFIX = '\x1b]7777;AWB;';
+const OSC_START = Buffer.from('\x1b]');
 let script;
 
 function buildBashIntegrationScript(nonce) {
@@ -85,7 +86,12 @@ function createSshShellIntegration({ onData, onMarker = () => {}, onCommand = ()
     }
   }
   function feed(bytes) {
-    if (!pending.length && !discard && !passthrough && bytes.indexOf(27) < 0) { onData(bytes); return; }
+    // Colour/cursor sequences can pass straight through. A trailing ESC may
+    // introduce an OSC in the next packet; never bypass the parser for it.
+    if (!pending.length && !discard && !passthrough && (bytes.indexOf(27) < 0 ||
+        (Buffer.isBuffer(bytes) && bytes.at(-1) !== 27 && bytes.indexOf(OSC_START) < 0))) {
+      onData(bytes); return;
+    }
     for (const byte of bytes) {
       if (discard || passthrough) {
         if (passthrough) output([byte]);

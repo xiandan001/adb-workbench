@@ -1,6 +1,11 @@
-import { tr } from '../shared/i18n.js';
+import { useId } from 'react';
+import { tr, useLocale } from '../shared/i18n.js';
+import { isDarkTheme } from '../shared/theme.js';
+import SelectMenu from './SelectMenu.jsx';
 
 export default function SettingsSoftwareDirectory({ sections, active, select, theme, normalClass, selectedClass }) {
+  useLocale();
+  const id = useId();
   const label = tr('设置项目');
   return (
     <>
@@ -20,13 +25,11 @@ export default function SettingsSoftwareDirectory({ sections, active, select, th
           );
         })}
       </nav>
-      <label className={`preferences-software-select flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 ${theme.card}`}>
-        <span className={`text-sm ${theme.textMuted}`}>{label}</span>
-        <select value={active} onChange={event => select(event.target.value)}
-          className={`min-w-36 flex-1 rounded-lg border px-2.5 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${theme.input}`}>
-          {sections.map(({ id, label: title }) => <option key={id} value={id}>{title}</option>)}
-        </select>
-      </label>
+      <div className={`preferences-software-select flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 ${theme.card}`}>
+        <label htmlFor={id} className={`text-sm ${theme.textMuted}`}>{label}</label>
+        <SelectMenu id={id} ariaLabel={label} value={active} onChange={select} isDark={isDarkTheme(theme)}
+          className="min-w-36 flex-1" options={sections.map(item => ({value:item.id, label:item.label}))} />
+      </div>
     </>
   );
 }
