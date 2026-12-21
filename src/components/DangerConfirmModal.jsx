@@ -49,7 +49,7 @@ function DangerConfirmModal({
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const soft = isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-slate-50 border-slate-200';
   const iconTone = tone === 'warning' ? 'text-amber-400 bg-amber-500/10' : 'text-red-400 bg-red-500/10';
-  const confirmTone = tone === 'warning' ? 'bg-amber-500 hover:bg-amber-600' : 'bg-red-500 hover:bg-red-600';
+  const confirmTone = tone === 'warning' ? 'wb-warning-solid' : 'wb-danger-solid';
 
   return createPortal(
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={loading ? undefined : onCancel}>
@@ -115,7 +115,7 @@ function DangerConfirmModal({
             type="button"
             onClick={onCancel}
             disabled={loading}
-            className={`rounded-lg border px-4 py-2 text-sm transition-colors disabled:opacity-50 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+            className="wb-btn"
           >
             {cancelLabel}
           </button>
@@ -123,7 +123,7 @@ function DangerConfirmModal({
             type="button"
             onClick={onConfirm}
             disabled={loading}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors disabled:opacity-60 ${confirmTone}`}
+            className={`wb-btn ${confirmTone}`}
           >
             {loading && <Loader2 size={15} className="animate-spin" />}
             {confirmLabel}

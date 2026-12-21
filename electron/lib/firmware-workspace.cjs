@@ -5,6 +5,7 @@ const { tr } = require('./localization.cjs');
 const { inspectSignedDriver, signedDriverInfName } = require('./firmware-driver-package.cjs');
 const { registerFirmwareDirectWorkspace } = require('./firmware-direct-workspace.cjs');
 const { createMtkBindingStore, createRkBindingStore } = require('./firmware-direct-binding.cjs');
+const { recentFirmwareFiles } = require('./firmware-recent.cjs');
 
 const PLATFORMS = Object.freeze({
   rk: ['img'],
@@ -13,25 +14,10 @@ const PLATFORMS = Object.freeze({
 const cancelled = () => ({ ok: false, cancelled: true });
 const failure = error => ({ ok: false, error });
 
-function recentFirmwareFiles(directory) {
-  const filename = platform => path.join(directory, `firmware-recent-file.${platform}.v1.json`);
-  const usable = (platform, file) => typeof file === 'string' && file.length <= 1024 && !file.includes('\0') &&
-    path.isAbsolute(file) && !/^[\\/]{2}/.test(file) && PLATFORMS[platform].includes(path.extname(file).slice(1).toLowerCase());
-  return {
-    async read(platform) {
-      try {
-        const meta = await fs.lstat(filename(platform));
-        if (!meta.isFile() || meta.size > 8192) return '';
-        const value = JSON.parse(await fs.readFile(filename(platform), 'utf8'));
-        return value?.version === 1 && usable(platform, value.filePath) ? value.filePath : '';
-      } catch { return ''; }
-    },
-    async remember(platform, filePath) {
-      if (!usable(platform, filePath)) return;
-      await fs.mkdir(directory, { recursive: true });
-      await atomicWriteAsync(filename(platform), JSON.stringify({ version: 1, filePath }));
-    },
-  };
+function detectPlatform(filePath) {
+  if (path.extname(filePath).toLowerCase() === '.img') return 'rk';
+  if (path.basename(filePath).toLowerCase() === 'flash.xml') return 'mtk';
+  return '';
 }
 
 async function localDirectory(value) {
@@ -50,10 +36,10 @@ function register(ipcMain, options = {}) {
   const preflight = options.preflight || require('./firmware-preflight.cjs').preflightFirmware;
   const isWindows = (options.hostPlatform || process.platform) === 'win32';
   const configFile = path.join(app.getPath('userData'), 'firmware-tools.v1.json');
-  const recentFiles = recentFirmwareFiles(app.getPath('userData'));
+  const recentFiles = recentFirmwareFiles(app.getPath('userData'), preflight, options.direct?.profiles);
   const driverObservations = new Map();
   const fileRevision = new Map();
-  const choosingFiles = new Set();
+  let choosingFile = false;
   const mtkBindings = createMtkBindingStore(path.join(app.getPath('userData'), 'firmware-direct-mtk-binding.v1.json'));
   const rkBindings = createRkBindingStore(path.join(app.getPath('userData'), 'firmware-direct-rk-binding.v1.json'));
   let configuring = false;
@@ -153,10 +139,11 @@ function register(ipcMain, options = {}) {
   };
   const operationResult = response => response.message && !response.error ? { ...response, error: response.message } : response;
   const direct = registerFirmwareDirectWorkspace(ipcMain, {
+    journal: options.journal,
     mtkBindings,
     rkBindings,
     ownerFor, isWindows, getOwnerFrame: () => getMainWindow()?.webContents?.mainFrame,
-    canStart: () => !options.automationStation && !configuring && !installing && !openingVendor && options.canStartDirect?.() !== false,
+    canStart: () => !options.automationStation && !choosingFile && !configuring && !installing && !openingVendor && options.canStartDirect?.() !== false,
     toolRoots: directRoots,
     prepareTool: prepareDirectTool,
     ...options.direct,
@@ -164,18 +151,19 @@ function register(ipcMain, options = {}) {
   const flashBusy = () => failure(tr('设备正在刷机，请保持连接。'));
   const automationStation = () => failure(tr('此工位已启用 MCP 刷机执行器，请勿同时使用桌面或厂商工具刷机。'));
 
-  function handle(name, action) {
-    ipcMain.handle(`firmware:${name}`, async (event, platform, refresh) => {
+  function handle(name, action, requiresPlatform = true) {
+    ipcMain.handle(`firmware:${name}`, async (event, input, extra) => {
       const owner = ownerFor(event);
-      if (!owner || typeof platform !== 'string' || !Object.hasOwn(PLATFORMS, platform)) return { ok: false, code: 'invalid-request' };
+      const validPlatform = typeof input === 'string' && (Object.hasOwn(PLATFORMS, input) || name === 'chooseFile' && input === 'auto');
+      if (!owner || requiresPlatform && !validPlatform) return { ok: false, code: 'invalid-request' };
       if (!isWindows) return failure(tr('固件刷机工作区目前仅支持 Windows。'));
-      try { return await action(platform, owner, event, refresh === true); }
+      try { return await action(input, owner, event, extra); }
       catch { return failure(tr('固件刷机操作未完成，请重试。')); }
     });
   }
 
   handle('status', async (platform, _owner, _event, refresh) =>
-    workspaceStatus(platform, await toolRoot(platform), refresh));
+    workspaceStatus(platform, await toolRoot(platform), refresh === true));
   handle('chooseTools', async (platform, owner, event) => {
     if (direct.isActive()) return flashBusy();
     if (configuring || installing) return cancelled();
@@ -204,36 +192,62 @@ function register(ipcMain, options = {}) {
       return result;
     } finally { configuring = false; }
   });
-  handle('chooseFile', async (platform, owner, event) => {
+  async function checkSelection({ platform, filePath }, event, current, remember) {
+    const checked = await preflight(platform, filePath, { requireCanonical: true });
+    if (!current()) return cancelled();
+    if (!checked.ok) direct.forgetFile(platform, event.senderFrame);
+    else if (remember) await recentFiles.remember(platform, filePath).catch(() => {});
+    if (!current()) return cancelled();
+    return { ...checked, platform, filePath,
+      ...(checked.ok ? { firmwareId: direct.rememberFile(platform, filePath, event.senderFrame) } : {}) };
+  }
+
+  async function choose(owner, event, pick) {
     if (direct.isActive()) return flashBusy();
-    if (choosingFiles.has(platform)) return cancelled();
-    choosingFiles.add(platform);
-    fileRevision.set(platform, Symbol());
+    if (choosingFile) return cancelled();
+    choosingFile = true;
+    fileRevision.clear();
+    const current = () => ownerFor(event) === owner && !direct.isActive();
     try {
+      const selected = await pick();
+      if (!current() || selected?.cancelled) return cancelled();
+      if (!selected) return { ok: false, code: 'file-unavailable' };
+      if (!selected.platform) {
+        if (path.extname(selected.filePath).toLowerCase() === '.xml') direct.forgetFile('mtk', event.senderFrame);
+        return { ok: false, code: 'unsupported-format', fileName: path.basename(selected.filePath) };
+      }
+      return await checkSelection(selected, event, current, true);
+    } finally { choosingFile = false; }
+  }
+
+  handle('recentFiles', async (hints, owner, event) => {
+    const items = await recentFiles.list(hints);
+    return ownerFor(event) === owner ? { ok: true, items } : cancelled();
+  }, false);
+  handle('chooseRecent', (id, owner, event) => choose(owner, event, () => recentFiles.find(id)), false);
+  handle('chooseFile', (platform, owner, event, options) => choose(owner, event, async () => {
+    let filePath;
+    if (options?.dropToken) {
+      filePath = require('./workbench-drop.cjs').consumeDrop(event, options.dropToken, platform);
+    } else {
       const selected = await dialog.showOpenDialog(owner, {
         title: tr('选择待预检的固件'),
         properties: ['openFile'],
-        filters: [{ name: tr('固件文件'), extensions: PLATFORMS[platform] }]
+        filters: [{ name: tr('固件文件'), extensions: platform === 'auto' ? ['img', 'xml'] : PLATFORMS[platform] }]
       });
-      if (selected.canceled || !selected.filePaths?.[0] || ownerFor(event) !== owner) return cancelled();
-      const filePath = selected.filePaths[0];
-      const checked = await preflight(platform, filePath);
-      if (ownerFor(event) !== owner || direct.isActive()) return cancelled();
-      if (checked.ok) await recentFiles.remember(platform, filePath).catch(() => {});
-      if (ownerFor(event) !== owner || direct.isActive()) return cancelled();
-      if (!checked.ok) direct.forgetFile(platform, event.senderFrame);
-      return { ...checked, filePath, ...(checked.ok ? { firmwareId: direct.rememberFile(platform, filePath, event.senderFrame) } : {}) };
-    } finally { choosingFiles.delete(platform); }
-  });
+      if (selected.canceled || !selected.filePaths?.[0]) return cancelled();
+      filePath = selected.filePaths[0];
+    }
+    return { platform: platform === 'auto' ? detectPlatform(filePath) : platform, filePath };
+  }));
   handle('restoreFile', async (platform, owner, event) => {
-    if (direct.isActive() || choosingFiles.has(platform)) return cancelled();
+    if (direct.isActive() || choosingFile) return cancelled();
     const revision = Symbol();
     fileRevision.set(platform, revision);
-    const filePath = await recentFiles.read(platform);
-    if (!filePath) return { ok: false, empty: true };
-    const checked = await preflight(platform, filePath);
-    if (fileRevision.get(platform) !== revision || ownerFor(event) !== owner || direct.isActive()) return cancelled();
-    return { ...checked, filePath, ...(checked.ok ? { firmwareId: direct.rememberFile(platform, filePath, event.senderFrame) } : {}) };
+    const current = () => fileRevision.get(platform) === revision && ownerFor(event) === owner && !direct.isActive();
+    const selected = await recentFiles.latest(platform);
+    if (!current()) return cancelled();
+    return selected ? checkSelection(selected, event, current, false) : { ok: false, empty: true };
   });
   handle('installDriver', async (platform, owner, event) => {
     if (options.automationStation) return automationStation();

@@ -24,7 +24,7 @@ test('the supplier grid shows detected local accounts before API providers', () 
   assert.match(workspace, /snapshot && selectedTab === 'providers' && <AiProviderHome/);
   assert.match(workspace, /\{snapshot && <>[\s\S]*?\{providerHome\}/);
   assert.doesNotMatch(workspace, /!snapshot\.membership\.activated \? <>\{providerHome\}/);
-  assert.match(home, /grid gap-3 xl:grid-cols-2">[\s\S]*?\{accountRows\.map\(row => <AiLocalAccountCard[\s\S]+\{visible\.map\(provider/);
+  assert.match(home, /@container space-y-3">[\s\S]*?grid gap-3 @min-\[58rem\]:grid-cols-2">[\s\S]*?\{accountRows\.map\(row => <AiLocalAccountCard[\s\S]+\{visible\.map\(provider/);
   assert.match(home, /local\.refresh\(true\)/);
   const snapshot = { membership: { activated: false }, capabilities: ['local_accounts_list', 'codex_account_quota', 'codex_account_models', 'claude_account_usage', 'provider_save', 'config_preview'] };
   for (const command of snapshot.capabilities.slice(0, -1)) assert.equal(aiToolsCan(snapshot, command), true);

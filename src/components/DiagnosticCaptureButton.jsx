@@ -32,10 +32,10 @@ export default function DiagnosticCaptureButton({ theme, open, onOpenChange }) {
   return <>
     <button type="button" onClick={() => { void activate(); }} disabled={Boolean(view.busy)}
       aria-label={recording ? tr('诊断记录进行中，打开停止与导出') : tr('应用诊断记录')}
-      title={tr('只记录卓控台运行日志；设备日志保持独立，不会自动上传。')}
-      className={`inline-flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-sm disabled:opacity-50 ${recording ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-500' : theme.button.secondary}`}>
-      {recording ? <Circle size={13} fill="currentColor" className="shrink-0" /> : <FileText size={16} className="shrink-0" />}
-      <span className="hidden min-w-0 sm:inline">{recording ? tr('记录中 {0}s', { 0: formatNumber(elapsed) }) : tr('诊断记录')}</span>
+      title={tr('诊断记录')+' · '+tr('只记录卓控台运行日志；设备日志保持独立，不会自动上传。')}
+      className={recording || view.busy ? 'inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-500 disabled:opacity-50' : 'workbench-tool-icon'}>
+      {recording ? <Circle size={13} fill="currentColor" className="shrink-0" /> : <FileText size={17} className="shrink-0" />}
+      {recording && <span>{tr('记录中 {0}s', { 0: formatNumber(elapsed) })}</span>}
       {view.busy && <span className="text-xs">{tr('正在处理')}</span>}
     </button>
     {recording && <button type="button" disabled={Boolean(view.busy) || view.loading} onClick={() => { void model.stopAndExport(); }} className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:opacity-50 ${theme.button.secondary}`}><Square size={13} />{tr('停止并导出')}</button>}

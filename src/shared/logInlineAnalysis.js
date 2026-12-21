@@ -1,11 +1,16 @@
 import { captureLogEvidence } from './logWorkspace.js';
 import { tr } from './i18n.js';
 import { AI_CONTEXT_BYTES } from './aiContextTextWindow.js';
+import { sampleIncidents } from './incidentSampling.js';
 
 export const INLINE_LOG_LINES = 2000;
 export const INLINE_LOG_BYTES = AI_CONTEXT_BYTES;
 const encoder = new TextEncoder();
-export function prepareInlineLogAnalysis(rows, { deviceId = '', previousEvidence = [], sourceTruncated = false, scopeLabel = '', evidenceScopeKey = '' } = {}) {
+export function prepareInlineLogAnalysis(rows, { deviceId = '', previousEvidence = [], sourceTruncated = false, scopeLabel = '', evidenceScopeKey = '',
+  incidents, overflow = 0, frozenScope } = {}) {
+  const sample = !frozenScope && sampleIncidents(rows, incidents, overflow, INLINE_LOG_LINES, INLINE_LOG_BYTES);
+  if (sample) rows = sample.rows;
+  const grouping = sample?.scope || (frozenScope?.incidentCount ? frozenScope : null);
   const selected = []; let bytes = 0, retainedLines = 0, omittedOversized = 0, first = rows.length, last = -1;
   for (let index = rows.length - 1; index >= 0 && selected.length < INLINE_LOG_LINES; index--) {
     const entry = rows[index]; if (typeof entry?.raw !== 'string') continue;
@@ -18,13 +23,15 @@ export function prepareInlineLogAnalysis(rows, { deviceId = '', previousEvidence
     selected.push(Object.freeze({ ...entry })); bytes += size; retainedLines += lines; first = index; if (last < 0) last = index;
   }
   const selectedEntries = Object.freeze(selected.reverse()), captured = captureLogEvidence(selectedEntries, previousEvidence, deviceId, evidenceScopeKey);
-  const lines = Object.freeze(selectedEntries.map(entry => `[${captured.references.get(entry.id)}] ${entry.raw}`));
+  const lines = Object.freeze(selectedEntries.map((entry, i) => `${grouping?.prefixes[i] || ''}[${captured.references.get(entry.id)}] ${entry.raw}`));
   const actualBytes = encoder.encode(lines.join('\n')).byteLength;
   if (actualBytes > INLINE_LOG_BYTES) throw new Error(tr('本次日志证据超过大小限制，请缩小范围；未发送。'));
   return { selectedEntries, evidence: captured.evidence, references: captured.references, lines,
     evidenceRefs: Object.freeze([...captured.references.values()]), scope: Object.freeze({ totalEntries: rows.length, retainedEntries: selectedEntries.length, retainedLines, bytes: actualBytes,
-      partial: sourceTruncated || omittedOversized > 0 || selectedEntries.length < rows.length, omittedOversized,
-      firstEntry: selectedEntries.length ? first + 1 : 0, lastEntry: last + 1, label: scopeLabel }) };
+      partial: sourceTruncated || omittedOversized > 0 || selectedEntries.length < (grouping?.totalEntries ?? rows.length), omittedOversized,
+      firstEntry: selectedEntries.length ? first + 1 : 0, lastEntry: last + 1, label: scopeLabel,
+      ...(grouping && { originalBytes: grouping.originalBytes, totalEntries: grouping.totalEntries, incidentCount: grouping.incidentCount,
+        clipped: grouping.clipped, overflow: grouping.overflow, prefixes: grouping.prefixes, firstEntry: grouping.firstEntry, lastEntry: grouping.lastEntry }) }) };
 }
 const HEADINGS = [
   ['conclusion', /^(结论|結論|分析结论|分析結論|摘要|summary|conclusion|要約|結論|요약|결론)(?:\s|[:：]|$)/i],

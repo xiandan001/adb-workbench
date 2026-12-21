@@ -1,3 +1,4 @@
+import { stepOutcome } from '../../electron/lib/rs232-task-outcomes.mjs';
 const ACTIVE = new Set(['queued', 'running']);
 
 const stepIndex = step => Number.isSafeInteger(step?.index) && step.index >= 0 ? step.index : null;
@@ -20,7 +21,7 @@ function roundSteps(run, roundIndex, stress) {
 }
 
 export function taskMatrixStepStatus(step) {
-  if (step?.status === 'failed' && ['acknowledged', 'unverified'].includes(step.rs232Outcome)) return 'unverified';
+  if (stepOutcome(step) === 'unverified') return 'unverified';
   switch (step?.status) {
     case 'failed': return 'failed';
     case 'skipped': return 'skipped';

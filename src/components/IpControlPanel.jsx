@@ -23,18 +23,23 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
   const hostInput = useRef(null), portInput = useRef(null), localInput = useRef(null);
   const owner = useRef(null), lock = useRef(null), refresh = useRef(null), resetRecords = useRef(null);
   const activeRef = useRef(active);
+  const polling = useRef(null);
   const live = activeStatuses.has(view?.status);
   const mode = live && IP_CONTROL_MODES.includes(view.mode) ? view.mode : selectedMode;
   const server = mode === 'tcp-server', udp = mode === 'udp', endpoint = endpoints[mode];
   useEffect(() => {
     activeRef.current = active;
-    if (active) void refresh.current?.();
+    polling.current?.();
   }, [active]);
   useEffect(() => {
     const token = {}; owner.current = token; let current = null, inFlight, generation = 0;
     const api = window.electronAPI;
     let timer, interval, wakes = 0;
     const schedule = ms => {
+      if (!activeRef.current || document.hidden) {
+        clearInterval(timer); interval = null;
+        return;
+      }
       if (interval === ms) return;
       clearInterval(timer); interval = ms; timer = setInterval(poll, ms);
     };
@@ -70,10 +75,12 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
       current = { ...current, recordEpoch: epoch, entries: [], transactions: [], dropped: 0, omitted: false, firstId: 0, lastId: 0, nextAfter: 0, hasMore: false };
       setView(current); void poll();
     };
-    refresh.current = poll; schedule(350); void poll();
+    refresh.current = poll;
+    const visibility = () => { schedule(350); if (activeRef.current && !document.hidden) void poll(); };
+    polling.current = visibility; visibility();
     const stopWake = api?.onIpControlViewChanged?.(() => { if (owner.current === token && activeRef.current && !document.hidden) { wakes++; schedule(350); void poll(); } });
-    document.addEventListener('visibilitychange', poll);
-    return () => { owner.current = null; lock.current = null; refresh.current = null; resetRecords.current = null; clearInterval(timer); stopWake?.(); document.removeEventListener('visibilitychange', poll); };
+    document.addEventListener('visibilitychange', visibility);
+    return () => { owner.current = null; lock.current = null; refresh.current = null; polling.current = null; resetRecords.current = null; clearInterval(timer); stopWake?.(); document.removeEventListener('visibilitychange', visibility); };
   }, []);
 
   const connecting = view?.status === 'connecting' || action === 'connect';
@@ -86,8 +93,7 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
   const entries = relevant ? view?.entries || [] : [];
   const label = connecting ? tr('连接中') : view?.status === 'listening' ? tr('等待客户端') : view?.status === 'ready' ? tr('UDP 就绪') : view?.status === 'connected' ? tr('已连接') : server || udp ? tr('未启用') : tr('未连接');
   const activeLabel = canSend ? 'text-emerald-500' : connecting || view?.status === 'listening' ? 'text-amber-500' : theme.textMuted;
-  const field = `w-full min-w-0 rounded-lg border px-3 py-2 text-sm tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-70 ${theme.input}`;
-  const button = 'inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline-2 disabled:opacity-50';
+  const field = 'wb-field w-full min-w-0 tabular-nums';
 
   function edit(key, value) {
     setEndpoints(current => ({ ...current, [mode]: { ...current[mode], [key]: value } })); setError(''); setInvalidField(''); setDismissedError(viewErrorKey);
@@ -146,13 +152,13 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
   return <div data-ip-control-desk className="serial-desk min-w-0 space-y-4 border-t border-slate-400/20 p-4">
     <section aria-label={tr('网络模式')} className={`serial-connection-bar space-y-3 rounded-xl border border-slate-400/20 px-3 py-2.5 ${theme.card}`}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <div role="group" aria-label={tr('网络模式')} className="serial-mode-switch inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-400/10 p-1">{IP_CONTROL_MODES.map(item => <button type="button" key={item} disabled={live || busy} aria-pressed={mode === item} onClick={() => changeMode(item)} className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 disabled:cursor-not-allowed ${mode === item ? isDark ? 'bg-emerald-500/18 text-emerald-300' : 'bg-emerald-100 text-emerald-800' : theme.textMuted}`}>{modeName(item)}</button>)}</div>
+        <div role="group" aria-label={tr('网络模式')} className="serial-mode-switch inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-[var(--control-hover)] p-1">{IP_CONTROL_MODES.map(item => <button type="button" key={item} disabled={live || busy} aria-pressed={mode === item} onClick={() => changeMode(item)} className="wb-btn wb-compact wb-ghost">{modeName(item)}</button>)}</div>
         <span role="status" className={`inline-flex min-w-0 items-center gap-1.5 rounded-full border border-current/15 px-2.5 py-1 text-xs ${activeLabel}`}><span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />{label}</span>
         {live && server && view.peerHost && <span className={`min-w-0 break-all font-mono text-xs ${theme.textMuted}`}>{tr('当前客户端：{0}', { 0: displayAddress(view.peerHost, view.peerPort) })}</span>}
         <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
           <IpControlHistory compact active={active} theme={theme} locked={live || busy || unavailable} revision={view?.historyRevision ?? 0} modeName={modeName} displayAddress={displayAddress} onConnect={connectHistory} />
           <details className="serial-connection-info relative">
-            <summary className={`flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs [&::-webkit-details-marker]:hidden ${theme.button.secondary}`}><Info size={14} aria-hidden="true" />{tr('连接说明')}</summary>
+            <summary className="wb-btn wb-compact list-none [&::-webkit-details-marker]:hidden"><Info size={14} aria-hidden="true" />{tr('连接说明')}</summary>
             <div className={`serial-connection-tip space-y-1 rounded-xl border p-3 text-xs leading-5 shadow-lg ${theme.card} ${theme.textMuted}`}>
               <p>{server ? tr('默认仅允许本机连接；需要局域网客户端时，请填写本机的局域网 IP。') : udp ? tr('每次发送一个数据报。就绪只表示本机已打开 UDP，不能确认对端在线。') : tr('通过网络直接收发十六进制字节，无需连接串口。')}</p>
               {live && <p>{tr('当前会话使用中，请先停止再切换模式。')}</p>}
@@ -165,8 +171,8 @@ export default function IpControlPanel({ theme, isDark, showToast, active = true
         <label className="min-w-0 flex-1 basis-48 space-y-1"><span className={`block text-xs ${theme.textMuted}`}>{server ? tr('本机监听 IP') : tr('远端 IP')}</span><input ref={hostInput} value={shown.host} onChange={e => edit('host', e.target.value)} onBlur={remember} maxLength={64} spellCheck={false} autoComplete="off" disabled={live || busy} aria-invalid={invalidField === 'INVALID_IP'} className={field} /></label>
         <label className="min-w-24 basis-28 space-y-1"><span className={`block text-xs ${theme.textMuted}`}>{server ? tr('监听端口') : tr('远端端口')}</span><input ref={portInput} value={shown.port} onChange={e => edit('port', e.target.value)} onBlur={remember} inputMode="numeric" autoComplete="off" disabled={live || busy} aria-invalid={invalidField === 'INVALID_PORT'} className={field} /></label>
         {udp && <label className="min-w-24 basis-28 space-y-1"><span className={`block text-xs ${theme.textMuted}`}>{tr('本地端口')}</span><input ref={localInput} value={shown.localPort} onChange={e => edit('localPort', e.target.value)} onBlur={remember} inputMode="numeric" placeholder="0" disabled={live || busy} aria-invalid={invalidField === 'INVALID_LOCAL_PORT'} className={field} /></label>}
-        {live || connecting ? <button type="button" disabled={!view?.sessionId || !live || action === 'disconnect'} onClick={() => void invoke('disconnect', () => window.electronAPI.ipControlDisconnect({ sessionId: view.sessionId }))} className={`${button} ${theme.button.secondary}`}>{connecting ? <Loader2 size={16} className="animate-spin" /> : <Unplug size={16} />}{connecting ? tr('取消连接') : server ? tr('停止监听') : udp ? tr('停止 UDP') : tr('断开连接')}</button>
-          : <button type="submit" disabled={busy || unavailable} className={`${button} ${theme.button.primary}`}><Plug size={16} />{server ? tr('开始监听') : udp ? tr('启用 UDP') : tr('连接')}</button>}
+        {live || connecting ? <button type="button" disabled={!view?.sessionId || !live || action === 'disconnect'} onClick={() => void invoke('disconnect', () => window.electronAPI.ipControlDisconnect({ sessionId: view.sessionId }))} className="wb-btn">{connecting ? <Loader2 size={16} className="animate-spin" /> : <Unplug size={16} />}{connecting ? tr('取消连接') : server ? tr('停止监听') : udp ? tr('停止 UDP') : tr('断开连接')}</button>
+          : <button type="submit" disabled={busy || unavailable} className="wb-btn wb-primary"><Plug size={16} />{server ? tr('开始监听') : udp ? tr('启用 UDP') : tr('连接')}</button>}
       </form>
       {message && <p role="alert" className={`flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs leading-5 ${isDark ? 'text-amber-300' : 'text-amber-800'}`}><CircleAlert size={15} className="mt-0.5 shrink-0" />{message}</p>}
       {prefError && <p role="status" className={`text-xs ${theme.textMuted}`}>{tr('仅本次使用此地址，未能保存到本机。')}</p>}

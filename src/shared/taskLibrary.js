@@ -8,6 +8,23 @@ import { validReadbackDraft } from './taskRs232Readback.js';
 
 export const TASK_PACKAGE_PLACEHOLDER = '__PACKAGE_NAME__';
 const MONKEY_LAUNCH = /^(\s*monkey\s+-p\s+)([^\r\n;|&<>"']+?)(\s+1\s*)$/i;
+const ANDROID_PACKAGE = /^[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+$/;
+
+export function taskApplicationTarget(deviceIds, packageName) {
+  if (deviceIds.length !== 1 || deviceIds[0].startsWith('hdc:') || typeof packageName !== 'string' ||
+      packageName.length > 240 || !ANDROID_PACKAGE.test(packageName)) return null;
+  return { deviceId: deviceIds[0], packageName };
+}
+
+export function prefillTaskApplication(script, target) {
+  if (!target || script.targetPlatform === 'harmony' ||
+      (script.aiTargetDeviceId && script.aiTargetDeviceId !== target.deviceId)) return script;
+  const fields = getTaskRequiredFields(script).filter(field => field.name === 'packageName' && !field.value);
+  if (!fields.length) return script;
+  const steps = script.steps.slice();
+  for (const field of fields) steps[field.index] = { ...steps[field.index], ...field.patch(target.packageName) };
+  return { ...script, steps };
+}
 
 export function getTaskRequiredFields(script) {
   const fields = [];
@@ -26,7 +43,7 @@ export function getTaskRequiredFields(script) {
       const match = MONKEY_LAUNCH.exec(step.command || '');
       if (match) {
         const value = match[2].trim();
-        const missing = !/^[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+$/.test(value);
+        const missing = !ANDROID_PACKAGE.test(value);
         add('packageName', tr('应用包名'), value === TASK_PACKAGE_PLACEHOLDER ? '' : value, input => ({ command: `${match[1]}${input.replace(/[\r\n;|&<>"']/g, '').trim() || TASK_PACKAGE_PLACEHOLDER}${match[3]}` }), missing);
       }
     }

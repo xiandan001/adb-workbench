@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { titleBarSymbolColor } from '../electron/lib/main-titlebar-contrast.mjs';
 import { sampleMainTitleBarColor, titleBarBackground } from '../src/shared/mainWindowTitleBar.js';
 
 test('titlebar uses rendered solid colors or the rendered first gradient stop', () => {
@@ -31,6 +32,8 @@ function rendererFixture(initial = { color: '#212121', symbolColor: '#ffffff', h
     .replace(/^import .+;\n/gm, '').replace('export default function', 'function');
   source = source.slice(0, source.indexOf('  if (!appearance) return null;')) + '  return { maximized, snapState };\n}';
   const refs = [], states = [], requests = [], changes = [], sentBounds = [];
+  const layoutEffects = new Set(), frames = new Map();
+  let frameId = 0;
   const windowListeners = new Map(), documentListeners = new Map();
   const document = { querySelector: () => ({}), visibilityState: 'visible',
     addEventListener: (event, listener) => documentListeners.set(event, listener), removeEventListener: event => documentListeners.delete(event) };
@@ -38,6 +41,8 @@ function rendererFixture(initial = { color: '#212121', symbolColor: '#ffffff', h
   let rect = { right: 1154, top: 0, width: 46, height: 32 };
   const button = { isConnected: true, getBoundingClientRect: () => rect };
   const window = { innerWidth: 1200, devicePixelRatio: 1,
+    requestAnimationFrame(callback) { frames.set(++frameId, callback); return frameId; },
+    cancelAnimationFrame(id) { frames.delete(id); },
     addEventListener: (event, callback) => windowListeners.set(event, callback), removeEventListener: event => windowListeners.delete(event),
     matchMedia: () => ({
       addEventListener: (event, callback) => { assert.equal(event, 'change'); resolutionChanged = callback; },
@@ -51,7 +56,7 @@ function rendererFixture(initial = { color: '#212121', symbolColor: '#ffffff', h
     },
   };
   const component = vm.runInNewContext(source + '\nMainWindowTitleBar', {
-    window, document, sampleMainTitleBarColor: () => color,
+    window, document, titleBarSymbolColor, sampleMainTitleBarColor: () => color,
     ResizeObserver: class {
       constructor(callback) { resize = callback; }
       observe(target) { assert.equal(target, button); }
@@ -60,14 +65,24 @@ function rendererFixture(initial = { color: '#212121', symbolColor: '#ffffff', h
     useState: initialize => {
       const index = stateIndex++;
       if (!(index in states)) states[index] = initialize();
-      return [states[index], value => { states[index] = value; if (index === 0) changes.push(value); }];
+      return [states[index], value => {
+        states[index] = typeof value === 'function' ? value(states[index]) : value;
+        if (index === 0) changes.push(states[index]);
+      }];
     },
     useRef: value => { const index = refIndex++; return refs[index] ||= { current: value }; },
     useLocale: () => 'zh-CN',
+    useLayoutEffect: callback => { layoutEffects.add(callback); effects.push(callback); },
     useEffect: callback => effects.push(callback),
   });
   return {
     requests, changes, sentBounds, setColor: value => { color = value; },
+    layoutEffects,
+    frame() {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback();
+    },
     state: () => ({ ...snapshot }),
     emitState: value => listener?.(value),
     resizeButton: value => { rect = value; resize?.(); },
@@ -84,6 +99,52 @@ function rendererFixture(initial = { color: '#212121', symbolColor: '#ffffff', h
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const appearance = color => ({ color, symbolColor: '#ffffff', height: 32 });
+
+test('custom caption switches with the workspace before the native frame can brighten', async () => {
+  const initial = { ...appearance('#212121'), customControls: true, maximized: true, snapState: 2 };
+  const fixture = rendererFixture(initial);
+  fixture.setColor('#ffffff');
+  const [mount, synchronize] = fixture.render();
+  assert.ok(fixture.layoutEffects.has(mount), 'the overlay must accept replies before passive effects');
+  mount();
+  assert.ok(fixture.layoutEffects.has(synchronize), 'custom caption must update before first paint');
+  synchronize();
+  assert.deepEqual({ ...fixture.changes.at(-1) }, { ...initial, color: '#ffffff', symbolColor: '#000000' });
+  fixture.frame(); await settle();
+  assert.equal(fixture.requests.length, 0, 'first light frame paints with the original dark border');
+  fixture.frame(); await settle();
+  assert.deepEqual(fixture.requests.map(item => item.value), ['#ffffff']);
+  fixture.setColor('#212121');
+  fixture.render()[1](); await settle();
+  assert.deepEqual(fixture.requests.map(item => item.value), ['#ffffff', '#212121'], 'darkening does not wait');
+  fixture.requests[0].resolve({ ...initial, color: '#ffffff', symbolColor: '#000000' }); await settle();
+  assert.deepEqual({ ...fixture.changes.at(-1) }, initial);
+});
+
+test('rapid dark reversal and unmount cancel a queued light border, including after StrictMode replay', async () => {
+  const initial = { ...appearance('#212121'), customControls: true };
+  const fixture = rendererFixture(initial);
+  fixture.setColor('#ffffff');
+  let [mount, synchronize] = fixture.render();
+  const unmount = mount(), cancel = synchronize();
+  fixture.frame();
+  cancel(); unmount();
+  [mount, synchronize] = fixture.render();
+  const dispose = mount(), cancelReplay = synchronize();
+  fixture.frame(); await settle();
+  assert.equal(fixture.requests.length, 0);
+  cancelReplay();
+  fixture.setColor('#212121');
+  fixture.render()[1]();
+  fixture.frame(); fixture.frame(); await settle();
+  assert.deepEqual({ ...fixture.changes.at(-1) }, initial);
+  assert.equal(fixture.requests.length, 0, 'the native border never left dark mode');
+  fixture.setColor('#ffffff');
+  const cancelLast = fixture.render()[1]();
+  cancelLast(); dispose();
+  fixture.frame(); fixture.frame(); await settle();
+  assert.equal(fixture.requests.length, 0);
+});
 
 test('non-Windows capability and pending custom themes do not synchronize fallback colors', async () => {
   for (const [initial, ready] of [[null, true], [appearance('#212121'), false]]) {
@@ -169,6 +230,7 @@ test('custom controls do not drag and titlebar shadow cannot block the workspace
   assert.match(css, /\[data-snap-state="1"\]/);
   assert.match(css, /\[data-snap-state="2"\]/);
   const jsx = fs.readFileSync(new URL('../src/components/MainWindowTitleBar.jsx', import.meta.url), 'utf8');
+  assert.match(jsx, /<span ref=\{sample\}[^>]+data-theme-preserve/, 'previous graphite scope cannot tint the new white probe');
   for (const action of ['minimize', 'toggle-maximize', 'close']) {
     assert.match(jsx, new RegExp(`data-caption-action="${action}"`));
     assert.match(jsx, new RegExp(`captionCommand\\('${action}'\\)`));

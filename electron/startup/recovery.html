@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+    <title>Veylo</title>
+    <style>
+      body{margin:0;background:#101918;color:#e0faf2;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+      main{min-height:100vh;display:grid;align-content:center;justify-items:center;text-align:center;padding:0 24px}
+      h1{font-size:22px;margin:0}
+      p{color:#acbeba;max-width:32em}
+      a{display:inline-block;padding:8px 22px;background:#10ce9b;color:#10201b;border-radius:9px;text-decoration:none}
+      a:focus-visible{outline:2px solid #e0faf2;outline-offset:4px}
+    </style>
+  </head>
+  <body>
+    <main role="alert">
+      <h1 id="title"></h1>
+      <p id="detail"></p>
+      <a id="retry" href="#retry"></a>
+    </main>
+    <script src="./recovery.js"></script>
+  </body>
+</html>

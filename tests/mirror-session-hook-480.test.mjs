@@ -9,7 +9,7 @@ test('the real renderer hook subscribes once, ignores an older initial response 
   const pending = new Promise(done => { resolve = done; });
   const api = new Proxy({ mirrorGetState: () => { calls.push('snapshot'); return pending; }, onMirrorStateChanged: callback => { calls.push('subscribe'); listener = callback; return () => { unsubscribed++; }; } },
     { get(target, key) { if (!(key in target)) throw Error('Unexpected action:' + String(key)); return target[key]; } });
-  const Hook = vm.runInNewContext(source + '\nuseMirrorSessions', { tr: value => value,
+  const Hook = vm.runInNewContext(source + '\nuseMirrorSessions', { tr: value => value, useRef: current => ({ current }),
     useState(initial) { const index = slot++; values[index] = initial; return [initial, value => { values[index] = value; }]; }, useEffect(callback) { cleanup = callback(); } });
   Hook(api); listener({ sessions: [{ id: 'NEW', deviceId: 'A', phase: 'running' }] });
   resolve({ sessions: [{ id: 'OLD', deviceId: 'A', phase: 'starting' }] }); await pending; await Promise.resolve();

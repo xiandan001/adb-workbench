@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { tr } = require('./localization.cjs');
 const { createFirmwareDirectFlow } = require('./firmware-direct-flow.cjs');
+const { createFirmwareBatch } = require('./firmware-direct-batch.cjs');
 const { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
   prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview } = require('./firmware-direct-receipt.cjs');
 const { preflightFirmware } = require('./firmware-preflight.cjs');
@@ -30,6 +31,12 @@ const autoPowerOnProfile = profile => Boolean(profile.product) && sessionReviewP
     : profile.platform === 'rk' && profile.mode === 'upgrade' && profile.usb?.vid === '2207' && profile.usb.pid === '350e' &&
       profile.usb.stages?.length > 0 && profile.usb.stages.every(stage => ['loader', 'maskrom'].includes(stage)));
 const hasFlashDevice = inventory => inventory.mtk.length > 0 || inventory.rk.length > 0;
+function rememberPoweredDevices(plan, inventory) {
+  for (const row of inventory.adb) {
+    if (row.location) plan.prePowerAdbLocations.add(row.location);
+    if (row.serial) plan.prePowerAdbSerials.add(row.serial);
+  }
+}
 const mtkPreloaderInstance = /^USB\\VID_0E8D&PID_2000(?:&MI_[a-f0-9]{2})?\\[a-z0-9._&-]{1,160}$/i;
 const mtkPort = /^COM([1-9][0-9]{0,3})$/;
 const sameMtkInstance = (left, right) => typeof left === 'string' && typeof right === 'string' && left.toUpperCase() === right.toUpperCase();
@@ -193,6 +200,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
   const getBackend = () => backend || (defaultBackend ||= require('./firmware-direct-backends.cjs').createDirectFlashBackends());
   const getTargets = () => targetProvider || require('./firmware-direct-targets.cjs');
   let defaultBackend;
+  let batch;
   let configuringTool = false;
   const selections = new Map();
   const validations = new Map();
@@ -213,6 +221,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
   const requiresSessionReview = (platform, mode) => profiles.some(profile => profile.platform === platform &&
     sessionReviewProfile(profile) && (mode === undefined || profile.mode === mode));
   function invalidateSessionReview(platform) {
+    if (batch?.platform === platform) batch.stop();
     sessionReviews.delete(platform);
     reviewRequests.delete(platform);
   }
@@ -389,7 +398,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     if (plan.blockedRk) return fail(plan.blockedRk);
     if (!inventory?.ok) return fail('flash-usb-unavailable');
     // These are normalized native PnP locations, not ADB serials or network addresses.
-    if (powerBaseline) for (const adb of inventory.adb) if (adb.location) plan.prePowerAdbLocations.add(adb.location);
+    if (powerBaseline) rememberPoweredDevices(plan, inventory);
     if (inventory.mtk.length) return block('flash-platform-mismatch');
     if (inventory.rk.length > 1) return block('flash-rk-auto-target-unconfirmed');
     const row = inventory.rk[0], pending = plan.pendingRk;
@@ -412,7 +421,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
       return block('flash-rk-auto-target-unconfirmed');
     if (!inventory.rk.length) return { ok: true, candidates: [] };
     const candidates = uniqueTargetRows(plan, getTargets().reconcileRkTargets(inventory.rk, vendor.devices), inventory);
-    if (candidates.length !== 1) return block('flash-rk-auto-target-unconfirmed');
+    if (candidates.length !== 1 || plan.batch?.seen(candidates[0])) return block('flash-rk-auto-target-unconfirmed');
     plan.pendingRk = null;
     return { ok: true, candidates };
   }
@@ -429,10 +438,18 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     const rows = uniqueTargetRows(plan, targets.reconcileRkTargets(native.rk, tool.devices), native);
     return rows.length === 1 && rows[0].location === location ? rows[0] : null;
   };
+  const acceptance = require('./post-flash-acceptance.cjs').registerAcceptance({
+    handle, active: () => flow.active(), selection: platform => selections.get(platform),
+    queryUsb: options => getTargets().queryDirectUsb(options), adb: runAdb,
+    profiles, onAcceptance: record => options.journal?.acceptance?.(record),
+  });
   const flow = createFlow({
     services: {
-      canStart: frame => !configuringTool && canStart() && (!frame || frame === getOwnerFrame()),
-      async prepare({ platform, firmwareId, filePath, mode, targetHint, useSavedTarget, coldStart, frame, owner }, { signal, onPreparation }) {
+      claimStation:options.claimStation,
+      record: record => options.journal?.record?.(record),
+      written: receipt => acceptance.written(receipt),
+      canStart: frame => !acceptance.busy() && !configuringTool && canStart() && (!frame || frame === getOwnerFrame()),
+      async prepare({ platform, firmwareId, filePath, mode, targetHint, useSavedTarget, coldStart, frame, owner, localBoard, batch }, { signal, onPreparation }) {
         const sessionReview = sessionReviewForArm(platform, firmwareId, mode, frame, owner);
         const quick = sessionReview?.quick === true;
         if (requiresSessionReview(platform, mode) && !sessionReview) return fail('flash-firmware-review-required');
@@ -463,6 +480,9 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         if (profile.product) {
           baseline = await (usbReader ? usbReader.read() : getTargets().queryDirectUsb({ signal }));
           if (!baseline?.ok) return fail('flash-usb-unavailable');
+          if (batch && baseline.adb.some(row => profile.adbVids.includes(row.vid))) {
+            return fail(platform === 'rk' ? 'flash-rk-auto-target-present' : 'flash-mtk-auto-target-present');
+          }
           if (autoPowerOn && platform === 'mtk' && hasFlashDevice(baseline)) return fail('flash-mtk-auto-target-present');
           if ((platform === 'rk' ? baseline.mtk : baseline.rk).length) return fail('flash-platform-mismatch');
           if (autoPowerOn && baseline.rk.length) return fail('flash-rk-auto-target-present');
@@ -491,23 +511,26 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         }
         const tool = await checkTool(platform, true);
         if (!tool.ok || tool.tool.version !== profile.toolVersion) return fail('flash-tool-unavailable');
-        const plan = { ok: true, platform, mode, targetHint, tool: tool.tool, profile, anchor, elevatedMtk, boundMtk,
-          ...(autoPowerOn && platform === 'rk' ? { prePowerAdbLocations: new Set(baseline.adb.map(row => row.location).filter(Boolean)) } : {}),
+        const plan = { ok: true, platform, mode, targetHint, tool: tool.tool, profile, anchor, elevatedMtk, boundMtk, batch,
+          localStart: Boolean(autoPowerOn && sessionReview && localBoard && localBoard === profile.board && mode !== formatMode),
+          ...(autoPowerOn ? { prePowerAdbLocations: new Set(), prePowerAdbSerials: new Set() } : {}),
           coldStart, autoPowerOn, useSavedTarget, sessionReview, usbReader, ...(autoPowerOn && quick ? { initialUsb: baseline } : {}) };
+        if (autoPowerOn) rememberPoweredDevices(plan, baseline);
         if (coldStart && platform === 'mtk' && !autoPowerOn) coldMtkObservation(plan, signal, baseline);
         let preparedCopy;
-        if (onePass && !quick) {
+        if (onePass && (!quick || batch)) {
           onPreparation?.('staging-firmware', 0);
           let lastPercent = 0;
           try {
-            preparedCopy = await firmware.prepareStagedDirectFirmware(platform, source, { signal,
-              ...(sessionReview?.rkDeferred ? { expectedSource: sessionReview.receipt } : {}), onProgress: ({ copiedBytes, totalBytes }) => {
+            const held = batch?.sealed();
+            preparedCopy = held ? { firmware: held } : await firmware.prepareStagedDirectFirmware(platform, source, { signal,
+              ...(sessionReview?.rkDeferred || batch ? { expectedSource: sessionReview.receipt } : {}), onProgress: ({ copiedBytes, totalBytes }) => {
               if (!(totalBytes > 0)) return;
               const progress = Math.max(0, Math.min(100, Math.floor(copiedBytes / totalBytes * 100)));
               if (progress > lastPercent) { lastPercent = progress; onPreparation?.('staging-firmware', progress); }
             } });
           } catch (error) {
-            if (error?.code === 'firmware-changed' && sessionReview?.rkDeferred && ownsSessionReview(platform, sessionReview)) {
+            if (error?.code === 'firmware-changed' && (sessionReview?.rkDeferred || batch) && ownsSessionReview(platform, sessionReview)) {
               invalidateSessionReview(platform);
             }
             return fail(preparationFailure(error?.code));
@@ -516,12 +539,15 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
           let code = !sealed ? 'flash-firmware-unavailable'
             : sealed.chip !== profile.chip || profile.project && sealed.project !== profile.project ? 'flash-firmware-changed'
               : !sessionReview && !digestMatches(profile, sealed) ? 'flash-firmware-content-unverified' : null;
-          if (!code && sessionReview?.rkDeferred) {
-            if (!isHash(sealed.sha256) || !isHash(sealed.contentSha256) || !sealed.path ||
+          if (!code && (sessionReview?.rkDeferred || batch)) {
+            if (!isHash(sealed.sha256) || !sealed.path ||
               path.resolve(sealed.path).toLowerCase() === path.resolve(source).toLowerCase() ||
-              sealed.files?.length !== 1 || sealed.files[0]?.path !== sealed.path || !sealed.files[0].identity ||
+              sessionReview.rkDeferred && (!isHash(sealed.contentSha256) || sealed.files?.length !== 1 ||
+                sealed.files[0]?.path !== sealed.path || !sealed.files[0].identity) ||
+              batch && !await firmware.revalidateDirectFirmware(sealed) ||
               !await unchangedReview(sessionReview) || !ownsSessionReview(platform, sessionReview)) code = 'flash-firmware-changed';
-          } else if (!code && sessionReview && (sealed.sha256 !== sessionReview.receipt.sha256 ||
+          }
+          if (!code && sessionReview && !sessionReview.rkDeferred && !quick && (sealed.sha256 !== sessionReview.receipt.sha256 ||
               !await unchangedReview(sessionReview) || !authorizedPlan(plan))) code = 'flash-firmware-changed';
           if (code) {
             await preparedCopy?.release?.();
@@ -545,9 +571,9 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         };
         const before = await check();
         if (before || !current()) return before || cancelled();
-        const answer = await askFirmwareTrust(receipt, profile, mode, receipt.contentSha256);
+        const answer = plan.localStart ? null : await askFirmwareTrust(receipt, profile, mode, receipt.contentSha256);
         const after = await check();
-        if (after || !current() || answer?.response !== 1 || answer.checkboxChecked !== true) return after || cancelled();
+        if (after || !current() || (!plan.localStart && (answer?.response !== 1 || answer.checkboxChecked !== true))) return after || cancelled();
         rkApprovals.set(plan, { receipt, mode, sha256: receipt.sha256, contentSha256: receipt.contentSha256 });
         return { ok: true };
       },
@@ -612,6 +638,12 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         const coldMtk = plan.coldStart && plan.platform === 'mtk';
         const rkPower = plan.autoPowerOn && plan.platform === 'rk';
         const quick = plan.sessionReview?.quick === true;
+        if (plan.localStart) {
+          if (!ownsSessionReview(plan.platform, plan.sessionReview) || !await unchangedReview(plan.sessionReview) ||
+              signal.aborted || owner !== getOwnerFrame() || !canStart()) return false;
+          if (quick) plan.quickConfirmed = ownsSessionReview(plan.platform, plan.sessionReview);
+          return authorizedPlan(plan);
+        }
         const checkboxLabel = rkPower ? tr('我已确认只连接这一台 RK 设备，且固件与板卡一致') : quick && !plan.autoPowerOn
           ? dangerous ? tr('我确认固件来自可信渠道且适用于此板卡，并了解格式化会清除数据')
             : tr('我确认固件来自可信渠道，适用于此板卡和所选刷机模式')
@@ -673,16 +705,22 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         await firmware.revalidateDirectFirmware(staged.firmware) && authorizedPlan(plan),
       async armVendor(plan, anchor, staged, context) {
         let autoTargetPresent = false;
+        // Batch copies are independent snapshots. Keep the elevated writer's
+        // read locks on every staged member for each individual transfer.
+        const protectedFiles = plan.batch ? staged.firmware.files.map(file => file.path) : staged.protectedFiles;
         const result = await getBackend().write({
           platform: 'mtk', tool: plan.tool, target: plan.boundMtk, firmware: staged.firmware,
-          options: { ...writeOptions(plan), elevated: true, ...(staged.protectedFiles ? { protectedFiles: staged.protectedFiles } : {}) },
+          options: { ...writeOptions(plan), elevated: true, ...(protectedFiles ? { protectedFiles } : {}) },
         }, { ...context, async beforeDispatch() {
           if (!authorizedPlan(plan) || !context.beforeDispatch() || staged.isActive?.() === false ||
             !await toolsIdle() || !await firmware.revalidateDirectFirmware(staged.firmware)) return false;
           if (plan.autoPowerOn) {
+            if (plan.batch && !await unchangedReview(plan.sessionReview)) return false;
             const live = await (plan.usbReader ? plan.usbReader.read() : getTargets().queryDirectUsb({}));
             plan.usbReader?.close();
-            autoTargetPresent = live?.ok === true && hasFlashDevice(live);
+            if (live?.ok) rememberPoweredDevices(plan, live);
+            autoTargetPresent = live?.ok === true && (hasFlashDevice(live) ||
+              Boolean(plan.batch && live.adb.some(row => plan.profile.adbVids.includes(row.vid))));
             return live?.ok === true && !autoTargetPresent && context.beforeDispatch() && authorizedPlan(plan) && staged.isActive?.() !== false;
           }
           const port = await resolveMtkPort(anchor, {});
@@ -737,6 +775,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
             authorizedPlan(plan),
         });
         if (!checked?.ok) return { transferCompleted: false, code: plan.blockedRk || 'flash-rk-storage-unverified' };
+        if (plan.batch) plan.checkedTarget = checked.target;
         return backend.write({ platform: 'rk', tool: plan.tool, target: checked.target, firmware: staged.firmware, options }, {
           ...context, async beforeDispatch() {
             if (!authorizedPlan(plan) || !await context.beforeDispatch(checked.target) || !await toolsIdle() ||
@@ -750,6 +789,19 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     },
   });
   const enabledModes = platform => isWindows ? trustedModes(powerOnOnly(platform) ? profiles.filter(autoPowerOnProfile) : profiles, platform) : [];
+  function batchStatus(platform) {
+    return { acceptanceBusy: acceptance.busy(), batch: batch?.platform === platform ? batch.snapshot() : null };
+  }
+  function startBatch(platform, firmwareId, mode, size, review) {
+    const profile = review.modes.get(mode);
+    return createFirmwareBatch({ platform, firmwareId, mode, size, review, async verify(sealed) {
+      if (!ownsSessionReview(platform, review) || !await unchangedReview(review) ||
+        !await firmware.revalidateDirectFirmware(sealed)) return 'flash-firmware-changed';
+      const tool = await checkTool(platform, true);
+      if (!tool.ok || tool.tool.version !== profile.toolVersion) return 'flash-tool-unavailable';
+      if (!ownsSessionReview(platform, review)) return 'flash-cancelled';
+    } });
+  }
   function mcpSnapshot(platform) {
     const modes = enabledModes(platform);
     const { busy, job } = flow.status(platform);
@@ -776,22 +828,24 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     const product = saved && profiles.find(row => row.platform === platform && row.product === saved.product);
     const display = product ? { label: product.board, ...(saved.port ? { port: saved.port } : {}) } : null;
     const tool = prepareTool && modes.length ? await checkTool(platform) : null;
+    const boards = [...new Set(profiles.filter(row => row.platform===platform && modes.includes(row.mode)).map(row=>row.board))];
     return { ok: true, enabled: modes.length > 0, modes, ...(modes.length ? {} : { code: 'flash-profile-unverified' }),
+      ...(powerOnOnly(platform) && boards.length===1 && boards[0] ? { powerBoard:boards[0] } : {}),
       ...(modes.some(mode => requiresSessionReview(platform, mode)) ? { sessionReviewRequired: true } : {}),
       ...(powerOnOnly(platform) && modes.length ? { powerOnOnly: true } : {}),
       ...(platform === 'mtk' && profiles.some(profile => modes.includes(profile.mode) && autoPowerOnProfile(profile)) ? { mtkAutoPowerOn: true } : {}),
       ...(platform === 'mtk' && fastMtk && modes.length ? { mtkFastReview: true } : {}),
       ...(platform === 'rk' && fastRk && modes.length ? { rkFastReview: true } : {}),
       ...(tool ? { toolReady: tool.ok === true } : {}),
-      ...(bindings ? { savedTarget: display } : {}), ...flow.status(platform) };
+      ...(bindings ? { savedTarget: display } : {}), ...flow.status(platform), ...batchStatus(platform) };
   };
 
   function handle(action, call, noOwner = () => fail('flash-invalid-request')) {
-    ipcMain.handle('firmware:direct:' + action, async (event, platform, payload) => {
+    ipcMain.handle('firmware:direct:' + action, async (event, platform, payload, button) => {
       const owner = ownerFor(event);
       if (typeof platform !== 'string' || !Object.hasOwn(modesByPlatform, platform)) return fail('flash-invalid-request');
       if (!owner) return noOwner();
-      try { return await call(platform, payload, event.senderFrame, owner); }
+      try { return await call(platform, payload, event.senderFrame, owner, button); }
       catch { return fail('flash-preparation-failed'); }
     });
   }
@@ -953,28 +1007,60 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     }
     return { ok: true, savedTarget: { label: enrolled.board, ...(port ? { port: port.port } : {}) } };
   });
-  handle('arm', async (platform, payload, frame, owner) => {
+  handle('arm', async (platform, payload, frame, owner, button) => {
     const modes = enabledModes(platform);
     if (!modes.length) return fail('flash-profile-unverified');
     const saved = selections.get(platform);
     if (!idText(payload?.firmwareId) || saved?.id !== payload.firmwareId || saved.frame !== frame || frame !== getOwnerFrame()) return fail('flash-firmware-unavailable');
     if (powerOnOnly(platform) && (payload.coldStart !== true ||
-      Object.keys(payload).some(k => !['firmwareId', 'mode', 'coldStart'].includes(k)))) return fail('flash-invalid-request');
+      Object.keys(payload).some(k => !['firmwareId', 'mode', 'coldStart', 'batchSize', 'previousJobId'].includes(k)))) return fail('flash-invalid-request');
     if (!modes.includes(payload.mode) || (payload.targetHint !== undefined && payload.targetHint !== null && !serialValue(payload.targetHint))) return fail('flash-invalid-request');
     if ((payload.useSavedTarget !== undefined && typeof payload.useSavedTarget !== 'boolean') ||
       payload.useSavedTarget === true && (payload.targetHint || payload.coldStart)) return fail('flash-invalid-request');
     if ((payload.coldStart !== undefined && typeof payload.coldStart !== 'boolean') ||
       payload.coldStart === true && payload.targetHint) return fail('flash-invalid-request');
     if (payload.windowsPortId !== undefined) return fail('flash-invalid-request');
+    const review = sessionReviewForArm(platform, saved.id, payload.mode, frame, owner);
     if (requiresSessionReview(platform, payload.mode)) {
       if (reviewRequests.has(platform)) return fail('flash-busy');
-      if (!sessionReviewForArm(platform, saved.id, payload.mode, frame, owner)) return fail('flash-firmware-review-required');
+      if (!review) return fail('flash-firmware-review-required');
     }
     const autoPowerOn = payload.coldStart === true &&
       profiles.some(profile => profile.platform === platform && profile.mode === payload.mode && autoPowerOnProfile(profile));
-    return flow.arm({ platform, firmwareId: saved.id, filePath: saved.filePath, mode: payload.mode, targetHint: payload.targetHint || '',
+    // Only the real local power-on button carries this private preload argument.
+    // Other paths, destructive formatting and unknown targets retain review.
+    const localBoard = autoPowerOn && powerOnOnly(platform) && payload.mode !== formatMode && button?.platform === platform &&
+      button.firmwareId === saved.id && button.mode === payload.mode && button.file === path.win32.basename(saved.filePath) &&
+      button.batchSize === payload.batchSize && button.previousJobId === payload.previousJobId
+      ? button.board : null;
+    const { batchSize, previousJobId, mode } = payload;
+    let next;
+    if (Object.hasOwn(payload, 'batchSize') || Object.hasOwn(payload, 'previousJobId')) {
+      if (!Number.isInteger(batchSize) || batchSize < 2 || batchSize > 99 || !onePass ||
+        !localBoard || !review || review.modes.get(mode)?.board !== localBoard || !autoPowerOnProfile(review.modes.get(mode))) {
+        return fail('flash-invalid-request');
+      }
+      if (previousJobId !== undefined) {
+        if (!idText(previousJobId) || !batch?.canContinue(previousJobId, review, mode, batchSize)) return fail('flash-plan-changed');
+        next = batch;
+      } else next = startBatch(platform, saved.id, mode, batchSize, review);
+    }
+    if (batch && next !== batch && ['preparing', 'ready'].includes(batch.snapshot().phase)) return fail('flash-busy');
+    const result = await flow.arm({ platform, firmwareId: saved.id, filePath: saved.filePath, mode, targetHint: payload.targetHint || '',
+      fileName: path.win32.basename(saved.filePath), batch: next,
+      ...(localBoard && { localBoard }),
       useSavedTarget: payload.useSavedTarget === true, coldStart: payload.coldStart === true,
       autoPowerOn, frame, owner }, frame);
+    if (!result.ok) return result;
+    batch = next;
+    return { ...result, ...batchStatus(platform) };
+  });
+  handle('stop-batch', (platform, jobId, frame) => {
+    if (!idText(jobId) || frame !== getOwnerFrame() || batch?.platform !== platform || !batch.stop(jobId)) {
+      return fail('flash-invalid-request');
+    }
+    if (flow.active() && !flow.isProtected()) flow.cancel(platform, jobId, frame);
+    return { ok: true, ...flow.status(platform), ...batchStatus(platform) };
   });
   handle('choose', (platform, payload, frame) => !powerOnOnly(platform) && idText(payload?.jobId) && typeof payload.targetId === 'string' && payload.targetId.length <= 512
     ? flow.choose(platform, payload.jobId, payload.targetId, frame) : fail('flash-invalid-request'));
@@ -985,6 +1071,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     mcpSnapshot,
     rememberFile(platform, filePath, frame) {
       const id = randomUUID();
+      if (batch && batch.platform !== platform) batch.stop();
       stopValidation(platform);
       invalidateSessionReview(platform);
       selections.set(platform, { id, filePath, frame });
@@ -999,6 +1086,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     isActive: flow.active,
     isProtected: flow.isProtected,
     cancelPending() {
+      batch?.stop();
       for (const platform of validations.keys()) stopValidation(platform);
       sessionReviews.clear();
       reviewRequests.clear();

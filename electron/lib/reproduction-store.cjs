@@ -9,6 +9,7 @@ const fail = () => new Error(tr('复现会话记录无效或不可读取，原�
 function validateManifest(value) {
   if (!value || value.schemaVersion !== 1 || !UUID.test(value.id || '') || typeof value.title !== 'string' || value.title.length > 100
     || value.automatic !== undefined && typeof value.automatic !== 'boolean'
+    || value.traceId !== undefined && !UUID.test(value.traceId)
     || typeof value.deviceId !== 'string' || value.deviceId.length > 512 || !Number.isFinite(value.startedAt) || !Number.isFinite(new Date(value.startedAt).getTime())
     || value.endedAt !== undefined && (!Number.isFinite(value.endedAt) || !Number.isFinite(new Date(value.endedAt).getTime()))
     || !['starting', 'recording', 'stopping', 'completed', 'partial', 'interrupted'].includes(value.status)
@@ -98,8 +99,10 @@ function createReproductionStore(directory) {
     await save(manifest); return destination;
   }
   async function append(id, name, value, maxBytes) {
+    return appendJsonl(id, name, JSON.stringify(value) + '\n', maxBytes);
+  }
+  async function appendJsonl(id, name, content, maxBytes) {
     const filename = await filePath(id, name);
-    const content = JSON.stringify(value) + '\n';
     const bytes = Buffer.byteLength(content); const current = await fs.stat(filename).then(stat => stat.size).catch(error => { if (error.code === 'ENOENT') return 0; throw error; });
     if (current + bytes > maxBytes) return { bytes: current, truncated: true };
     await fs.appendFile(filename, content, { encoding: 'utf8', mode: 0o600 });
@@ -125,6 +128,6 @@ function createReproductionStore(directory) {
       return { text: buffer.subarray(start, bytesRead).toString('utf8'), truncated: stat.size > maxBytes || bytesRead < buffer.length, bytes: stat.size };
     } finally { await handle.close(); }
   }
-  return { root, create, save, load, list, filePath, checkedDirectory, append, readTail, writeAutomaticEvidence };
+  return { root, create, save, load, list, filePath, checkedDirectory, append, appendJsonl, readTail, writeAutomaticEvidence };
 }
 module.exports = { createReproductionStore, validateManifest, UUID, fileAllowed };

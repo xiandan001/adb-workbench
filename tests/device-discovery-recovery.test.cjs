@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { discoverDevices, createDiscovery } = require('../electron/lib/device-discovery.cjs');
+const { discoverDevices, createDiscovery, warmDeviceDiscovery } = require('../electron/lib/device-discovery.cjs');
 const { resolveDeviceRef } = require('../electron/lib/device-registry.cjs');
 const ok = stdout => ({ ok:true, stdout });
 const empty = ok('List of devices attached\n');
@@ -9,6 +9,33 @@ const timeout = {ok:false,timedOut:true,error:'private-device-info'};
 const readHdcHost = async () => ok('[Empty]');
 const seed = () => discoverDevices({readAdb:async()=>good,readHdcHost});
 const tick = () => new Promise(resolve=>setImmediate(resolve));
+
+test('startup shares an in-flight scan and identity probe without reusing a finished device list',async()=>{
+  const { createChannelProbe } = require('../electron/lib/device-channel-link.cjs');
+  const hdc = Promise.withResolvers(), identity = Promise.withResolvers();
+  let lists=0, shells=0;
+  const sharedDiscovery=createDiscovery({
+    readAdb:async()=>++lists===1
+      ? {...ok(empty.stdout+'BOOT_A device usb:1 transport_id:12\n'),serverSession:1} : empty,
+    readHdcHost:()=>hdc.promise
+  });
+  const probe=createChannelProbe({adb:async()=>{ shells++;return identity.promise; }});
+  const warm=require('node:vm').runInNewContext('('+warmDeviceDiscovery.toString()+')',{
+    sharedDiscovery,require:()=>({channelProbe:()=>probe})
+  });
+  const started=warm();
+  await tick();
+  assert.equal(shells,1);
+  const joined=sharedDiscovery(snapshot=>{void probe.read(snapshot.devices);});
+  hdc.resolve(ok('[Empty]'));
+  identity.resolve(ok(''));
+  await started;
+  assert.equal((await joined).devices[0].id,'BOOT_A');
+  assert.equal(lists,1);
+  assert.equal(shells,1);
+  assert.deepEqual((await sharedDiscovery()).devices,[]);
+  assert.equal(lists,2);
+});
 
 test('a 5629ms daemon handshake fits both initial discovery and a recovery attempt',async()=>{
   for (const failFirst of [false,true]) {

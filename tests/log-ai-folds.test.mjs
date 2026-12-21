@@ -64,8 +64,8 @@ test('controlled scope preference survives stream and locale refresh without exp
   h.setProps({ scope: { ...scope } }); h.setLocale('ja-JP'); await h.drain(); assert.equal(button(h, '范围说明').props['aria-expanded'], false); assert.deepEqual(h.calls, []);
   const restarted = componentHarness('LogInlineAnalysisScope.jsx', 'LogInlineAnalysisScope', { scope, expanded: saved }); t.after(restarted.dispose); await restarted.drain(); assert.equal(button(restarted, '范围说明').props['aria-expanded'], false);
 });
-function outboundFixture(props = {}, destination = null) {
-  let pending = [{ id: 'preview-1', title: 'Frozen batch', requestCount: 2, bytes: 200, estimatedInputTokens: 30, redactions: 0 }];
+function outboundFixture(props = {}, destination = null, analysisPlan) {
+  let pending = [{ id: 'preview-1', title: 'Frozen batch', requestCount: 2, bytes: 200, estimatedInputTokens: 30, redactions: 0, analysisPlan }];
   const operations = [{ id: 'op-1', title: 'Analysis', stage: 'map', status: 'running', usage: {} }];
   const h = componentHarness('AiOutboundPreviewHost.jsx', 'AiOutboundPreviewHost', props, {
     aiOutboundList: async () => ({ ok: true, pending, operations }),
@@ -73,6 +73,36 @@ function outboundFixture(props = {}, destination = null) {
     aiOutboundDecide: async () => { pending = []; return { ok: true }; },
   }); return h;
 }
+test('workspace analysis discloses the entire job and takes one explicit decision without visiting the rest of the batch', async t => {
+  const destination = { name: 'Fixture provider', host: 'api.example.test', model: 'fixture-model' };
+  const plan = { sourceCount: 3, requestCount: 76, initialBatchCount: 10, needsSummary: true };
+  const h = outboundFixture({}, destination, plan); t.after(h.dispose); await h.drain();
+  const label = text(h.tree());
+  assert.match(label, /3 份材料.*76 个请求.*10 批/);
+  assert.match(label, /Fixture provider.*fixture-model.*首批预览：2 个请求/);
+  assert.match(label, /仅授权本次分析.*自动分批发送.*可随时取消.*额外用量/);
+  assert.doesNotMatch(label, /我已检查本批次|不会自动发送/);
+  assert.equal(find(h.tree(), node => node.type === 'input' && node.props.type === 'checkbox'), undefined);
+  assert.equal(h.calls.filter(call => call.method === 'aiOutboundDecide').length, 0);
+  const confirm = button(h, '确认并开始分析');
+  assert.equal(confirm.props.disabled, false);
+  await confirm.props.onClick(); await h.drain();
+  assert.equal(h.calls.filter(call => call.method === 'aiOutboundGet').length, 1);
+  const decisions = h.calls.filter(call => call.method === 'aiOutboundDecide');
+  assert.equal(decisions.length, 1); assert.equal(decisions[0].args[0].decision, 'send-analysis');
+  assert.equal(decisions[0].args[0].previewId, 'preview-1');
+  assert.equal(button(h, '确认并开始分析'), undefined);
+});
+test('analysis first batch remains browsable and dismissing never grants permission', async t => {
+  const h = outboundFixture({}, null, { sourceCount: 1, requestCount: 8, initialBatchCount: 1, needsSummary: true });
+  t.after(h.dispose); await h.drain();
+  assert.match(text(h.tree()), /接收方：内置 AI/);
+  button(h, '下一个请求').props.onClick(); await h.drain();
+  assert.match(text(h.tree()), /请求 2 \/ 2/);
+  assert.equal(h.calls.filter(call => call.method === 'aiOutboundDecide').length, 0);
+  await button(h, '取消，不发送').props.onClick(); await h.drain();
+  assert.deepEqual(h.calls.filter(call => call.method === 'aiOutboundDecide').map(call => call.args[0].decision), ['cancel']);
+});
 test('actual usage view docks in normal flow, retains a fallback and leaves the main app floating default compatible', async t => {
   const target = { id: 'composer-slot' }, h = outboundFixture({ usagePlacement: 'inline', usageTarget: target }); t.after(h.dispose); await h.drain();
   const portal = find(h.tree(), node => node.type === 'portal'); assert.equal(portal?.props.target, target);

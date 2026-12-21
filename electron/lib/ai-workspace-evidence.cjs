@@ -3,9 +3,8 @@ const { tr } = require('./localization.cjs');
 const { redactWorkspaceText } = require('./ai-workspace-redaction.cjs');
 const limits = require('./ai-workspace-limits.cjs');
 const { normalizeSelection, selectLines } = require('./ai-workspace-selection.cjs');
-const { APP_CHECKS, diagnosticChecks, diagnosticCommand, normalizeDiagnostic } = require('./ai-workspace-diagnostics.cjs');
+const { APP_CHECKS, LOG_SNAPSHOT_BYTES, assertLogSnapshot, diagnosticChecks, diagnosticCommand, normalizeDiagnostic } = require('./ai-workspace-diagnostics.cjs');
 const { isHarmonyDevice } = require('./device-platform.cjs');
-const { selectSerialEvidenceInput } = require('./serial-ai-evidence.cjs');
 
 const MAX_SOURCE_BYTES = limits.sourceBytes;
 const MAX_EVIDENCE_BYTES = limits.evidenceBytes;
@@ -37,31 +36,31 @@ function boundedText(value, bytes = 8 * 1024) {
   return { text: input.subarray(start).toString('utf8'), truncated: true };
 }
 
-function captureRows(rows, read) {
-  const parts = []; let size = 0, clipped = false;
-  for (let index = rows.length - 1; index >= 0 && parts.length < limits.captureRecords; index--) {
-    const available = limits.logcatBufferBytes - size - (parts.length ? 1 : 0);
-    if (available < 1) break;
-    const limited = boundedText(read(rows[index]), available);
-    parts.push(limited.text); size += Buffer.byteLength(limited.text) + (parts.length > 1 ? 1 : 0);
-    if (limited.truncated) { clipped = true; break; }
+// Batch retained rows without joining a whole log or cloning an entire serial
+// session into the worker. Always keep binary serial frames intact.
+async function* retainedChunks(rows, signal, renderSerial) {
+  for (let start = 0; start < rows.length;) {
+    if (signal?.aborted) throw fail('CANCELLED', tr('操作已取消'));
+    let end = start, size = 0;
+    const parts = [];
+    while (end < rows.length && end - start < 512 && size < 128 * 1024) {
+      const row = rows[end++];
+      if (renderSerial) size += row.bytes;
+      else { const raw = row.raw || ''; parts.push(raw); size += raw.length; }
+    }
+    const text = renderSerial ? await renderSerial(rows.slice(start, end)) : parts.join('\n');
+    yield start ? '\n' + text : text;
+    start = end;
+    if (start < rows.length) await new Promise(resolve => setImmediate(resolve));
   }
-  const truncated = clipped || parts.length < rows.length;
-  return { text: parts.reverse().join('\n'), truncated,
-    ...(truncated ? { windowInfo: { originalRecords: rows.length, retainedRecords: parts.length, byteLimit: limits.logcatBufferBytes } } : {}) };
 }
 
 function freezeEntry(source, index, now, selection = normalizeSelection()) {
-  // Bound both bytes and line objects before regex/split work. A single buffered
-  // record can contain many lines, so the record limit alone is insufficient.
+  // Large inputs are processed by ai-material-freeze before this inline path.
   if (typeof source.text !== 'string') throw fail('AI_EVIDENCE_INPUT', tr('证据选择无效或内容过长。'));
   if (Buffer.byteLength(source.text) > MAX_SOURCE_BYTES) throw Object.assign(fail('AI_EVIDENCE_LIMIT', tr('完整证据及来源信息超过 20 MiB，请减少材料或缩小选段后重试；未截断内容。')), { safe: true });
-  let recent = source.text, cut = recent.length, lines = 0;
-  while (cut > 0 && lines < limits.captureRecords) { cut = recent.lastIndexOf('\n', cut - 1); if (cut < 0) break; lines++; }
-  const lineWindowed = lines === limits.captureRecords && cut >= 0;
-  if (lineWindowed) recent = recent.slice(cut + 1);
-  const windowed = Boolean(source.windowInfo || lineWindowed);
-  const original = stripControls(recent);
+  const windowed = Boolean(source.windowInfo);
+  const original = stripControls(source.text);
   const selected = selectLines(original, source.kind, selection);
   // Preserve one-to-one line positions even when a multiline key is redacted.
   const mask = block => block.split(/\r\n?|\n/).map(() => '[REDACTED]').join('\n');
@@ -96,26 +95,32 @@ function createEvidenceAdapter({ getLogs = () => [], getSerial = () => ({}), get
   const harmonyEvidence = () => harmony || (harmony = require('./harmony-evidence.cjs').createHarmonyEvidence());
   function descriptors() {
     const result = [];
-    for (const log of getLogs()) {
+    for (const log of getLogs({ retained: true })) {
       if (!log.entries?.length) continue;
       const id = `log:${digest(`${log.source}:${log.deviceId || ''}:${log.identity}`)}`;
       const label = log.source === 'file' ? tr('已打开的日志文件') : isHarmonyDevice(log.deviceId) ? tr('HiLog 日志缓冲') : tr('ADB 日志缓冲');
       result.push({ id, label, kind: 'log',
-        detail: log.deviceId || tr('文件来源'), read: () => ({ kind: 'log', label, ...(isHarmonyDevice(log.deviceId) ? { platform: 'harmony' } : {}),
+        detail: log.deviceId || tr('文件来源'), read: signal => ({ kind: 'log', label, ...(isHarmonyDevice(log.deviceId) ? { platform: 'harmony' } : {}),
           target: log.deviceId || tr('文件来源'), deviceId: log.deviceId || null,
-          ...captureRows(log.entries, row => row.raw || ''), ...(log.truncated ? { truncated: true } : {}) }) });
+          textChunks: () => retainedChunks(log.entries, signal), truncated: Boolean(log.truncated) }) });
     }
     for (const [workspace, state] of Object.entries(getSerial())) {
       const rows = (state.entries || []).filter(row => row.sessionId === state.sessionId);
       if (!rows.length || !state.sessionId) continue;
       const label = workspace === 'terminal' ? tr('串口终端') : tr('RS232 调试');
       result.push({ id: `serial:${workspace}:${digest(state.sessionId)}`, kind: 'serial', label, detail: state.path,
-        read: async signal => {
+        read: signal => {
           const process = processor || require('./ai-workspace-compute.cjs').computeWorkspaceJob;
-          const captured = await process('serial-snapshot', selectSerialEvidenceInput(rows, { maxRecords: limits.captureRecords, maxBytes: limits.logcatBufferBytes }), { signal });
+          const renderSerial = async batch => {
+            const frames = batch.map(({ time, direction, bytes, hex }) => ({ time, direction, bytes, hex }));
+            const captured = await process('serial-snapshot', { rows: frames, maxRecords: batch.length,
+              maxBytes: MAX_SOURCE_BYTES, originalRecords: batch.length }, { signal });
+            if (captured.truncated) throw fail('AI_EVIDENCE_INPUT', tr('证据选择无效或内容过长。'));
+            return captured.text;
+          };
           return { kind: 'serial', label, target: `${state.path} · ${workspace}`,
-            timeBasis: tr('每行前缀为本机接收或发送时间，非设备事件时间'), ...captured,
-            ...(Number(state.evicted) > 0 ? { truncated: true } : {}) };
+            timeBasis: tr('每行前缀为本机接收或发送时间，非设备事件时间'),
+            textChunks: () => retainedChunks(rows, signal, renderSerial), truncated: Number(state.evicted) > 0 };
         } });
     }
     for (const item of getSsh()) {
@@ -136,6 +141,7 @@ function createEvidenceAdapter({ getLogs = () => [], getSerial = () => ({}), get
       const result = await runAdb(['-s', deviceId, ...args], { timeoutMs: 12000, maxBuffer,
         isCancelled: () => Boolean(signal?.aborted), onProcess: process => { child = process; if (signal?.aborted) stop(); } });
       if (signal?.aborted) throw fail('CANCELLED', tr('操作已取消'));
+      if (args[0] === 'logcat') assertLogSnapshot(result);
       if (!result.ok) throw fail('AI_EVIDENCE_ADB', tr('设备读取失败，请检查所选设备的连接和授权后重试。'));
       return String(result.stdout || '');
     } finally { signal?.removeEventListener('abort', stop); }
@@ -147,12 +153,11 @@ function createEvidenceAdapter({ getLogs = () => [], getSerial = () => ({}), get
     if (!Array.isArray(selectedChecks) || selectedChecks.length > 7 || selectedChecks.some(id => !checks().some(check => check.id === id))
       || new Set(selectedChecks).size !== selectedChecks.length || !Array.isArray(sourceIds) || sourceIds.length > 8 || new Set(sourceIds).size !== sourceIds.length
       || typeof text !== 'string') throw fail('AI_EVIDENCE_INPUT', tr('证据选择无效或内容过长。'));
-    if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) throw Object.assign(fail('AI_EVIDENCE_LIMIT', tr('完整证据及来源信息超过 20 MiB，请减少材料或缩小选段后重试；未截断内容。')), { safe: true });
     if (selectedChecks.length && (typeof deviceId !== 'string' || !/^[A-Za-z0-9_.:[\]-]{1,160}$/.test(deviceId))) throw fail('AI_DEVICE_REQUIRED', tr('请选择有效的目标设备。'));
     for (const id of selectedChecks) if (APP_CHECKS.includes(id)) diagnosticCommand(id, diagnostic);
     // Snapshot buffered sources before awaiting any device read. Re-listing also
     // rejects a source whose session/file changed after the selection was shown.
-    const available = descriptors();
+    const available = sourceIds.length ? descriptors() : [];
     const selectedSources = sourceIds.map(id => {
       const item = available.find(source => source.id === id);
       if (!item) throw fail('AI_SOURCE_CHANGED', tr('所选来源已变化，请刷新来源后重新选择。'));
@@ -183,7 +188,7 @@ function createEvidenceAdapter({ getLogs = () => [], getSerial = () => ({}), get
           }
           values.push(`uptime: ${(await adbRead(deviceId, ['shell', 'cat', '/proc/uptime'], signal)).trim()}`);
           output = values.join('\n');
-        } else if (id === 'logcat_snapshot') output = await adbRead(deviceId, ['logcat', '-d', '-v', 'threadtime', '-t', '2000'], signal, limits.logcatBufferBytes);
+        } else if (id === 'logcat_snapshot') output = await adbRead(deviceId, ['logcat', '-d', '-v', 'threadtime'], signal, LOG_SNAPSHOT_BYTES);
         else {
           const values = [];
           for (const args of [['shell', 'cat', '/proc/meminfo'], ['shell', 'cat', '/proc/stat'], ['shell', 'df', '/data']]) {
@@ -198,14 +203,12 @@ function createEvidenceAdapter({ getLogs = () => [], getSerial = () => ({}), get
       }
     }
     if (signal?.aborted) throw fail('CANCELLED', tr('操作已取消'));
-    if (!raw.length || raw.every(item => !item.text.trim() && !item.unavailable)) throw fail('AI_EVIDENCE_EMPTY', tr('没有可分析的证据，请选择来源或补充文本。'));
+    if (!raw.length || raw.every(item => !item.textChunks && !item.text.trim() && !item.unavailable)) throw fail('AI_EVIDENCE_EMPTY', tr('没有可分析的证据，请选择来源或补充文本。'));
     const process = processor || require('./ai-workspace-compute.cjs').computeWorkspaceJob;
-    const frozen = await process('freeze', { sources: raw, selection, now: now() }, { signal });
+    const frozen = await require('./ai-material-freeze.cjs').freezeMaterials(raw, selection, now(), { processor: process, signal });
     const entries = frozen.entries;
     if (entries.every(entry => !entry.text.trim())) throw fail('AI_EVIDENCE_EMPTY', tr('没有可分析的证据，请选择来源或补充文本。'));
-    const bytes = frozen.bytes;
-    if (bytes > MAX_EVIDENCE_BYTES) throw fail('AI_EVIDENCE_LIMIT', tr('完整证据及来源信息超过 20 MiB，请减少材料或缩小选段后重试；未截断内容。'));
-    return { entries, bytes, selection, truncated: entries.some(item => item.truncated) };
+    return frozen;
   }
   return { list: () => descriptors().map(({ read: _read, ...item }) => item), collect,
     async verifyTarget(deviceId, signal) {
@@ -215,4 +218,4 @@ function createEvidenceAdapter({ getLogs = () => [], getSerial = () => ({}), get
     } };
 }
 
-module.exports = { createEvidenceAdapter, checks, sanitize, boundedText, freezeEntry, MAX_SOURCE_BYTES, MAX_EVIDENCE_BYTES };
+module.exports = { createEvidenceAdapter, checks, sanitize, stripControls, boundedText, freezeEntry, MAX_SOURCE_BYTES, MAX_EVIDENCE_BYTES };

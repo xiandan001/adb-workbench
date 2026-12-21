@@ -107,7 +107,7 @@ function createScreenRecordingService({
   try { restore(); } catch (error) { initializationError = tr("录屏恢复记录无法读取，已保留原文件：{0}", { 0: error.message }); }
 
   async function adb(session, args, timeoutMs = 5000) {
-    return runAdb(['-s', session.deviceId, ...args], { timeoutMs, queue: false });
+    return runAdb(['-s', session.deviceId, ...args], { timeoutMs, queue: false, deviceRef:runtimes.get(session.id)?.deviceRef });
   }
 
   async function resolvePid(session) {
@@ -236,7 +236,7 @@ function createScreenRecordingService({
     await finish(session);
   }
 
-  async function start({ deviceId, withLogs = false } = {}) {
+  async function start({ deviceId, withLogs = false, deviceRef } = {}) {
     if (isHarmonyDevice(deviceId)) return { success: false, code: 'DEVICE_UNSUPPORTED', error: tr('尚无已验证的鸿蒙录像归属与停止协议；不会调用系统录屏开关或用 uiRecord 冒充视频。') };
     if (initializationError) return { success: false, error: initializationError };
     if (!validDeviceId(deviceId)) return { success: false, error: tr("请选择有效设备") };
@@ -244,7 +244,7 @@ function createScreenRecordingService({
     if (pending) return { success: false, error: tr("当前设备仍有正在进行或尚未确认停止的录屏，请先停止并保存"), session: publicSession(pending) };
     const id = randomUUID();
     const session = { id, deviceId, status: 'starting', startedAt: now(), remotePath: remotePathFor(id), withLogs: withLogs === true };
-    const runtime = { output: '', pidOutput: '', closed: false, ready: false, finishing: null };
+    const runtime = { output: '', pidOutput: '', closed: false, ready: false, finishing: null, deviceRef };
     runtime.launched = new Promise(resolve => { runtime.resolveLaunched = resolve; });
     sessions.set(id, session);
     runtimes.set(id, runtime);
@@ -254,7 +254,7 @@ function createScreenRecordingService({
       await fs.promises.mkdir(outputDirectory, { recursive: true });
       update(session, { localPath: path.join(outputDirectory, localNameFor(session)) });
       const command = `echo $$ > ${session.remotePath}.pid; echo ${PID_MARKER}$$; exec screenrecord --verbose ${session.remotePath}`;
-      const proc = spawnAdb(['-s', deviceId, 'shell', command], { detached: false });
+      const proc = spawnAdb(['-s', deviceId, 'shell', command], { detached: false, deviceRef });
       runtime.proc = proc;
       const output = (chunk, stdout = false) => {
         runtime.output = (runtime.output + chunk.toString()).slice(-8192);

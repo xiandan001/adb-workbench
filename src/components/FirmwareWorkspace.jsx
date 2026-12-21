@@ -1,15 +1,21 @@
-import { createElement, memo } from 'react';
-import { CheckCircle2, ChevronDown, Copy, Download, ExternalLink, FileSearch, Loader2, Plug, RefreshCw, Usb } from 'lucide-react';
+import { createElement, memo, useEffect, useRef, useState } from 'react';
+import { History, WandSparkles, CheckCircle2, ChevronDown, Copy, Download, ExternalLink, FileSearch, Loader2, Plug, RefreshCw, Usb } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
-import { formatBytes } from '../shared/artifactWorkspace.js';
 import DangerConfirmModal from './DangerConfirmModal.jsx';
 import FirmwareDirectPanel from './FirmwareDirectPanel.jsx';
+import { FirmwareSelection, FlashSteps } from './FirmwareSelection.jsx';
+import { FlashHistory, RecentFirmware } from './FirmwareRecords.jsx';
+import FirmwareLibrary from './FirmwareLibrary.jsx';
 import { useFirmwareDirect } from './FirmwareDirectState.js';
 import { firmwareDriverAction, useFirmwareWorkspace } from './FirmwareWorkspaceState.js';
+import './WorkbenchTabs.css';
 import './FirmwareWorkspace.css';
 
-const platforms = [{ id: 'rk', label: 'RK' }, { id: 'mtk', label: 'MTK' }];
+const platforms = [
+  { id: 'rk', label: 'RK', icon: Usb, description: () => tr('Rockusb 驱动与完整固件') },
+  { id: 'mtk', label: 'MTK', icon: Plug, description: () => tr('下载端口驱动与 Download-XML') },
+];
 const drivers = {
   bound: () => tr('刷机驱动已绑定'),
   installed: () => tr('驱动已安装，等待设备'),
@@ -26,7 +32,6 @@ const preflightErrors = {
   'missing-files': () => tr('部分依赖文件缺失或不可用。'),
   'file-unavailable': () => tr('固件文件不可访问，请重新选择。'),
 };
-const accentText = theme => isDarkTheme(theme) ? 'text-emerald-300' : 'text-emerald-700';
 const warningText = theme => isDarkTheme(theme) ? 'text-amber-300' : 'text-amber-700';
 
 function Action({ icon, processing, className, children, ...props }) {
@@ -119,44 +124,23 @@ const FirmwareDependencies = memo(function FirmwareDependencies({ dependencies, 
   </details>;
 });
 
-function PreflightPanel({ view, theme, quickCheck }) {
-  const { file, platform, busy, restoringFile } = view;
-  const muted = theme.textMuted;
-  return <section className={`min-w-0 space-y-3 self-start rounded-lg border p-3 ${theme.input}`} aria-labelledby="firmware-preflight-title">
-    <div className="flex flex-wrap items-start justify-between gap-2">
-      <h4 id="firmware-preflight-title" className="pt-1 text-sm font-semibold">{tr('固件预检')}</h4>
-      <Action icon={FileSearch} processing={busy === 'file'} className={file ? theme.button.secondary : theme.button.primary}
-        disabled={Boolean(busy || view.confirm)} onClick={() => view.act('file')}>
-        {busy === 'file' ? tr('正在预检固件…') : file ? tr('更换固件') : tr('选择固件')}
-      </Action>
-    </div>
-    {!file?.ok && <p className={`text-xs leading-5 ${muted}`}>{platform === 'rk' ? tr('选择 RK 完整固件（update.img）。') : tr('选择 MTK 下载清单（flash.xml），保留配套文件原有目录。')}</p>}
-    {restoringFile && !file && <p role="status" className={`flex items-center gap-2 text-xs ${muted}`}>
-      <Loader2 size={14} aria-hidden="true" className="shrink-0 animate-spin" />{tr('正在恢复上次固件…')}
-    </p>}
-    <Feedback view={view} actions={['file', 'copy']} theme={theme} />
-    {file && <div role="status" className={`min-w-0 rounded-lg border p-3 ${theme.input}`}>
-      <div className="flex min-w-0 items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="break-words text-sm font-medium">{file.fileName}</p>
-          <p className={`mt-0.5 break-words text-xs ${muted}`}>{[Number.isFinite(file.sizeBytes) ? formatBytes(file.sizeBytes) : '', file.chip, file.project].filter(Boolean).join(' · ')}</p>
-        </div>
-        {file.filePath && <button type="button" className={`grid size-8 shrink-0 place-items-center rounded-md disabled:opacity-50 ${theme.button.secondary}`}
-          aria-label={tr('复制固件路径')} title={tr('复制固件路径')} disabled={Boolean(busy)} onClick={() => view.act('copy')}>
-          <Copy size={14} aria-hidden="true" />
-        </button>}
-      </div>
-      <p className={`mt-2 text-xs font-medium ${file.ok ? accentText(theme) : warningText(theme)}`}>
-        {file.ok ? tr('固件结构检查通过') : tr('固件需要检查')}
-      </p>
-      <p className={`mt-1 text-xs leading-5 ${muted}`}>{file.ok
-        ? quickCheck ? tr('结构检查仅核对文件格式和依赖，不验证固件来源。')
-          : tr('结构检查仅核对文件格式和依赖；应用内直刷还需校验整包内容。')
-        : file.error || (preflightErrors[file.code] || preflightErrors['file-unavailable'])()}</p>
-      {Array.isArray(file.files) && file.files.length > 0 && <FirmwareDependencies
-        key={file.firmwareId || file.filePath || file.fileName} dependencies={file.files} theme={theme} />}
-    </div>}
-  </section>;
+function PreflightPanel({view,theme,board,quickCheck}) {
+  const {file,busy,confirm}=view;
+  const explanation=file?.ok
+    ? quickCheck?tr('结构检查仅核对文件格式和依赖，不验证固件来源。')
+      : tr('结构检查仅核对文件格式和依赖；应用内直刷还需校验整包内容。')
+    : file?.error||(preflightErrors[file?.code]||preflightErrors['file-unavailable'])();
+  const detail=file&&<>
+    {file.filePath&&<div className="fw-inline"><code>{file.filePath}</code>
+      <button type="button" className="wb-icon-btn wb-compact" disabled={!!busy||confirm}
+        aria-label={tr('复制固件路径')} title={tr('复制固件路径')} onClick={()=>view.act('copy')}><Copy/></button></div>}
+    {Array.isArray(file.files)&&file.files.length>0&&<FirmwareDependencies
+      key={file.firmwareId||file.filePath||file.fileName} dependencies={file.files} theme={theme}/>}
+  </>;
+  return <>
+    <FirmwareSelection {...{view,detail,explanation,board}}/>
+    <Feedback view={view} actions={['file','copy']} theme={theme}/>
+  </>;
 }
 
 function VendorPanel({ view, theme, direct }) {
@@ -187,50 +171,87 @@ function VendorPanel({ view, theme, direct }) {
   </SupportPanel>;
 }
 
-export default function FirmwareWorkspace({ theme, active = true, entryDevice }) {
+export default function FirmwareWorkspace({ theme, active = true, entryDevice, suggestedBoard }) {
   useLocale();
   const view = useFirmwareWorkspace({ active, entryDevice });
   const direct = useFirmwareDirect({ active, platform: view.platform, firmwareId: view.file?.firmwareId });
-  const locked = Boolean(direct.busy || direct.running || direct.globalBusy);
+  const [history,showHistory]=useState(false);
+  const [libraryView,showLibrary]=useState(null);
+  const library=libraryView && libraryView.requestId===entryDevice?.requestId
+    ? libraryView.open : Boolean(entryDevice?.buildDigest);
+  const [acceptance,setAcceptance]=useState(null);
+  const tools=useRef(null);
+  const batchActive=['preparing','running','ready'].includes(direct.batch?.phase);
+  const rechecking=acceptance?.jobId===direct.job?.id&&['waiting','checking-app'].includes(acceptance?.phase);
+  const locked = Boolean(rechecking || direct.busy || direct.running || direct.globalBusy || direct.acceptanceBusy || batchActive);
+  const currentJob=direct.running||direct.job?.firmwareId===view.file?.firmwareId?direct.job:null;
+  const openTools=()=>{
+    view.setSupportExpanded(true);
+    tools.current?.scrollIntoView({block:'nearest'});
+  };
+  const picked = useRef('');
+  useEffect(()=>{
+    if(!active||!entryDevice?.dropToken||picked.current===entryDevice.requestId)return;
+    picked.current=entryDevice.requestId;
+    if(locked||view.busy||view.confirm||view.platform!==entryDevice.platformHint){
+      entryDevice.reject?.();
+      return;
+    }
+    void view.act('file',entryDevice.dropToken);
+  },[entryDevice,active,locked,view]);
   const stepView = locked && !view.busy ? { ...view, busy: 'direct' } : view;
   const dark = isDarkTheme(theme);
-  const platformName = platforms.find(item => item.id === view.platform).label;
+  const selectedPlatform = platforms.find(item => item.id === view.platform);
+  const platformName = selectedPlatform.label;
   const driverAction = firmwareDriverAction(view.status, view.readError);
   const reinstall = driverAction === 'reinstall';
   const driverActionLabel = reinstall ? tr('重新安装驱动') : tr('安装驱动');
   const driverState = view.readError ? 'unknown' : view.status?.state;
   const supportOpen = view.supportExpanded ?? Boolean(direct.enabled === false || direct.unavailable);
-  return <div className={`firmware-workspace min-w-0 space-y-4 ${theme.text}`}>
-    <div className={`min-w-0 rounded-xl border p-4 sm:p-5 ${theme.card}`}>
-      <div role="group" aria-label={tr('选择刷机平台')} className="grid grid-cols-2 gap-2.5">
-        {platforms.map(item => <button key={item.id} type="button" aria-pressed={view.platform === item.id} disabled={Boolean(stepView.busy || view.confirm)}
-          className={`min-w-0 rounded-lg border px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:opacity-70 ${view.platform === item.id ? `border-emerald-500/40 bg-emerald-500/10 ${dark ? 'text-emerald-300' : 'text-emerald-800'}` : theme.input}`}
-          onClick={() => view.changePlatform(item.id)}>
-          <span className="block text-sm font-semibold">{item.label}</span>
-          <span className={`mt-0.5 block break-words text-xs leading-5 ${theme.textMuted}`}>{item.id === 'rk' ? tr('Rockusb 驱动与完整固件') : tr('下载端口驱动与 Download-XML')}</span>
-        </button>)}
+  const driverIssue=['missing','problem'].includes(driverState);
+  const environment=view.checking?tr('正在检测驱动…'):(drivers[driverState]||drivers.unknown)();
+  return <div className={`firmware-workspace min-w-0 space-y-4 ${theme.text}`} data-dark={dark}>
+    <div role="group" aria-label={tr('选择刷机平台')} className="workbench-tabs firmware-platforms" data-dark={dark}>
+      <button type="button" aria-pressed={!!view.automatic} disabled={!!stepView.busy||view.confirm} onClick={()=>view.changePlatform('auto')}>
+        <WandSparkles/>{tr('自动识别')}</button>
+      {platforms.map(item => <button key={item.id} type="button" aria-pressed={!view.automatic&&view.platform === item.id}
+        title={item.description()} disabled={Boolean(stepView.busy || view.confirm)} onClick={() => view.changePlatform(item.id)}>
+        {createElement(item.icon, { size:16, 'aria-hidden':true })}<span>{item.label}</span>
+      </button>)}
+      <div className="fw-actions">
+        <button type="button" className="fw-environment" data-warn={driverIssue} onClick={openTools}>
+          <span/>{environment}</button>
+        <button type="button" className="wb-btn wb-compact" onClick={()=>showHistory(true)}><History/>{tr('刷机记录')}</button>
       </div>
     </div>
-    <section className={`min-w-0 rounded-xl border p-4 sm:p-5 ${theme.card}`} aria-labelledby="firmware-workflow-title">
-      <h3 id="firmware-workflow-title" className="mb-3 text-sm font-semibold">{tr('刷机操作')}</h3>
-      <div className="firmware-steps">
-        <PreflightPanel view={stepView} theme={theme}
-          quickCheck={view.platform === 'mtk' && (direct.mtkFastReview === true || view.file?.verification?.quickReview === true)} />
-        <FirmwareDirectPanel direct={direct} platform={view.platform} theme={theme} file={view.file}
+    {history&&active&&<FlashHistory close={()=>showHistory(false)} revision={[currentJob?.id,currentJob?.phase,acceptance?.phase].join(':')}/>}
+    <section className="fw-hero" aria-labelledby="firmware-workflow-title">
+      <h3 id="firmware-workflow-title" className="sr-only">{tr('刷机操作')}</h3>
+      <FlashSteps job={currentJob&&{...currentJob,platform:view.platform}} acceptance={acceptance}/>
+      <PreflightPanel view={stepView} theme={theme} board={view.file?.verification?.board||direct.powerBoard}
+        quickCheck={view.file?.verification?.quickReview|| (view.platform==='mtk'?direct.mtkFastReview:direct.rkFastReview)}/>
+      <FirmwareDirectPanel active={active} direct={direct} platform={view.platform} theme={theme} file={view.file}
+          onAcceptance={setAcceptance} onFix={kind=>kind==='file'?view.act('file'):kind==='detect'?view.refresh():openTools()}
           onCopyFirmwarePath={view.file?.filePath ? () => view.act('copy') : undefined}
           onCopyFirmwareFingerprint={() => view.act('copy-fingerprint')}
           onOpenVendor={() => view.act('vendor')}
           onReviewFirmware={async (mode, options) => {
-            if (await view.act('review', mode, options)) direct.clearReviewError();
+            if (!await view.act('review', mode, options)) return false;
+            direct.clearReviewError();
+            return true;
           }}
           reviewPending={view.busy === 'review'}
           reviewFeedback={<Feedback view={view} actions={['review']} theme={theme} />}
           handoffDisabled={Boolean(locked || view.busy || view.confirm || view.checking)}
           handoffFeedback={<Feedback view={view} actions={['vendor', 'copy', 'copy-fingerprint']} theme={theme} />}
-          blocked={Boolean(view.busy || view.confirm || direct.globalBusy && !direct.running)} />
-      </div>
+          blocked={Boolean(rechecking || view.busy || view.confirm || direct.globalBusy && !direct.running)} />
     </section>
-    <details open={supportOpen} className={`group min-w-0 rounded-xl border ${theme.card}`}>
+    <RecentFirmware active={active} view={view} suggestedBoard={suggestedBoard} locked={!!stepView.busy||!!view.confirm}
+      showLibrary={library} toggleLibrary={()=>showLibrary({requestId:entryDevice?.requestId,open:!library})}/>
+    {library && globalThis.window?.electronAPI?.firmwareLibrary && <FirmwareLibrary key={entryDevice?.buildDigest?view.platform+entryDevice.requestId:view.platform} platform={view.platform}
+      digest={entryDevice?.platformHint===view.platform?entryDevice?.buildDigest:null}
+      file={view.file} board={direct.powerBoard} theme={theme} locked={Boolean(stepView.busy || view.confirm)} />}
+    <details ref={tools} open={supportOpen} className={`group min-w-0 rounded-xl border ${theme.card}`}>
       <summary onClick={event => { event.preventDefault(); view.setSupportExpanded(!supportOpen); }}
         className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 rounded-xl p-4 focus-visible:outline-2 focus-visible:outline-emerald-500">
         <span className="flex min-w-0 items-center gap-2 text-sm font-medium">

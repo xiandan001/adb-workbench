@@ -37,7 +37,7 @@ export default function SshDirectoryPath({ identity, root, active, connected, re
   if (!active && (location || input!==null)) { setLocation(null); setInput(null); }
   const crumbs=useRef(null);
   const starred=favorites.includes(root);
-  const button='inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-slate-400/15 disabled:opacity-35';
+  const button='wb-icon-btn wb-compact wb-ghost';
   const toggle=()=>{
     if (storageKey===undefined) return;
     if (storageKey) {
@@ -54,10 +54,10 @@ export default function SshDirectoryPath({ identity, root, active, connected, re
     if (crumbs.current) crumbs.current.scrollLeft=crumbs.current.scrollWidth;
   },[root,input,active]);
   if (input!==null) return <form onSubmit={event=>{event.preventDefault();onNavigate(input);setInput(null);}}
-    className="flex h-8 min-w-0 items-center gap-1 px-2">
+    className="flex h-9 shrink-0 min-w-0 items-center gap-1 px-2">
     <input aria-label={tr('SSH 远端路径')} placeholder={tr('远端目录')} value={input} autoFocus onFocus={event=>event.target.select()}
       onChange={event=>setInput(event.target.value)} onKeyDown={event=>{if (event.key==='Escape') { event.preventDefault();setInput(null); }}}
-      className={`h-7 min-w-0 flex-1 rounded border px-2 text-xs ${theme.input}`} />
+      className="wb-field wb-compact min-w-0 flex-1" />
     <button aria-label={tr('打开')} disabled={!connected} className={button}><CornerDownLeft size={14}/></button>
     <button type="button" aria-label={tr('取消')} className={button} onClick={()=>setInput(null)}><X size={14}/></button>
   </form>;
@@ -67,7 +67,7 @@ export default function SshDirectoryPath({ identity, root, active, connected, re
     ...recent.filter(path=>!favorites.includes(path)).map((path,i)=>({id:path,label:path,separator:!i && favorites.length>0,disabled:!connected}))];
   return <div className="flex h-9 min-w-0 shrink-0 items-center px-2">
     <button type="button" aria-label={tr('SSH 上级目录')} title={tr('上级目录')} disabled={!connected || !root || root==='/'}
-      className={`${button} ${theme.textMuted}`} onClick={()=>onNavigate(remoteParent(root))}><ArrowUp size={14}/></button>
+      className="wb-icon-btn wb-compact wb-ghost" onClick={()=>onNavigate(remoteParent(root))}><ArrowUp size={14}/></button>
     <div ref={crumbs} className="flex min-w-0 flex-1 items-center overflow-x-auto text-xs [scrollbar-width:none]">
       {pathSegments(root).map(({name,path},i)=><div key={path} className="flex shrink-0 items-center">
         {i>0 && <ChevronRight size={11} className={theme.textMuted}/>}

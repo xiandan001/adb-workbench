@@ -28,7 +28,10 @@ export default function useMembershipStatus() {
   useEffect(() => {
     const unsubscribe = window.electronAPI?.onVipStatusChanged?.(refresh);
     window.addEventListener('focus', refresh);
-    void refresh();
+    const initialRevision = revision.current;
+    void Promise.resolve().then(() => {
+      if (initialRevision === revision.current) return refresh();
+    });
     return () => {
       revision.current += 1;
       unsubscribe?.();

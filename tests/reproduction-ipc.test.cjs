@@ -113,7 +113,12 @@ test('analysis creates only an explicit frozen handoff and never submits active 
   h.service.load = originalLoad;
   const result = await h.invoke('analyze', { id: session.id });
   assert.equal(result.ok, true); assert.equal(result.handoffId, 'fixture-handoff');
-  assert.equal(h.state.handoffs[0].deviceId, session.deviceId); assert.match(h.state.handoffs[0].text, /fixture evidence/);
+  assert.equal(h.state.handoffs[0].deviceId, session.deviceId);
+  assert.doesNotMatch(JSON.stringify(h.state.handoffs[0]), /fixture evidence/);
+  const entries = await require('../electron/lib/reproduction-analysis.cjs').linkedEvidence(
+    h.state.handoffs[0].materials, { sources:{ service:h.service }, signal:new AbortController().signal,
+      now:Date.now(), processor:require('../electron/lib/ai-workspace-compute.cjs').computeWorkspaceJob });
+  assert.match(entries.find(entry=>entry.source==='log').text, /fixture evidence/);
   assert.equal(h.state.handoffs[0].origin, 'reproduction'); assert.equal(h.state.exports.length, 0);
 });
 

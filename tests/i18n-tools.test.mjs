@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import traverseModule from '@babel/traverse';
 import catalog from '../electron/locales/en-tools.json' with { type: 'json' };
+import workspaceCatalog from '../electron/locales/en-workspace.json' with { type: 'json' };
 import fields from '../electron/assets/ai-cli-config-fields.json' with { type: 'json' };
 import { tr, setLanguage } from '../src/shared/i18n.js';
 import { providerDraft, providerInput, quotaMetricText } from '../src/components/ai-tools/aiToolsModel.js';
@@ -30,9 +31,12 @@ test('every tools and SSH literal translation has an English entry with identica
           const node = path.node;
           if (node.callee.name !== 'tr' || node.arguments[0]?.type !== 'StringLiteral') return;
           const key = node.arguments[0].value;
-          assert.equal(typeof catalog[key], 'string', `${file}: ${key}`);
-          assert.deepEqual(placeholders(catalog[key]), placeholders(key), key);
-          assert.equal(/[\u3400-\u9fff]/u.test(catalog[key]), false, key);
+          // Shared workspace actions (the module switch, SSH restore) are
+          // resolved before the tools catalog, just as in the desktop app.
+          const translation = workspaceCatalog[key] ?? catalog[key];
+          assert.equal(typeof translation, 'string', `${file}: ${key}`);
+          assert.deepEqual(placeholders(translation), placeholders(key), key);
+          assert.equal(/[\u3400-\u9fff]/u.test(translation), false, key);
           count++;
         },
       });

@@ -1,10 +1,10 @@
 (() => {
   const bridge = window.startupOverlay;
   const messagesByLocale = {
-    'en-US': { '卓控台': 'Veylo', '卓控台启动': 'Starting Veylo' },
-    'zh-TW': { '卓控台': '卓控臺', '卓控台启动': '卓控臺啟動' },
-    'ja-JP': { '卓控台': 'Veylo', '卓控台启动': 'Veylo を起動' },
-    'ko-KR': { '卓控台': 'Veylo', '卓控台启动': 'Veylo 시작' },
+    'en-US': { '卓控台': 'Veylo', '卓控台启动': 'Starting Veylo', '点击或按任意键跳过': 'Click or press any key to skip' },
+    'zh-TW': { '卓控台': '卓控臺', '卓控台启动': '卓控臺啟動', '点击或按任意键跳过': '點選或按任意鍵跳過' },
+    'ja-JP': { '卓控台': 'Veylo', '卓控台启动': 'Veylo を起動', '点击或按任意键跳过': 'クリックまたは任意のキーでスキップ' },
+    'ko-KR': { '卓控台': 'Veylo', '卓控台启动': 'Veylo 시작', '点击或按任意键跳过': '클릭하거나 아무 키나 눌러 건너뛰기' },
   };
   const language = Object.hasOwn(messagesByLocale, bridge?.initialLanguage) ? bridge.initialLanguage : 'zh-CN';
   const messages = messagesByLocale[language];
@@ -12,10 +12,36 @@
   document.documentElement.lang = language;
   document.title = tr('卓控台启动');
   let started = false; let finished = false; let disposed = false; let frame;
+  let heldKey = false; let heldPointer = false;
+  const skip = document.querySelector?.('#skip');
   const finish = () => {
-    if (finished || disposed) return; finished = true;
+    if (finished || disposed || heldKey || heldPointer) return;
+    finished = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (skip) skip.hidden = true;
     try { bridge?.finished(); } catch { /* The native watchdog handles a lost bridge. */ }
   };
+  if (bridge) {
+    // Keep the whole gesture on the scene, especially Enter/Space key repeats.
+    const consume = event => { event.preventDefault(); event.stopPropagation(); };
+    window.addEventListener('keydown', event => { consume(event); heldKey = true; }, true);
+    window.addEventListener('keyup', event => {
+      consume(event);
+      if (heldKey) { heldKey = false; finish(); }
+    }, true);
+    window.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      consume(event); heldPointer = true;
+      event.target.setPointerCapture?.(event.pointerId);
+    }, true);
+    window.addEventListener('pointerup', event => {
+      if (!heldPointer || event.button !== 0) return;
+      consume(event); heldPointer = false; finish();
+    }, true);
+    window.addEventListener('click', event => { consume(event); finish(); }, true);
+    window.addEventListener('pointercancel', () => { heldPointer = false; finish(); }, true);
+    window.addEventListener('blur', () => { heldKey = heldPointer = false; finish(); });
+  }
   window.addEventListener('pagehide', () => { disposed = true; if (frame !== undefined) cancelAnimationFrame(frame); });
   function play(message) {
     if (started || disposed) return; started = true;
@@ -33,6 +59,12 @@
         if (!target || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(target[key]) && Math.abs(target[key]) <= 100000)
           || target.width <= 0 || target.height <= 0) throw new Error('Invalid target rectangle');
         target = { x: target.x, y: target.y, width: target.width, height: target.height };
+      }
+      if (skip && bridge) {
+        Object.assign(skip.style, { left: target.x + 'px', top: target.y + 'px',
+          width: target.width + 'px', height: target.height + 'px' });
+        skip.firstElementChild.textContent = tr('点击或按任意键跳过');
+        skip.hidden = false;
       }
       const sources = []; const targets = []; const segments = [];
       function sampleLine(x1, y1, x2, y2, spacing) {

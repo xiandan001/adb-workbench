@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createEvidenceAdapter, sanitize, boundedText, MAX_SOURCE_BYTES } = require('../electron/lib/ai-workspace-evidence.cjs');
+const { createEvidenceAdapter, sanitize, boundedText } = require('../electron/lib/ai-workspace-evidence.cjs');
 
 test('local evidence masks common secrets, paths, terminal controls and private key blocks', () => {
   const text = '\x1b[31mpassword="secret123"\nBearer secretbearer\n--api-key secretcli\nC:\\Users\\real\\project\n10.2.3.4\n'
@@ -38,8 +38,8 @@ test('readonly ADB diagnostics bind every command to the supplied device and rej
   const result = await adapter.collect({ deviceId: 'fixture:5555', selectedChecks: ['device_info', 'logcat_snapshot', 'performance_snapshot'] });
   assert.equal(result.entries.length, 3);
   assert.ok(calls.length > 5);
-  assert.ok(calls.every(call => call.args[0] === '-s' && call.args[1] === 'fixture:5555' && call.options.maxBuffer <= (call.args.includes('logcat') ? 2 * 1024 * 1024 : 128 * 1024)));
-  assert.ok(calls.some(call => call.args.join(' ').includes('logcat -d -v threadtime -t 2000')));
+  assert.ok(calls.every(call => call.args[0] === '-s' && call.args[1] === 'fixture:5555' && call.options.maxBuffer <= (call.args.includes('logcat') ? 64 * 1024 * 1024 : 128 * 1024)));
+  assert.equal(calls.find(call => call.args.includes('logcat')).args.join(' '), '-s fixture:5555 logcat -d -v threadtime');
   assert.ok(!calls.some(call => call.args.includes('-c') || call.args.includes('reboot')));
   const before = calls.length;
   for (const args of [{ deviceId: 'fixture;reboot', selectedChecks: ['device_info'] }, { deviceId: 'fixture', selectedChecks: ['shell'] }]) {
@@ -59,10 +59,19 @@ test('cancelling diagnostics kills only the child owned by this collection', asy
   await assert.rejects(pending, error => error.code === 'CANCELLED'); assert.equal(killed, 1);
 });
 
-test('empty, oversized and missing buffered sources cannot produce a misleading preview', async () => {
+test('a live logcat process exceeding the per-command safety buffer never yields a partial preview', async () => {
+  const adapter = createEvidenceAdapter({ runAdb: async (args, options) => {
+    if (args.includes('get-state')) return { ok: true, stdout: 'device' };
+    assert.equal(options.maxBuffer, 64 * 1024 * 1024);
+    return { ok: false, stdout: 'partial', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' };
+  } });
+  await assert.rejects(adapter.collect({ deviceId: 'fixture', selectedChecks: ['logcat_snapshot'] }),
+    error => error.code === 'AI_LOG_BUFFER' && error.message.includes('64 MiB'));
+});
+
+test('empty and missing buffered sources cannot produce a misleading preview', async () => {
   const adapter = createEvidenceAdapter({});
   await assert.rejects(adapter.collect({}), error => error.code === 'AI_EVIDENCE_EMPTY');
-  await assert.rejects(adapter.collect({ text: 'x'.repeat(MAX_SOURCE_BYTES + 1) }), error => error.code === 'AI_EVIDENCE_LIMIT' && error.safe && error.message.includes('20 MiB'));
   await assert.rejects(adapter.collect({ sourceIds: ['unknown'] }), error => error.code === 'AI_SOURCE_CHANGED');
   const result = await adapter.collect({ text: 'x'.repeat(10000) });
   assert.equal(result.truncated, false); assert.equal(result.entries[0].text, '[L1] ' + 'x'.repeat(10000));

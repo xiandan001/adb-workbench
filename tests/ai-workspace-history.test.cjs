@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
-const { createReportHistory, reportText, atomicWrite } = require('../electron/lib/ai-workspace-history.cjs');
+const { createReportHistory, reportText, atomicWrite, conversationMessage, validateReport } = require('../electron/lib/ai-workspace-history.cjs');
 const { freezeEntry } = require('../electron/lib/ai-workspace-evidence.cjs');
 const limits = require('../electron/lib/ai-workspace-limits.cjs');
 function fixture(t, io = fs) {
@@ -21,6 +21,18 @@ function turn(text = 'synthetic log') {
   return { id: randomUUID(), kind: 'analysis', createdAt: new Date(1000).toISOString(), preview: { id: randomUUID(), question: 'Synthetic fixture?', entries: [entry] },
     result: { summary: 'Fixture only', findings: [{ title: 'Fact', detail: 'Fixture detail', evidenceIds: ['E1'], citations: [{ evidenceId: 'E1', startLine: 1, endLine: 1 }] }], hypotheses: [], nextSteps: [], limitations: [] }, usage: null };
 }
+
+test('earlier replies keep their own citation bounds, not the current evidence or previous authorizations', () => {
+  const parent = turn('one line');
+  const message = conversationMessage(parent);
+  const current = { ...turn('one\ntwo'), conversation: [message], parentTurnId: parent.id, conversationId: parent.id };
+  assert.equal(validateReport(current).conversation[0].result.findings[0].detail, 'Fixture detail');
+  assert.doesNotMatch(JSON.stringify(message), /one line|preview|consent/);
+  assert.throws(() => validateReport({ ...current, conversation: [{ ...message, consent: true }] }));
+  assert.throws(() => validateReport({ ...current, parentTurnId: randomUUID() }));
+  message.result.findings[0].citations[0].endLine = 2;
+  assert.throws(() => validateReport(current), { code: 'invalid_evidence' });
+});
 
 test('manual history writes one UUID report atomically, lists only metadata, and loads after restart without activation', t => {
   const reads = [];

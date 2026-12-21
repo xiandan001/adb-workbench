@@ -6,6 +6,9 @@ import { defaultSerialPreferences, readSerialPreferences } from '../shared/seria
 import { ipControlError, validateModeEndpoint } from '../shared/ipControlModel.js';
 import { isDarkTheme } from '../shared/theme.js';
 import SelectMenu from './SelectMenu.jsx';
+import StationTemplatePanel from './StationTemplatePanel.jsx';
+import { draftGaps, exportDraft } from '../../electron/station-template.js';
+import { boardLabel } from '../shared/stationBoard.js';
 
 const ipModes = () => [{ value: 'tcp-client', label: tr('TCP Client') }, { value: 'tcp-server', label: tr('TCP Server') }, { value: 'udp', label: tr('UDP') }];
 const emptyIp = { mode: '', host: '', port: '', localPort: '0' };
@@ -15,7 +18,11 @@ const initialSerial = () => {
 };
 
 function editStation(item) {
+  const policy=item?.template;
   return { id: item?.id, revision: item?.revision, name: item?.name || '', deviceId: item?.deviceId || '',
+    board:item?.board,boardInput:'',captureId:item?.captureId || '',
+    role:policy?.role || 'dut',protocol:policy?.protocol || 'unknown',ruleVersion:policy?.ruleVersion || 1,
+    timeoutMs:policy?.timeoutMs || 5000,readback:policy?.readback || false,
     path: item?.serial?.path || '', config: item?.serial?.config || initialSerial(), ip: item?.ip || emptyIp, rebindSerial: false };
 }
 
@@ -25,7 +32,12 @@ function stationPayload(draft) {
   if (!name.trim() || path && (!Number.isInteger(baudRate) || baudRate < 1 || baudRate > 4000000)) return null;
   if (ip.mode && validateModeEndpoint(ip.mode, ip)) return null;
   if (!deviceId && !path && !ip.mode) return null;
+  if (draftGaps(draft).length) return null;
+  let template;
+  try {template=exportDraft(draft);} catch {return null;}
   return { ...(id ? { id, revision } : {}), name: name.trim(), deviceId,
+    ...(draft.captureId?.trim() && { captureId:draft.captureId.trim() }),
+    template,
     serial: path ? { path, config: { ...config, baudRate } } : null,
     ip: ip.mode ? { mode: ip.mode, host: ip.host.trim(), port: Number(ip.port), ...(ip.mode === 'udp' && { localPort: Number(ip.localPort || 0) }) } : null,
     ...(path && rebindSerial && { rebindSerial: true }) };
@@ -80,7 +92,7 @@ export default function WorkbenchStationProfiles({ theme, devices, onClose, trig
   }, []);
   const select = (label, value, onChange, options) => <div className="min-w-0 space-y-1 text-xs"><span>{label}</span><SelectMenu ariaLabel={label} value={value} onChange={onChange} options={options} className="w-full" isDark={isDarkTheme(theme)} disabled={busy} /></div>;
   const unassigned = { value: '', label: tr('未配置') };
-  const targets = devices.filter(item => !item.id.startsWith('hdc:'));
+  const targets = devices;
   const portPresent = data.ports.some(item => item.path === draft.path);
   const ipError = draft.ip.mode ? validateModeEndpoint(draft.ip.mode, draft.ip) : '';
   const payload = stationPayload(draft);
@@ -96,11 +108,17 @@ export default function WorkbenchStationProfiles({ theme, devices, onClose, trig
         {data.items.map(item => <button key={item.id} type="button" disabled={busy} aria-pressed={draft.id === item.id} onClick={() => { setDraft(editStation(item)); setNotice(''); }} className={`block w-full rounded-xl border p-3 text-left ${theme.input} ${draft.id === item.id ? 'ring-1 ring-emerald-500' : ''}`}><span className="block break-words text-sm font-medium">{item.name}</span><span className={`mt-1 block break-all text-xs ${theme.textMuted}`}>{[item.deviceId, item.serial?.path, modes.find(option => option.value === item.ip?.mode)?.label].filter(Boolean).join(' · ')}</span></button>)}
       </section>
       <form className="min-w-0 space-y-3" onSubmit={event => { event.preventDefault(); if (payload) void action(async () => {
-        const result = await window.electronAPI.testStationsSave(payload); receive(result);
+        if (draft.imported && data.items.some(item=>item.name===payload.name)) throw new Error(tr('请为导入的工位选择新名称。'));
+        const board=draft.boardInput.trim() ? await boardLabel(draft.boardInput) : draft.board;
+        if (draft.boardInput.trim() && !board) throw Error(tr('板号需为 6–80 位字母、数字、点、短横线或下划线，不能使用通用编号或端口。'));
+        const result = await window.electronAPI.testStationsSave(board ? {...payload,board} : payload); receive(result);
         const saved = result.items.find(item => item.id === draft.id || !draft.id && item.name === payload.name);
         if (alive.current && saved) { setDraft(editStation(saved)); setNotice(tr('工位已保存。')); }
       }); }}>
         <fieldset disabled={busy} className="space-y-3"><label className="block space-y-1 text-xs">{tr('工位名称')}<input required value={draft.name} maxLength={80} onChange={event => change('name', event.target.value)} className={field} /></label>
+          <label className="block space-y-1 text-xs">{tr('采集硬件标识（选填，共用同一设备请填相同标识）')}
+            <input value={draft.captureId} maxLength={64} onChange={event=>change('captureId',event.target.value)} className={field} />
+          </label>
           {select(tr('目标设备'), draft.deviceId, value => change('deviceId', value), [unassigned, ...(draft.deviceId && !targets.some(item => item.id === draft.deviceId) ? [{ value: draft.deviceId, label: `${draft.deviceId} · ${tr('离线')}` }] : []), ...targets.map(item => ({ value: item.id, label: `${item.model || item.id} · ${item.id}` }))])}
           <section className="space-y-2 rounded-xl border border-current/15 p-3">{select(tr('串口'), draft.path, value => setDraft(state => ({ ...state, path: value, rebindSerial: false })), [unassigned, ...(draft.path && !portPresent ? [{ value: draft.path, label: tr('{0} · 当前未发现', { 0: draft.path }) }] : []), ...data.ports.map(item => ({ value: item.path, label: [item.path, item.friendlyName || item.manufacturer].filter(Boolean).join(' · ') }))])}
             {draft.path && <SerialOptions config={draft.config} field={field} select={select} set={(key, value) => setDraft(state => ({ ...state, config: { ...state.config, [key]: value } }))} />}
@@ -115,6 +133,19 @@ export default function WorkbenchStationProfiles({ theme, devices, onClose, trig
             {draft.ip.host && draft.ip.port && ipError && <p className="text-xs text-amber-600 dark:text-amber-300">{ipControlError(ipError)}</p>}
             <p className={`break-all text-xs ${theme.textMuted}`}>{[tr('IP Control'), ipState, data.ipStatus?.endpoint, data.ipStatus?.peer].filter(Boolean).join(' · ')}</p>
           </section>
+          <section className="space-y-2 rounded-xl border border-current/15 p-3">
+            <label className="block space-y-1 text-xs">{tr('本机板号绑定（可选）')}
+              <input type="password" autoComplete="new-password" maxLength={80} value={draft.boardInput} className={field}
+                onChange={event=>change('boardInput',event.target.value)}
+                placeholder={draft.board ? '••••'+draft.board.suffix : tr('输入实物板号')} />
+            </label>
+            <p className={`text-xs ${theme.textMuted}`}>{tr('板号仅在本机核对，不随模板导出。每次运行前核对一次，用于纯协议对比。')}</p>
+            {draft.board && <button type="button" className={button}
+              onClick={()=>setDraft(state=>({...state,board:null,boardInput:''}))}>{tr('解除本机板号绑定')}</button>}
+          </section>
+          <StationTemplatePanel key={draft.id || 'new'} {...{draft,select,field,button,change}}
+            apply={template=>{setDraft({...editStation(), ...template, imported:template, config:template.serial || initialSerial(),
+              ip:{...emptyIp,mode:template.ipMode}}); setError('');setNotice('');}}/>
         </fieldset>
         <div className="flex flex-wrap items-center gap-2"><button type="submit" disabled={busy || !payload} className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-sm disabled:opacity-40 ${theme.button.primary}`}><Save size={15} />{tr('保存工位')}</button>
           {draft.id && <button type="button" disabled={busy} className={button} onClick={() => action(async () => {

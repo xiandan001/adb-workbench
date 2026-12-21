@@ -123,6 +123,12 @@ test('log scroll reuses columns and overscan; matching IDs alone cannot supply d
   h.setState({ source:'realtime', deviceId:'A', captureId:'cap-A', sourceIdentity:'source-A', running:true, buffers:['main'], entries });
   await h.mount();
   const columns = h.ui().colWidths;
+  h.ui().syncLogViewport(0, 280, true);
+  await h.drain();
+  const tail = h.ui().virtualLogRows;
+  assert.equal(tail.entries.at(-1).id, 'row-239');
+  assert.ok(tail.entries.length >= 10 && tail.entries.length <= 40);
+  assert.equal(tail.topOffset + tail.entries.length * 28, tail.totalHeight);
   const scroll = async row => {
     h.ui().syncLogViewport(row * 28, 280);
     await h.drain();

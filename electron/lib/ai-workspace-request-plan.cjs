@@ -11,7 +11,8 @@ const invalid = (code = 'AI_CONTEXT_ATOM_LIMIT') => Object.assign(new Error(tr('
 
 function requestRecord(prompt, content, maxTokens, mapping = []) {
   const messages = analysisMessages(prompt, [], content);
-  const body = JSON.stringify({ model: 'm'.repeat(128), messages, stream: false, temperature: 0.2, max_tokens: maxTokens });
+  // Budget the larger streaming envelope before freezing the request plan.
+  const body = JSON.stringify({ model: 'm'.repeat(128), messages, stream: true, stream_options: { include_usage: true }, temperature: 0.2, max_tokens: maxTokens });
   const bytes = Buffer.byteLength(body);
   const estimatedTokens = Math.ceil(messages.reduce((sum, item) => sum + Buffer.byteLength(item.content), 0) / model.inputBytesPerEstimatedToken) + maxTokens + 128;
   if (bytes <= LIMITS.requestBytes && estimatedTokens <= model.contextTokens) return { systemPrompt: prompt, userContent: content, maxTokens, bytes, mapping };

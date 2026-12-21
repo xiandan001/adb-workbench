@@ -10,15 +10,18 @@ const protocol = require('../electron/lib/task-protocol-review.cjs');
 const { exportStress } = require('../electron/lib/task-stress-export.cjs');
 const { compare } = require('../electron/lib/task-stress-review.cjs');
 
-function fixture(root,variant=0,count=240) {
-  const limit=variant ? 24 : 180;
+function fixture(root,variant=0,count=240,failures) {
+  const limit=failures ?? (variant ? 24 : 180);
   const run={deviceId:'fixture',completedRounds:0,failedRounds:0,comparisonIdentity:{roSerialno:'a'.repeat(64)}};
   const script={mode:'stress',id:'acceptance',name:'Fixture',steps:[
     {id:'volume',label:'=1+2',type:'rs232Query'},{id:'power',label:'Power • A&B',type:'ipControlQuery'}],
     loop:{count,intervalMs:1000},acceptance:{failurePolicy:'min-rate',minSuccessRate:99}};
   const date=i=>new Date(Date.UTC(2026,11,11,variant,0,i)).toISOString();
   const task={id:'task-'+(800+variant)+'-abc',scriptName:script.name,mode:'stress',deviceRuns:[run],script,createdAt:date(0),
-    startedAt:date(0),endedAt:date(count),status:'failed',...createRunComparisonIdentity(script,{rerunSnapshot:{inputs:[]}})};
+    startedAt:date(0),endedAt:date(count),status:'failed',...createRunComparisonIdentity(script,{rerunSnapshot:{inputs:[]},
+      verifiedStation:{stationId:'fixture',revision:1,source:'board-label',asset:'a'.repeat(64),verifiedAt:date(0),
+        policy:'b'.repeat(64),protocol:'tcl',ruleVersion:1,firmware:'Acceptance A',ipMode:'tcp-client',
+        serial:{baudRate:9600,dataBits:8,stopBits:1,parity:'none',flowControl:'none'}}})};
   cp.save(root,task);
   for(let index=1;index<=count;index++) {
     const fail=index<=limit, timeout=fail && index%2===0, mismatch=fail && !timeout;

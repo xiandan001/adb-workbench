@@ -1,5 +1,34 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const supportedLanguages = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'];
+
+// Keep click provenance in the isolated preload world. The renderer cannot
+// set a flag on an IPC payload to approve writes. A fast check may be awaited
+// between this trusted click and arm(), so bind and consume exactly once.
+let firmwareButton;
+if (typeof document !== 'undefined') document.addEventListener?.('click', event => {
+  firmwareButton = null;
+  if (!event.isTrusted) return;
+  const button = event.target?.closest?.('button[data-firmware-start]');
+  if (!button?.isConnected || button.disabled) return;
+  const { firmwareStart:platform, firmwareId, firmwareMode:mode, firmwareBoard:board, firmwareFile:file } = button.dataset;
+  if (platform && firmwareId && mode && board && file && mode !== 'format-all-download') {
+    const {firmwareCount,previousJobId}=button.dataset;
+    const batchSize=firmwareCount?Number(firmwareCount):undefined;
+    if(batchSize!==undefined&&(!Number.isInteger(batchSize)||batchSize<2||batchSize>99))return;
+    firmwareButton = { platform, firmwareId, mode, board, file, expires:performance.now()+60000,
+      ...(batchSize&&{batchSize}),...(previousJobId&&{previousJobId}) };
+  }
+}, true);
+function armDirectFirmware(platform, request) {
+  const click = firmwareButton;
+  firmwareButton = null;
+  if (click && click.expires > performance.now() && click.platform === platform && click.firmwareId === request?.firmwareId &&
+      click.mode === request?.mode && request?.coldStart === true &&
+      click.batchSize===request?.batchSize && click.previousJobId===request?.previousJobId) {
+    return ipcRenderer.invoke('firmware:direct:arm', platform, request, click);
+  }
+  return ipcRenderer.invoke('firmware:direct:arm', platform, request);
+}
 let initialLanguage = supportedLanguages.find(locale => typeof process !== 'undefined' && process.argv?.includes(`--app-language=${locale}`)) || 'zh-CN';
 let initialLanguagePending = false;
 try {
@@ -65,17 +94,59 @@ async function deviceWifiView(args, onStatus) {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  desktopVitals: () => ipcRenderer.invoke('desktop:vitals'),
+  cancelResource: id => ipcRenderer.invoke('desktop:cancel-resource',id),
+  deskPanel: data => ipcRenderer.invoke('desktop:panel',data),
+  onDeskReturned: fn => {
+    const listener=()=>fn();
+    ipcRenderer.on('desktop:returned',listener);
+    return ()=>ipcRenderer.removeListener('desktop:returned',listener);
+  },
+  deskFindTurns: query => ipcRenderer.invoke('desktop:find-turns', query),
+  aiWorkspaceHistorySearch: input => ipcRenderer.invoke('desktop:history-search',input),
+  deskFindLogs: query => ipcRenderer.invoke('desktop:find-logs', query),
+  deskReadLogMatch: data => ipcRenderer.invoke('desktop:read-log-match', data),
+  deskDropped: files => ipcRenderer.invoke('desktop:dropped', Array.from(files, file => webUtils.getPathForFile(file))),
+  deskDropLog: token => ipcRenderer.invoke('log:openFile',{token}),
+  deskDropFirmware: (platform,token) => ipcRenderer.invoke('firmware:chooseFile',platform,{dropToken:token}),
   initialLanguage,
   initialLanguagePending,
   initialMainTitleBar,
   deviceWifiStatus: request => ipcRenderer.invoke('device-wifi:status', request),
   deviceWifiView,
+  studioProbe: request => ipcRenderer.invoke('device-studio:probe', request),
+  deskIde: request => ipcRenderer.invoke('desk:ide', request),
+  onIdeFinish:callback=>{
+    const receive=(_,result)=>callback(result);
+    ipcRenderer.on('desk:ide-finish',receive);
+    return ()=>ipcRenderer.removeListener('desk:ide-finish',receive);
+  },
+  studioFrame: request => ipcRenderer.invoke('device-studio:frame', request),
+  studioOcr: png => ipcRenderer.invoke('device-studio:ocr', { png }),
+  studioDebug: (file,{binding,application})=>ipcRenderer.invoke('device-studio:debug',{
+    binding,application,path:webUtils.getPathForFile(file),size:file.size,modified:file.lastModified,
+  }),
+  studioArchive: (file,id) => ipcRenderer.invoke('device-studio:archive', {
+    path:webUtils.getPathForFile(file),size:file.size,modified:file.lastModified,id,
+  }),
+  studioVideo: request => ipcRenderer.invoke('device-studio:video', request),
+  studioApply: ({ targets, action }) => {
+    const { files, ...params } = action;
+    const packages = action.type === 'install' && files
+      ? Array.from(files, file => ({ path:webUtils.getPathForFile(file), size:file.size, modified:file.lastModified }))
+      : undefined;
+    return ipcRenderer.invoke('device-studio:apply', { targets, action:params, packages });
+  },
   deviceWifiDetails: request => ipcRenderer.invoke('device-wifi:details', request),
   deviceWifiScan: request => ipcRenderer.invoke('device-wifi:scan', request),
   deviceWifiSetEnabled: request => ipcRenderer.invoke('device-wifi:set-enabled', request),
   deviceWifiConnect: request => ipcRenderer.invoke('device-wifi:connect', request),
   deviceWifiOpenSettings: request => ipcRenderer.invoke('device-wifi:open-settings', request),
-  ...(initialMainTitleBar ? { setMainTitleBarTheme: color => ipcRenderer.invoke('main-titlebar:set-theme', color) } : {}),
+  ...(initialMainTitleBar ? {
+    setMainTitleBarTheme: color => ipcRenderer.invoke('main-titlebar:set-theme', color),
+    desktopGraphicsGet: () => ipcRenderer.invoke('desktop-graphics:get'),
+    desktopGraphicsSet: enabled => ipcRenderer.invoke('desktop-graphics:set', enabled),
+  } : {}),
   ...(initialMainTitleBar?.customControls ? {
     setMainTitleBarCursor: (id, hand, arrow) => ipcRenderer.invoke('main-titlebar:cursor', id, hand, arrow),
     mainTitleBarCommand: command => ipcRenderer.invoke('main-titlebar:command', command),
@@ -174,6 +245,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('ssh:changed', listener);
   },
   serialListPorts: () => ipcRenderer.invoke('serial:list'),
+  protocolSimulation: args => ipcRenderer.invoke('protocol-simulation:request', args),
+  onProtocolSimulationChanged: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('protocol-simulation:changed',listener);
+    return () => ipcRenderer.off('protocol-simulation:changed',listener);
+  },
   ipControlConnect: args => ipcRenderer.invoke('ip-control:connect', args),
   ipControlDisconnect: args => ipcRenderer.invoke('ip-control:disconnect', args),
   ipControlSend: args => ipcRenderer.invoke('ip-control:send', args),
@@ -221,15 +298,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   firmwareStatus: (platform, refresh) => ipcRenderer.invoke('firmware:status', platform, refresh === true),
   firmwareChooseTools: platform => ipcRenderer.invoke('firmware:chooseTools', platform),
   firmwareChooseFile: platform => ipcRenderer.invoke('firmware:chooseFile', platform),
+  firmwareRecentFiles: hints => ipcRenderer.invoke('firmware:recentFiles', hints),
+  firmwareChooseRecent: id => ipcRenderer.invoke('firmware:chooseRecent', id),
+  firmwareHistory: () => ipcRenderer.invoke('firmware:history'),
   firmwareRestoreFile: platform => ipcRenderer.invoke('firmware:restoreFile', platform),
   firmwareInstallDriver: platform => ipcRenderer.invoke('firmware:installDriver', platform),
   firmwareOpenTool: platform => ipcRenderer.invoke('firmware:openTool', platform),
   firmwareDirectState: platform => ipcRenderer.invoke('firmware:direct:state', platform),
+  firmwareAcceptance: (platform, request) => ipcRenderer.invoke('firmware:direct:acceptance', platform, request),
+  firmwareLibrary: (platform, request) => ipcRenderer.invoke('firmware:direct:library', platform, request),
   firmwareDirectValidateFile: (platform, request) => ipcRenderer.invoke('firmware:direct:validate-file', platform, request),
   firmwareDirectReviewFile: (platform, request) => ipcRenderer.invoke('firmware:direct:review-file', platform, request),
   firmwareDirectPrepareTool: (platform, options) => ipcRenderer.invoke('firmware:direct:prepare-tool', platform, options),
-  firmwareDirectArm: (platform, request) => ipcRenderer.invoke('firmware:direct:arm', platform, request),
+  firmwareDirectArm: armDirectFirmware,
   firmwareDirectCancel: (platform, jobId) => ipcRenderer.invoke('firmware:direct:cancel', platform, jobId),
+  firmwareStopBatch: (platform, jobId) => ipcRenderer.invoke('firmware:direct:stop-batch', platform, jobId),
   startScrcpy: (deviceId, settings, options) => ipcRenderer.invoke('scrcpy:start', { deviceId, settings, ...(options ? { options } : {}) }),
   mirrorGetState: () => ipcRenderer.invoke('mirror:state'),
   mirrorConfirmProfile: args => ipcRenderer.invoke('mirror:confirm', args),
@@ -238,7 +321,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = safeListener(callback); ipcRenderer.on('mirror:changed', listener);
     return () => ipcRenderer.off('mirror:changed', listener);
   },
-  adbShell: (deviceId, command) => ipcRenderer.invoke('adb:shell', { deviceId, command }),
+  adbShell: (deviceId, command, binding) => ipcRenderer.invoke('adb:shell', { deviceId, command, ...(binding && { binding }) }),
   adbShellCancel: (deviceId) => ipcRenderer.invoke('adb:shell:cancel', { deviceId }),
   adbScreenshot: (deviceId, localPath) => ipcRenderer.invoke('adb:screenshot', { deviceId, localPath }),
   screenshotAction: (args) => ipcRenderer.invoke('adb:screenshotAction', args),
@@ -260,15 +343,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('device-media:changed', listener);
     return () => ipcRenderer.off('device-media:changed', listener);
   },
-  adbReboot: (deviceId) => ipcRenderer.invoke('adb:reboot', { deviceId }),
-  adbRebootLoader: (deviceId) => ipcRenderer.invoke('adb:rebootLoader', { deviceId }),
-  adbUnlock: (deviceId) => ipcRenderer.invoke('adb:unlock', { deviceId }),
+  adbReboot: (deviceId, binding) => ipcRenderer.invoke('adb:reboot', { deviceId, binding }),
+  adbRebootLoader: (deviceId, binding) => ipcRenderer.invoke('adb:rebootLoader', { deviceId, binding }),
+  adbUnlock: (deviceId, binding) => ipcRenderer.invoke('adb:unlock', { deviceId, binding }),
   adbRoot: (deviceId) => ipcRenderer.invoke('adb:root', { deviceId }),
   adbRemount: (deviceId) => ipcRenderer.invoke('adb:remount', { deviceId }),
   adbConnect: (ipAddress, options) => options?.adbOnly === true ? ipcRenderer.invoke('adb:connect', ipAddress, { adbOnly: true, source: options.source }) : ipcRenderer.invoke('adb:connect', ipAddress),
-  adbDisconnect: (deviceId) => ipcRenderer.invoke('adb:disconnect', deviceId),
+  adbDisconnect: (deviceId, binding) => ipcRenderer.invoke('adb:disconnect', deviceId, binding),
   adbInstall: (deviceId, apkPath) => ipcRenderer.invoke('adb:install', { deviceId, apkPath }),
-  adbPush: (deviceId, localPath, remotePath) => ipcRenderer.invoke('adb:push', { deviceId, localPath, remotePath }),
+  adbPush: (deviceId, localPath, remotePath, binding) => ipcRenderer.invoke('adb:push', { deviceId, localPath, remotePath, ...(binding && { binding }) }),
   adbPull: (deviceId, remotePath, localPath) => ipcRenderer.invoke('adb:pull', { deviceId, remotePath, localPath }),
   adbShellLs: (deviceId, path) => ipcRenderer.invoke('adb:shellLs', { deviceId, path }),
   showOpenDialog: (options) => ipcRenderer.invoke('dialog:openFile', options),
@@ -366,6 +449,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   logGetState: options => options?.metadataOnly === true
     ? ipcRenderer.invoke('log:getState', { metadataOnly: true }) : ipcRenderer.invoke('log:getState'),
   logIncidentContext: args => ipcRenderer.invoke('log:incidentContext', args),
+  logIde: text => typeof text === 'string' && text.length <= 64 * 1024
+    ? ipcRenderer.invoke('log:ide', text) : Promise.resolve({ ok: false }),
+  onLogIde: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('log:ide', listener);
+    return () => ipcRenderer.off('log:ide', listener);
+  },
   onLogCaptureState: callback => {
     const listener = safeListener(callback); ipcRenderer.on('log:capture-state', listener);
     return () => ipcRenderer.off('log:capture-state', listener);
@@ -383,6 +473,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('log:appendBatch', listener);
   },
   mcpGetInfo: () => ipcRenderer.invoke('mcp:getInfo'),
+  mcpOpenSettings: () => ipcRenderer.invoke('mcp:openSettings'),
+  onMcpSettingsRequested: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('mcp:settingsRequested',listener);
+    return () => ipcRenderer.removeListener('mcp:settingsRequested',listener);
+  },
   mcpStart: () => ipcRenderer.invoke('mcp:start'),
   mcpStop: () => ipcRenderer.invoke('mcp:stop'),
   logAnalyzerOpen: (context) => ipcRenderer.invoke('logAnalyzer:open', context),
@@ -422,6 +518,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiWorkspaceSources: (args) => ipcRenderer.invoke('ai-workspace:sources', args),
   aiWorkspacePlan: args => ipcRenderer.invoke('ai-workspace:plan', args),
   aiWorkspaceCollect: args => ipcRenderer.invoke('ai-workspace:collect', args),
+  aiWorkspaceMaterialPart: args => ipcRenderer.invoke('ai-workspace:materialPart', args),
   aiWorkspaceRefreshPreview: args => ipcRenderer.invoke('ai-workspace:refreshPreview', args),
   aiWorkspaceAnalyze: args => ipcRenderer.invoke('ai-workspace:analyze', args),
   aiWorkspaceGenerateTask: args => ipcRenderer.invoke('ai-workspace:generateTask', args),
@@ -429,6 +526,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiWorkspaceCancel: args => ipcRenderer.invoke('ai-workspace:cancel', args),
   aiWorkspaceClose: args => ipcRenderer.invoke('ai-workspace:close', args),
   aiWorkspaceHistoryList: () => ipcRenderer.invoke('ai-workspace:historyList', {}),
+  aiWorkspaceResumeList: () => ipcRenderer.invoke('ai-workspace:resumeList', {}),
+  aiWorkspaceResumeLoad: args => ipcRenderer.invoke('ai-workspace:resumeLoad', args),
+  aiWorkspaceResumeDiscard: args => ipcRenderer.invoke('ai-workspace:resumeDiscard', args),
+  aiWorkspaceKnowledgeImport: () => ipcRenderer.invoke('ai-workspace:knowledgeImport', {}),
+  aiWorkspaceKnowledgeExport: args => ipcRenderer.invoke('ai-workspace:knowledgeExport', args),
+  aiWorkspaceKnowledgeMatches: args => ipcRenderer.invoke('ai-workspace:knowledgeMatches', args),
+  aiReviewList: () => ipcRenderer.invoke('ai-review:list'),
+  aiReviewOpen: args => ipcRenderer.invoke('ai-review:open', args),
+  aiReviewSave: args => ipcRenderer.invoke('ai-review:save', args),
+  aiReviewRemove: args => ipcRenderer.invoke('ai-review:remove', args),
+  aiReviewJump: args => ipcRenderer.invoke('ai-review:jump', args),
+  aiReviewTake: () => ipcRenderer.invoke('ai-review:take'),
+  onAiReviewAvailable: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('ai-review:available', listener);
+    return () => ipcRenderer.removeListener('ai-review:available', listener);
+  },
   aiWorkspaceHistoryLoad: args => ipcRenderer.invoke('ai-workspace:historyLoad', args),
   aiWorkspaceHistorySave: args => ipcRenderer.invoke('ai-workspace:historySave', args),
   aiWorkspaceHistoryDelete: args => ipcRenderer.invoke('ai-workspace:historyDelete', args),
@@ -436,6 +550,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiWorkspaceHistoryExport: args => ipcRenderer.invoke('ai-workspace:historyExport', args),
   aiWorkspaceComparisonPreview: args => ipcRenderer.invoke('ai-workspace:comparisonPreview', args),
   aiWorkspaceCasebookList: args => ipcRenderer.invoke('ai-workspace:casebookList', args),
+  aiWorkspaceKnowledgeTeam: args => ipcRenderer.invoke('ai-workspace:knowledgeTeam', args),
   aiWorkspaceCasebookSave: args => ipcRenderer.invoke('ai-workspace:casebookSave', args),
   aiWorkspaceCasebookLoad: args => ipcRenderer.invoke('ai-workspace:casebookLoad', args),
   aiWorkspaceCasebookUpdate: args => ipcRenderer.invoke('ai-workspace:casebookUpdate', args),
@@ -449,6 +564,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worksetList: () => ipcRenderer.invoke('worksets:list'),
   worksetSave: args => ipcRenderer.invoke('worksets:save', args),
   worksetRemove: args => ipcRenderer.invoke('worksets:remove', args),
+  worksetRecover: item => ipcRenderer.invoke('worksets:recover',item),
   worksetRemember: args => ipcRenderer.invoke('worksets:remember', args),
   testStationsList: () => ipcRenderer.invoke('workbench:test-stations:list'),
   testStationsSave: payload => ipcRenderer.invoke('workbench:test-stations:save', payload),
@@ -461,6 +577,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onAiWorkspaceMaterialBudget: callback => {
     const listener = safeListener(callback); ipcRenderer.on('ai-workspace:materialBudget', listener);
     return () => ipcRenderer.off('ai-workspace:materialBudget', listener);
+  },
+  onAiWorkspaceStream: callback => {
+    const listener = safeListener(callback); ipcRenderer.on('ai-workspace:stream', listener);
+    return () => ipcRenderer.off('ai-workspace:stream', listener);
+  },
+  onAiWorkspaceProgress: callback => {
+    const listener = safeListener(callback); ipcRenderer.on('ai-workspace:progress', listener);
+    return () => ipcRenderer.off('ai-workspace:progress', listener);
   },
   aiOutboundSource: () => ipcRenderer.invoke('ai-outbound:source').then(projectAiSource),
   onAiOutboundSourceChanged: callback => {
@@ -592,6 +716,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   perfSnapshot: (args) => ipcRenderer.invoke('perf:snapshot', args),
   perfHistory: (args) => ipcRenderer.invoke('perf:history', args),
   perfState: (args) => ipcRenderer.invoke('perf:state', args),
+  perfTrace: args => ipcRenderer.invoke('perf:trace', args),
   perfExport: (args) => ipcRenderer.invoke('perf:export', args),
   perfReport: (args) => ipcRenderer.invoke('perf:report', args),
   perfReportState: (args) => ipcRenderer.invoke('perf:reportState', args),
@@ -652,12 +777,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   taskStressImport: (args) => ipcRenderer.invoke('task-center:stress:import', args),
   taskStressExport: (args) => ipcRenderer.invoke('task-center:stress:export', args),
   taskStressExcel: taskId => ipcRenderer.invoke('task-center:stress:xlsx', {taskId}),
-  taskStressCompare: (beforeId,afterId) => ipcRenderer.invoke('task-center:stress:compare', {beforeId,afterId}),
+  taskStressCompare: (beforeId,afterId,firmwareOnly) => ipcRenderer.invoke('task-center:stress:compare', {beforeId,afterId,firmwareOnly:firmwareOnly===true}),
   taskStressUiSnapshot: (args) => ipcRenderer.invoke('task-center:stress:uiSnapshot', args),
   taskAiTargetSelect: args => ipcRenderer.invoke('task-center:ai-target:select', args),
   taskAiTargetsHandoff: args => ipcRenderer.invoke('task-center:ai-target:handoff', args),
   taskRerunPreview: args => ipcRenderer.invoke('task-center:rerun:preview', args),
   taskRoundReview: args => ipcRenderer.invoke('task-center:round:review', args),
+  taskQualityReport: args => ipcRenderer.invoke('task-center:quality:report', args),
+  taskQualityPortfolio: args => ipcRenderer.invoke('task-center:quality:portfolio', args),
+  taskFirmwareBisect: args => ipcRenderer.invoke('task-center:quality:bisect', args),
+  taskQualitySave: args => ipcRenderer.invoke('task-center:quality:save', args),
+  taskQualityExport: reportRef => ipcRenderer.invoke('task-center:quality:export', {reportRef}),
   taskProtocolDraft: args => ipcRenderer.invoke('task-center:rerun:protocol-draft', args),
   taskRerunFailed: args => ipcRenderer.invoke('task-center:rerun:failed', args),
   taskStressRecordAction: (args) => ipcRenderer.invoke('task-center:stress:recordAction', args),
@@ -671,6 +801,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   taskPreparedDraft: () => ipcRenderer.invoke('task-center:prepared-draft'),
   taskHistoryClear: () => ipcRenderer.invoke('task-center:history:clear'),
   taskState: () => ipcRenderer.invoke('task-center:state'),
+  stationQueueRead: () => ipcRenderer.invoke('station-queue:read'),
+  stationQueueReserve: args => ipcRenderer.invoke('station-queue:reserve', args),
+  stationQueueCancel: args => ipcRenderer.invoke('station-queue:cancel', args),
+  stationQueueApprove: args => ipcRenderer.invoke('station-queue:approve', args),
+  stationQueueReconcile: args => ipcRenderer.invoke('station-queue:reconcile', args),
+  stationQueueDispatch: args => ipcRenderer.invoke('station-queue:dispatch', args),
+  onStationQueueChanged: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('station-queue:changed',listener);
+    return () => ipcRenderer.off('station-queue:changed',listener);
+  },
+  taskReviewSelection: id => ipcRenderer.send('task-center:review-selection',id),
   taskObserve: active => ipcRenderer.invoke('task-center:observe', active),
   taskActivityState: () => ipcRenderer.invoke('task-center:activity-state'),
   onTaskActivityUpdate: callback => {
@@ -695,8 +837,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   artifactOpenEvidencePackage: () => ipcRenderer.invoke('artifacts:openEvidencePackage'),
   artifactReadEvidencePackage: args => ipcRenderer.invoke('artifacts:readEvidencePackage', args),
   artifactCloseEvidencePackage: args => ipcRenderer.invoke('artifacts:closeEvidencePackage', args),
+  artifactField: args => ipcRenderer.invoke('artifacts:field',args),
   // Quality center: regression baselines and difference reports
-  regressionListBaselines: () => ipcRenderer.invoke('regression:listBaselines'),
+  regressionListBaselines: args => ipcRenderer.invoke('regression:listBaselines',args),
+  regressionCancelBaselines: requestId => ipcRenderer.invoke('regression:cancelBaselines',requestId),
   regressionCaptureBaseline: (args) => ipcRenderer.invoke('regression:captureBaseline', args),
   regressionDeleteBaseline: (args) => ipcRenderer.invoke('regression:deleteBaseline', args),
   regressionRun: (args) => ipcRenderer.invoke('regression:run', args),
@@ -714,6 +858,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('workbench:activity', listener);
   },
   reproductionList: () => ipcRenderer.invoke('reproduction:list'),
+  labControl: (action,payload) => ipcRenderer.invoke('lab:control',action,payload),
+  engineeringAction: (action,payload) => ipcRenderer.invoke('engineering:action',action,payload),
   reproductionSources: () => ipcRenderer.invoke('reproduction:sources'),
   reproductionStart: args => ipcRenderer.invoke('reproduction:start', args),
   reproductionMark: args => ipcRenderer.invoke('reproduction:mark', args),
@@ -721,11 +867,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reproductionRetrySave: args => ipcRenderer.invoke('reproduction:retrySave', args),
   reproductionOpen: args => ipcRenderer.invoke('reproduction:open', args),
   reproductionRead: args => ipcRenderer.invoke('reproduction:read', args),
+  reproductionReview: id => ipcRenderer.invoke('reproduction:review', {id}),
   reproductionAnalyze: args => ipcRenderer.invoke('reproduction:analyze', args),
   reproductionExport: args => ipcRenderer.invoke('reproduction:export', args),
   reproductionAutoState: () => ipcRenderer.invoke('reproduction:autoState'),
   reproductionAutoStart: args => ipcRenderer.invoke('reproduction:autoStart', args),
   reproductionAutoStop: () => ipcRenderer.invoke('reproduction:autoStop'),
+  flightState: () => ipcRenderer.invoke('reproduction:flightState'),
+  flightStart: args => ipcRenderer.invoke('reproduction:flightStart',args),
+  flightStop: () => ipcRenderer.invoke('reproduction:flightStop'),
+  flightDisplay: args => ipcRenderer.invoke('reproduction:flightDisplay',args),
+  flightRead: id => ipcRenderer.invoke('reproduction:flightRead',{id}),
+  flightExport: id => ipcRenderer.invoke('reproduction:flightExport',{id}),
   onReproductionUpdate: callback => {
     const listener = safeListener(callback);
     ipcRenderer.on('reproduction:update', listener);

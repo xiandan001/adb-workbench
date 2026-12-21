@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { Copy } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import SelectMenu from './SelectMenu.jsx';
+import './WorkbenchTabs.css';
 
 const configFor = (tab, url) => {
   if (tab === 'claude') return `claude mcp add --transport http android-log-analyzer ${url}`;
@@ -9,19 +10,18 @@ const configFor = (tab, url) => {
   return JSON.stringify({ mcpServers: { 'Android Log Analyzer MCP': { url } } }, null, 2);
 };
 
-export default function LogMcpGuidance({ port, running, isDark, configTab, onConfigTab }) {
+export default function LogMcpGuidance({ port, running, isDark, configTab, onConfigTab, scopes, tools }) {
   useLocale();
   const [copyStatus, setCopyStatus] = useState(null);
-  const [scope, setScope] = useState('all');
+  const [scope, setScope] = useState('review');
   const scopeId = useId();
-  const url = `http://127.0.0.1:${port}/mcp${scope === 'all' ? '' : `?scope=${scope}`}`;
+  const url = `http://127.0.0.1:${port}/mcp?scope=${scope}`;
   const config = configFor(configTab, url);
   const configTabs = [{ id: 'trae', label: tr('Trae / Cursor 配置') }, { id: 'claude', label: 'Claude Code' }, { id: 'codex', label: 'Codex' }];
-  const button = 'inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-current/20 px-2 py-1 text-xs hover:bg-current/[.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
   const accent = isDark ? 'text-cyan-300' : 'text-cyan-700';
   function copyButton(key, value, label, accessibleLabel = label) {
     const copyText = copyStatus?.key === key ? (copyStatus.ok ? tr('已复制') : tr('复制失败')) : label;
-    return <button type="button" className={`${button} ${accent}`} aria-label={accessibleLabel} onClick={async () => {
+    return <button type="button" className="wb-btn wb-compact" aria-label={accessibleLabel} onClick={async () => {
       try {
         await navigator.clipboard.writeText(value);
         setCopyStatus({ key, ok: true });
@@ -44,7 +44,13 @@ export default function LogMcpGuidance({ port, running, isDark, configTab, onCon
     ['firmware', tr('固件刷机'), 'firmware_status', tr('读取 RK、MTK 的预检和进度，以及工位上可用的刷机方案。不启动任务；完整工具范围仅支持查询刷机状态。'),
       tr('只调用一次 firmware_status({})，说明 RK 和 MTK 各自的准备情况、当前阶段和下一步。只读状态，不轮询、不开始刷机；写入完成不等于已验证开机。')],
   ];
-  const visibleTopics = topics.filter(([id]) => scope === 'all' || id === scope);
+  const visibleTopics = topics.filter(([id]) => scope === 'full' || id === scope);
+  if (scope === 'review' || scope === 'full') visibleTopics.unshift([
+    'review', tr('一次复核本次问题'), 'workbench_review',
+    tr('只读留存的测试、面板、离线证据或日志摘要。指定来源与轮次；有多个候选时先澄清。'),
+    tr('只调用一次 workbench_review({"area":"run","round":37})，解释失败步骤、期望与实测。ACK 不当作最终回包。缺证或多个候选就停下询问，不查其他来源，不操作设备。'),
+  ]);
+  const visibleTools = tools.filter(tool => scopes[scope]?.includes(tool.name));
   if (scope === 'firmware') visibleTopics.push(
     ['firmware-prepare', tr('按路径准备固件草案'), 'firmware_prepare',
       tr('支持本机固件目录或入口文件；只预检和计算摘要，不登记、不刷机。按已读字节显示进度，未变化的固件可复用本次服务近期生成的草案摘要。MTK 格式化后下载会清除设备数据，需管理员批准并逐次确认。'),
@@ -61,16 +67,23 @@ export default function LogMcpGuidance({ port, running, isDark, configTab, onCon
           {running ? tr('服务运行中') : tr('未启用')}
         </span>
       </div>
-      {!running && <p className="text-xs leading-5">{tr('先在 AI 日志助手的设置里开启 MCP，再配置客户端。')}</p>}
+      {!running && <p className="text-xs leading-5">{tr('服务未启用。查看或复制配置不会启动服务。')}</p>}
       <p className="text-xs leading-5 opacity-80">{tr('客户端只配置这个本机地址，无需密钥或配对。开启服务后，本机客户端可读取留存的测试报文或当前打开的证据；外部 Agent 可能使用云模型。')}</p>
       <div className="space-y-2 border-t border-current/10 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
           <label htmlFor={scopeId}>{tr('工具范围')}</label>
           <SelectMenu compact id={scopeId} ariaLabel={tr('工具范围')} accent="cyan" isDark={isDark} className="w-52 max-w-full"
             value={scope} onChange={value => { setScope(value); setCopyStatus(null); }}
-            options={[{value:'all', label:tr('完整工具')}, ...topics.map(([value, label]) => ({ value, label }))]} />
+            options={[{value:'review', label:tr('只读复核（推荐）')}, ...topics.map(([value, label]) => ({ value, label })), {value:'full', label:tr('完整工具')}]} />
         </div>
         <p className="text-xs leading-5 opacity-80">{tr('只做一类任务时，选择对应范围以减少 Agent 看到的工具。替换客户端原有地址，不要同时保留完整配置；修改后重新连接。')}</p>
+        <p className="text-xs leading-5 text-amber-600">{tr('旧地址 /mcp 仍使用完整工具。范围仅限制对应地址与会话，不是本机访问凭据。刷机需要单独的固件范围。')}</p>
+        <details className="rounded-lg bg-current/[.04] px-3 py-2 text-xs">
+          <summary className="cursor-pointer font-medium">{tr('可见数据与工具（{0}）',{0:visibleTools.length})}</summary>
+          <dl className="mt-2 max-h-64 space-y-2 overflow-auto break-words leading-5">
+            {visibleTools.map(tool => <div key={tool.name}><dt className={'font-mono '+accent}>{tool.name}</dt><dd>{tool.description}</dd></div>)}
+          </dl>
+        </details>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <code className={`select-all break-all text-sm ${accent}`}>{url}</code>
           {copyButton('url', url, tr('复制地址'))}
@@ -78,10 +91,9 @@ export default function LogMcpGuidance({ port, running, isDark, configTab, onCon
       </div>
       <div className="space-y-2 border-t border-current/10 pt-3">
         <h4 className="text-xs font-semibold">{tr('配置方法')}</h4>
-        <div className="flex flex-wrap gap-1 rounded-lg bg-current/[.05] p-1" aria-label={tr('配置方法')}>
+        <div className="workbench-tabs" data-dark={isDark} role="group" aria-label={tr('配置方法')}>
           {configTabs.map(tab => <button type="button" key={tab.id} aria-pressed={configTab === tab.id}
-            onClick={() => { onConfigTab(tab.id); setCopyStatus(null); }}
-            className={`flex-1 rounded-md px-2 py-1.5 text-xs ${configTab === tab.id ? `bg-current/[.08] font-semibold ${accent}` : 'hover:bg-current/[.06]'}`}>{tab.label}</button>)}
+            onClick={() => { onConfigTab(tab.id); setCopyStatus(null); }}>{tab.label}</button>)}
         </div>
         <p className="text-xs leading-5 opacity-80">{configTab === 'codex' ? tr('配置文件：~/.codex/config.toml')
           : configTab === 'claude' ? tr('在终端执行下面的命令。') : tr('把下面的条目加到客户端的 MCP 配置。')}</p>

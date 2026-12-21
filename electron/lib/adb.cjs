@@ -14,7 +14,7 @@ const { recordMedia } = require('./device-media.cjs');
 const { isHarmonyDevice, unsupportedDeviceOperation } = require('./device-platform.cjs');
 const applicationLog = require('./application-log.cjs');
 const { createMirrorDiagnostics } = require('./mirror-diagnostics.cjs');
-const { assertDeviceDiscoveryConfirmed } = require('./device-registry.cjs');
+const { assertDeviceDiscoveryConfirmed, resolveDeviceRef, onConnectionChange } = require('./device-registry.cjs');
 
 // 终端 shell 执行：记录运行中的进程，支持主动中断
 // key: requestId, value: { proc, deviceId, timer, settle }
@@ -52,32 +52,15 @@ function buildScrcpyArgs(deviceId, settings, extraArgs = []) {
   return args.concat(extraArgs);
 }
 
-function quoteWindowsCommandArg(value) {
-  const text = String(value);
-  return `"${text.replace(/"/g, '""')}"`;
-}
-
 function buildScrcpySpawn(scrcpyPath, args) {
-  if (process.platform !== 'win32') {
-    return {
-      command: scrcpyPath,
-      args,
-      options: {
-        cwd: path.dirname(scrcpyPath),
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe']
-      }
-    };
-  }
-
-  const commandLine = ['call', quoteWindowsCommandArg(scrcpyPath), ...args.map(quoteWindowsCommandArg)].join(' ');
+  // Own the actual video process. A command interpreter can exit while the
+  // player is still alive, breaking both readiness and cancellation.
   return {
-    command: process.env.ComSpec || 'cmd.exe',
-    args: ['/d', '/c', commandLine],
+    command: scrcpyPath,
+    args,
     options: {
       cwd: path.dirname(scrcpyPath),
-      windowsHide: true,
-      windowsVerbatimArguments: true,
+      ...(process.platform === 'win32' ? {windowsHide:true} : {detached:true}),
       stdio: ['ignore', 'pipe', 'pipe']
     }
   };
@@ -142,17 +125,13 @@ function probeScrcpyAudio(deviceId, scrcpyPath, args, options = {}) {
 function startScrcpyProcess(deviceId, scrcpyPath, args, options = {}) {
   const { retryWithoutAudio = true, retriedWithoutAudio = false, mirrorNumber = ++scrcpyMirrorSequence, attemptNumber = 1 } = options;
   return new Promise((resolve, reject) => {
-    let settled = false, ended = false, stoppingForAudio = false, reportedReady = false;
+    let settled = false, ended = false, retrying = false, reportedReady = false;
     let startupTimer = null, readyTimer = null, flags = { audioStartupFailure: false, videoReady: false };
     const monitor = createMirrorDiagnostics({ transport: 'adb', mirrorNumber, attemptNumber, phase: 'launch',
       audioMode: args.includes('--no-audio') ? 'disabled' : 'default', record: row => { applicationLog.record(row); options.onDiagnostic?.(row); } });
     monitor.event('opening');
     const scrcpySpawn = buildScrcpySpawn(scrcpyPath, args);
     let proc;
-    try { options.assertCurrent?.(); proc = spawn(scrcpySpawn.command, scrcpySpawn.args, scrcpySpawn.options); }
-    catch { monitor.finish('failure', { reason: 'SPAWN_FAILED' }); reject(new Error(tr('Scrcpy 启动失败，请导出应用日志。'))); return; }
-    try { applicationLog.observeToolProcess?.(proc, { tool: 'scrcpy', operation: 'mirror', stdout: 'text', stderr: 'text', mirrorNumber, attemptNumber }); }
-    catch { /* Optional capture cannot change playback. */ }
     const clearStartup = () => { clearTimeout(startupTimer); clearTimeout(readyTimer); };
     const unref = () => { proc.stdout?.resume(); proc.stderr?.resume(); proc.stdout?.unref?.(); proc.stderr?.unref?.(); proc.unref?.(); };
     const detach = () => {
@@ -161,45 +140,79 @@ function startScrcpyProcess(deviceId, scrcpyPath, args, options = {}) {
       proc.removeListener('error', handleError); proc.removeListener('close', handleClose); proc.removeListener('spawn', handleSpawn);
       monitor.dispose(); unref();
     };
-    const settle = callback => { if (settled) return; settled = true; clearStartup(); unref(); callback(); };
-    const retryNoAudio = () => {
-      try { options.assertCurrent?.(); options.onAudioFallback?.(attemptNumber); } catch (error) { reject(error); return; }
-      stoppingForAudio = true; scrcpyAudioModeCache.set(deviceId, 'no-audio');
-      const noAudioArgs = args.includes('--no-audio') ? args : args.concat('--no-audio');
-      stopScrcpyStartupProcess(proc).then(() => startScrcpyProcess(deviceId, scrcpyPath, noAudioArgs, {
-        retryWithoutAudio: false, retriedWithoutAudio: true, mirrorNumber, attemptNumber: attemptNumber + 1,
-        onDiagnostic: options.onDiagnostic, assertCurrent: options.assertCurrent, onAudioFallback: options.onAudioFallback
+    const settle = callback => { if (settled) return; settled = true; clearStartup(); if (proc) unref(); callback(); };
+    // Reserve attempt 2 before the old process can publish a terminal state.
+    // Profile recovery and audio downgrade share the same single retry.
+    const retryStartup = audioFailed => {
+      if (retrying || flags.deviceUnavailable || (settled && reportedReady)) return false;
+      if (!options.onGlobalFallback && !(audioFailed && retryWithoutAudio && !settled)) return false;
+      retrying = true;
+      settled = true;
+      clearStartup();
+      let nextArgs;
+      try {
+        options.assertCurrent?.();
+        if (options.onGlobalFallback) nextArgs = options.onGlobalFallback(attemptNumber, audioFailed);
+        else {
+          options.onAudioFallback?.(attemptNumber);
+          nextArgs = args;
+        }
+      } catch (error) { reject(error); return false; }
+      if (audioFailed) {
+        scrcpyAudioModeCache.set(deviceId, 'no-audio');
+        if (!nextArgs.includes('--no-audio')) nextArgs = nextArgs.concat('--no-audio');
+      }
+      const stopped = ended || !proc ? Promise.resolve() : stopScrcpyStartupProcess(proc);
+      stopped.then(() => startScrcpyProcess(deviceId, scrcpyPath, nextArgs, {
+        retryWithoutAudio: false, retriedWithoutAudio: audioFailed, mirrorNumber, attemptNumber: attemptNumber + 1,
+        onDiagnostic: options.onDiagnostic, assertCurrent: options.assertCurrent, bindProcess: options.bindProcess
       })).then(resolve, reject);
+      return true;
     };
     const resolveStarted = ready => {
       if (settled || ended) return;
       if (proc.exitCode != null || proc.signalCode != null) { handleClose(proc.exitCode, proc.signalCode); return; }
-      if (ready) { reportedReady = true; monitor.event('ready', { phase: 'streaming', readiness: 'texture' }); }
-      else monitor.event('startup-unconfirmed', { phase: 'awaiting-first-frame', readiness: 'process-grace', reason: 'STARTUP_UNCONFIRMED' });
+      if (!ready) monitor.event('startup-unconfirmed', { phase: 'awaiting-first-frame', readiness: 'process-grace', reason: 'STARTUP_UNCONFIRMED' });
       settle(() => resolve({ success: true, ready,
         message: !ready ? tr('Scrcpy 进程已启动，尚未确认画面。') : retriedWithoutAudio ? tr('Scrcpy 已使用无音频模式启动') : tr('Scrcpy 已启动') }));
     };
     function handleOutput(data, channel) {
       flags = monitor.output(data, channel);
-      if (ended) return;
-      if (settled) { if (!reportedReady && flags.videoReady && !stoppingForAudio) { reportedReady = true; monitor.event('ready', { phase: 'streaming', readiness: 'texture' }); } return; }
-      if (retryWithoutAudio && flags.audioStartupFailure) { settle(retryNoAudio); return; }
-      if (flags.videoReady && !readyTimer) readyTimer = setTimeout(() => resolveStarted(true), SCRCPY_READY_GRACE_MS);
+      if (ended || retrying) return;
+      if (!settled && retryWithoutAudio && flags.audioStartupFailure && retryStartup(true)) return;
+      if (!flags.videoReady || reportedReady) return;
+      reportedReady = true;
+      clearTimeout(startupTimer);
+      monitor.event('ready', { phase: 'streaming', readiness: 'texture', reason: 'NONE' });
+      if (settled) return;
+      // The audio fallback window must not delay video readiness in the UI.
+      if (retryWithoutAudio || options.onGlobalFallback) readyTimer = setTimeout(() => resolveStarted(true), SCRCPY_READY_GRACE_MS);
+      else resolveStarted(true);
     }
     function handleError() {
-      monitor.finish('failure', { reason: settled ? 'TRANSPORT' : 'SPAWN_FAILED' });
+      const reason = settled ? 'TRANSPORT' : 'SPAWN_FAILED';
+      retryStartup(false);
+      monitor.finish('failure', { reason });
       settle(() => reject(new Error(tr('Scrcpy 启动失败，请导出应用日志。'))));
     }
     function handleClose(code, signal) {
       if (ended) return; ended = true;
-      monitor.finish('exit', { exitCode: code, signal, ...(stoppingForAudio ? { reason: 'AUDIO_CAPTURE' } : !settled ? { reason: 'EARLY_EXIT' } : code === 0 ? { reason: 'CLEAN_EXIT' } : {}) });
+      const clean = code === 0 && !signal && (settled || reportedReady);
+      const early = !settled;
+      if (!clean) retryStartup(flags.audioStartupFailure && retryWithoutAudio);
+      monitor.finish('exit', { exitCode: code, signal, ...(retrying && flags.audioStartupFailure ? { reason: 'AUDIO_CAPTURE' } : clean ? { reason: 'CLEAN_EXIT' } : early ? { reason: 'EARLY_EXIT' } : {}) });
       detach();
       if (settled) return;
-      if (retryWithoutAudio && flags.audioStartupFailure) { settle(retryNoAudio); return; }
+      if (clean) { settle(() => resolve({ success: true, ready: true, closed: true })); return; }
       settle(() => reject(new Error(tr('Scrcpy 在画面确认前已退出（{0}），请导出应用日志。', { 0: code ?? signal ?? tr('未知') }))));
     }
     const handleStdout = data => handleOutput(data, 'stdout'), handleStderr = data => handleOutput(data, 'stderr');
     const handleSpawn = () => { monitor.event('spawn'); monitor.event('startup-check', { phase: 'awaiting-first-frame' }); };
+    try { options.assertCurrent?.(); proc = spawn(scrcpySpawn.command, scrcpySpawn.args, scrcpySpawn.options); }
+    catch { handleError(); return; }
+    options.bindProcess?.(proc);
+    try { applicationLog.observeToolProcess?.(proc, { tool: 'scrcpy', operation: 'mirror', stdout: 'text', stderr: 'text', mirrorNumber, attemptNumber }); }
+    catch { /* Optional capture cannot change playback. */ }
     proc.stdout?.on('data', handleStdout); proc.stderr?.on('data', handleStderr);
     proc.on('error', handleError); proc.on('close', handleClose); proc.on('spawn', handleSpawn);
     startupTimer = setTimeout(() => resolveStarted(false), SCRCPY_STARTUP_WATCH_MS);
@@ -308,13 +321,13 @@ async function fillMissingDeviceModels(devices) {
 
 // 应用退出时清理所有未结束的终端 shell 进程
 function stopAllShellProcs() {
-  if (shellProcs.size === 0) return;
   for (const [, entry] of shellProcs) {
     if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
     try { if (!entry.proc.killed) entry.proc.kill(); } catch (e) {}
     if (typeof entry.settle === 'function') entry.settle('cancelled');
   }
   shellProcs.clear();
+  return require('./device-exec.cjs').shutdown();
 }
 
 function register(ipcMain, mirrorWorkflow = null) {
@@ -328,12 +341,46 @@ function register(ipcMain, mirrorWorkflow = null) {
     const mainWindow = Number.isSafeInteger(requestId) && requestId > 0 && require('./app-context.cjs').getMainWindow();
     const progressive = mainWindow && requestingFrame
       && event.sender === mainWindow.webContents && requestingFrame === mainWindow.webContents.mainFrame;
+    let latest;
     try {
-      const view = (snapshot, devices = snapshot.devices) => ({ devices, channels: snapshot.channels,
+      let probe, routes, identity, identitySource, identitySettled = false;
+      const view = (snapshot, devices = snapshot.devices) => ({ devices:probe ? probe.project(devices) : devices, channels: snapshot.channels,
+        ...(identitySettled && { identitySettled:true }),
         ...(snapshot.issues?.adb && { adbIssue: snapshot.issues.adb }) });
-      const result = await require('./device-discovery.cjs').discoverDevices({}, progressive ? snapshot => {
-        try { requestingFrame.send('adb:devicesProgress', requestId, view(snapshot)); }
+      const publish = () => {
+        try {
+          if (latest && requestingFrame === mainWindow.webContents.mainFrame) {
+            requestingFrame.send('adb:devicesProgress', requestId, view(latest));
+          }
+        }
         catch { /* The requesting frame can close before probing completes. */ }
+      };
+      // Android can be ready long before HDC or missing model names. Start
+      // verification on its first inventory and share it with the final read.
+      const startIdentity = snapshot => {
+        if (snapshot.channels.adb!=='ready') return;
+        const source = snapshot.devices.find(row=>row.serverSession);
+        if (!source || source===identitySource) return;
+        identitySource = source;
+        identitySettled = false;
+        probe ||= require('./device-channel-link.cjs').channelProbe();
+        const rows = snapshot.devices;
+        const fresh = probe.project(rows).some(row=>row.status==='device' && row.serverSession && row.transportId && !row.proof);
+        routes = rows.some(row=>row.connectionType==='unknown')
+          ? probe.readRoutes(rows).then(changed=>{ if (changed && identitySource===source) publish(); }, () => {}) : undefined;
+        identity = probe.read(rows).then(() => {
+          if (identitySource!==source || !fresh) return;
+          identitySettled = true;
+          publish();
+        });
+      };
+      const result = await require('./device-discovery.cjs').discoverDevices({}, progressive ? snapshot => {
+        latest = snapshot;
+        if (snapshot.devices.some(row=>row.serverSession)) {
+          probe ||= require('./device-channel-link.cjs').channelProbe();
+        }
+        publish();
+        startIdentity(snapshot);
       } : undefined, Boolean(progressive && manual === true), (errorCode, durationMs) => {
         try {
           require('./feedback.cjs').record({ module:'ipc', operation:'ipc', level:'warn', channel:'adb:getDevices',
@@ -342,11 +389,29 @@ function register(ipcMain, mirrorWorkflow = null) {
       });
       if (!result.available && !progressive) throw new Error(tr('无法读取设备列表，请运行环境自检。'));
       require('./performance-monitor.cjs').syncDeviceConnections(result.devices);
-      const devices = await fillMissingDeviceModels(result.devices);
+      const models = fillMissingDeviceModels(result.devices);
+      if (progressive && result.channels.adb==='ready' && result.devices.some(row=>row.serverSession)) {
+        latest = result;
+        startIdentity(result);
+        // The inventory is already visible. Allow one identity read for
+        // reconnects and possible USB + Wi-Fi pairs before the next 5 s poll.
+        const reconnect = result.devices.some(row => row.previousChannel) &&
+          probe.project(result.devices).some(row => row.verifyingConnection);
+        const pair = result.devices.some(row => row.connectionType === 'tcp' && row.status === 'device') &&
+          result.devices.some(row => row.transport === 'adb' && row.connectionType !== 'tcp' && row.status === 'device');
+        let timer;
+        try { await Promise.race([identity,new Promise(resolve=>{ timer=setTimeout(resolve,reconnect || pair ? 2300 : 350); })]); }
+        finally { clearTimeout(timer); }
+      }
+      // Keep the progress listener alive for the bounded Windows transport
+      // snapshot, even when the cold-start identity budget expires first.
+      const [devices] = await Promise.all([models, routes]);
       return progressive ? view(result, devices) : devices;
     } catch (error) {
       console.error('ADB error:', error);
       throw new Error(tr('无法读取设备列表，请运行环境自检。'));
+    } finally {
+      latest = null;
     }
   });
 
@@ -354,9 +419,20 @@ function register(ipcMain, mirrorWorkflow = null) {
     let prepared;
     try {
       assertDeviceDiscoveryConfirmed(deviceId);
+      if (options?.binding) resolveDeviceRef(deviceId,{deviceRef:options.binding,requireBinding:true});
       prepared = mirrorWorkflow ? await mirrorWorkflow.prepare(event, deviceId, settings, options) : { settings };
       if (prepared.alreadyActive) return { success: true, alreadyActive: true, message: tr('此设备的投屏会话仍在运行，请先核对现有窗口。') };
       const observe = mirrorWorkflow ? row => mirrorWorkflow.observe(prepared.ticket, row) : undefined;
+      const bindProcess = proc => {
+        mirrorWorkflow?.bindStop?.(prepared.ticket, () => proc.exitCode == null && proc.signalCode == null && proc.kill());
+        const off = onConnectionChange(ref => {
+          if (ref.id !== deviceId) return;
+          off();
+          scrcpyAudioModeCache.delete(deviceId);
+          void stopScrcpyStartupProcess(proc);
+        });
+        proc.once('close',off);
+      };
       const assertCurrent = () => {
         assertDeviceDiscoveryConfirmed(deviceId);
         if (mirrorWorkflow) mirrorWorkflow.guard(prepared.ticket);
@@ -376,27 +452,24 @@ function register(ipcMain, mirrorWorkflow = null) {
 
       const args = buildScrcpyArgs(deviceId, prepared.settings);
       const mirrorNumber = ++scrcpyMirrorSequence;
-      const audioMode = prepared.audioMode === 'disabled' ? 'no-audio' : prepared.audioMode === 'default' ? 'normal' : scrcpyAudioModeCache.get(deviceId);
-      if (audioMode === 'no-audio') {
-        return await startScrcpyProcess(deviceId, scrcpyPath, args.concat('--no-audio'), {
-          retryWithoutAudio: false,
-          retriedWithoutAudio: true, mirrorNumber, onDiagnostic: observe, assertCurrent
-        });
-      }
-
-      if (audioMode !== 'normal') {
+      let audioMode = prepared.audioMode === 'disabled' ? 'no-audio' : prepared.audioMode === 'default' ? 'normal' : scrcpyAudioModeCache.get(deviceId);
+      if (!audioMode) {
         const audioAvailable = await probeScrcpyAudio(deviceId, scrcpyPath, args, { mirrorNumber, onDiagnostic: observe, assertCurrent });
-        assertCurrent?.();
-        scrcpyAudioModeCache.set(deviceId, audioAvailable ? 'normal' : 'no-audio');
-        if (!audioAvailable) {
-          return await startScrcpyProcess(deviceId, scrcpyPath, args.concat('--no-audio'), {
-            retryWithoutAudio: false,
-            retriedWithoutAudio: true, mirrorNumber, onDiagnostic: observe, assertCurrent
-          });
-        }
+        assertCurrent();
+        audioMode = audioAvailable ? 'normal' : 'no-audio';
+        scrcpyAudioModeCache.set(deviceId, audioMode);
       }
 
-      return await startScrcpyProcess(deviceId, scrcpyPath, args, { mirrorNumber, onDiagnostic: observe, assertCurrent, onAudioFallback });
+      const onGlobalFallback = prepared.profileMode === 'remembered' ? (attempt, audioFailed) => {
+        mirrorWorkflow.beginGlobalFallback(prepared.ticket, attempt, audioFailed);
+        scrcpyAudioModeCache.delete(deviceId);
+        return buildScrcpyArgs(deviceId, settings);
+      } : undefined;
+      const noAudio = audioMode === 'no-audio';
+      return await startScrcpyProcess(deviceId, scrcpyPath, noAudio ? args.concat('--no-audio') : args, {
+        retryWithoutAudio: !noAudio, retriedWithoutAudio: noAudio, mirrorNumber,
+        onDiagnostic: observe, assertCurrent, onAudioFallback, onGlobalFallback, bindProcess
+      });
     } catch (error) {
       if (prepared?.ticket) mirrorWorkflow?.fail(prepared.ticket);
       console.error('Scrcpy error:', error);
@@ -406,20 +479,27 @@ function register(ipcMain, mirrorWorkflow = null) {
 
   // Basic device control handlers
   // 用户输入的 command（含 |、>、< 等）整体传给 Android shell 执行
-  ipcMain.handle('adb:shell', async (event, { deviceId, command }) => {
+  ipcMain.handle('adb:shell', async (event, { deviceId, command, binding }) => {
     const requestId = `${deviceId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     try {
-      if (isHarmonyDevice(deviceId)) {
+      const deviceRef = binding && resolveDeviceRef(deviceId, {deviceRef:binding, requireBinding:true});
+      const background = typeof process!=='undefined' && process.type==='browser' && process.platform==='win32' && Boolean(deviceRef?.transportId);
+      if (isHarmonyDevice(deviceId) || background) {
         const abort = new AbortController();
         shellProcs.set(requestId, { deviceId, proc: { kill: () => abort.abort(), get killed() { return abort.signal.aborted; } }, settle: () => abort.abort() });
         try {
-          const result = await runAdb(['-s', deviceId, 'shell', command], { signal: abort.signal, timeoutMs: SHELL_TIMEOUT_MS });
+          const result = await runAdb(['-s', deviceId, 'shell', command], { deviceRef, signal: abort.signal, timeoutMs: SHELL_TIMEOUT_MS,
+            ...(background && {queue:false,background:true}) });
+          if (background && result.cancelled) return {success:false,cancelled:true,error:tr("命令已中断"),output:''};
+          if (background && result.timedOut) return {success:false,
+            error:tr("命令执行超时（{0} 秒），可能进入了交互式 Shell（如 su/sh/top），已自动结束", { 0: SHELL_TIMEOUT_MS / 1000 }),
+            output:String(result.stdout||result.stderr||'').trim()};
           return { success: result.ok, output: String(result.stdout || '').trim(), error: result.error, cancelled: result.cancelled };
         } finally { shellProcs.delete(requestId); }
       }
       const result = await new Promise((resolve) => {
         const proc = spawnAdb(['-s', deviceId, 'shell', command], {
-          encoding: 'utf8'
+          deviceRef, encoding: 'utf8'
         });
         let stdout = '';
         let stderr = '';
@@ -452,6 +532,7 @@ function register(ipcMain, mirrorWorkflow = null) {
         });
       });
 
+      if (deviceRef) resolveDeviceRef(deviceId, {deviceRef, requireBinding:true});
       if (result.status === 'ok') {
         return { success: true, output: result.stdout };
       }
@@ -508,8 +589,9 @@ function register(ipcMain, mirrorWorkflow = null) {
   });
 
   // Reboot device
-  ipcMain.handle('adb:reboot', async (event, { deviceId }) => {
+  ipcMain.handle('adb:reboot', async (event, { deviceId, binding }) => {
     try {
+      if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true});
       if (isHarmonyDevice(deviceId)) {
         const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['target', 'boot'], { timeoutMs: 15000 });
         return result.ok ? { success: true, message: tr('重启请求已发送，设备可能短暂断开。') } : { success: false, error: result.error };
@@ -525,8 +607,9 @@ function register(ipcMain, mirrorWorkflow = null) {
   });
 
   // Reboot to loader mode
-  ipcMain.handle('adb:rebootLoader', async (event, { deviceId }) => {
+  ipcMain.handle('adb:rebootLoader', async (event, { deviceId, binding }) => {
     try {
+      if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true});
       if (isHarmonyDevice(deviceId)) throw unsupportedDeviceOperation('Loader');
       spawnAdb(['-s', deviceId, 'reboot', 'loader'], {
         detached: true,
@@ -538,12 +621,14 @@ function register(ipcMain, mirrorWorkflow = null) {
     }
   });
 
-  ipcMain.handle('adb:unlock', async (event, { deviceId }) => {
+  ipcMain.handle('adb:unlock', async (event, { deviceId, binding }) => {
     try {
+      if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true});
       if (isHarmonyDevice(deviceId)) throw unsupportedDeviceOperation('Unlock');
       const adbCommand = getAndroidToolCommand('adb.exe');
       const fastbootCommand = getAndroidToolCommand('fastboot.exe');
       const unlockPlan = await resolveUnlockPlan(deviceId);
+      if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true});
       const reboot = await runTool(adbCommand, ['-s', deviceId, 'reboot', 'bootloader'], UNLOCK_ADB_REBOOT_TIMEOUT_MS);
       if (!reboot.success) {
         return { success: false, error: tr("进入 bootloader 失败：{0}", { 0: reboot.error }) };
@@ -602,12 +687,8 @@ function register(ipcMain, mirrorWorkflow = null) {
         const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['target', 'mount']);
         return result.ok ? { success: true, message: result.stdout || tr('挂载请求已完成。') } : { success: false, error: result.error };
       }
-      const output = await runAdbText(['-s', deviceId, 'remount']);
-      if (output.includes('remount') || output.includes('succeeded') || output.includes('success')) {
-        return { success: true, message: output || tr("Remount 成功") };
-      } else {
-        return { success: false, error: output || tr("Remount 失败，可能需要先执行 root") };
-      }
+      const result = await runAdb(['-s', deviceId, 'remount']);
+      return require('./adb-remount.cjs').remountResult(result, adbOutput(result));
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -642,13 +723,17 @@ function register(ipcMain, mirrorWorkflow = null) {
   });
 
   // Push APK to device
-  ipcMain.handle('adb:push', async (event, { deviceId, localPath, remotePath }) => {
+  ipcMain.handle('adb:push', async (event, { deviceId, localPath, remotePath, binding }) => {
     try {
+      const deviceRef = binding && resolveDeviceRef(deviceId, {deviceRef:binding,requireBinding:true});
       if (isHarmonyDevice(deviceId)) {
-        const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['file', 'send', localPath, remotePath], { timeoutMs: 120000 });
+        const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['file', 'send', localPath, remotePath], {
+          timeoutMs:120000, assertCurrent:()=>resolveDeviceRef(deviceId,{deviceRef})
+        });
+        if (deviceRef) resolveDeviceRef(deviceId,{deviceRef});
         return result.ok ? { success: true, message: tr('推送成功') } : { success: false, error: result.error };
       }
-      const output = await runAdbText(['-s', deviceId, 'push', localPath, remotePath], { timeoutMs: 120000 });
+      const output = await runAdbText(['-s', deviceId, 'push', localPath, remotePath], { deviceRef, timeoutMs: 120000 });
       if (output.includes('pushed') || output.includes('pushing')) {
         return { success: true, message: tr("推送成功") };
       } else {
@@ -690,8 +775,9 @@ function register(ipcMain, mirrorWorkflow = null) {
   });
 
   // Disconnect Device
-  ipcMain.handle('adb:disconnect', async (event, deviceId) => {
+  ipcMain.handle('adb:disconnect', async (event, deviceId, binding) => {
     try {
+      if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true,allowOffline:true});
       return await require('./device-connection.cjs').disconnectDevice(deviceId);
     } catch (error) {
       return { success: false, error: error.message };

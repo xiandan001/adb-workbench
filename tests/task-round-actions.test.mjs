@@ -128,13 +128,13 @@ test('replay without a journal resolves offline transactions by target, and malf
 test('actual result explorer drills into the first failure; its AI and retest buttons hand off only the selected scope', async t => {
   const { record,archive } = await fixture(t);
   const source = fs.readFileSync(new URL('../src/components/TaskFailureExplorer.jsx',import.meta.url),'utf8')
-    .replace(/^import .+;\r?\n/gm,'').replace('export default function','function');
+    .replace(/^import .+;\r?\n/gm,'').replace(/^export (?:default )?function /gm,'function ');
   const {code} = transformSync('TaskFailureExplorer.jsx',source,{jsx:{runtime:'classic',pragma:'jsx'}});
   const states = [], analyzed = [], drafts = [], calls = [];
   let cursor=0, initial;
   const component = runInNewContext(code + '\nTaskFailureExplorer',{
     jsx:createElement, React:{Fragment}, useLocale:()=>{}, tr:(s,args) => s.replace('{0}',args?.[0]),
-    TaskResultMatrix:'matrix',SelectMenu:'select-menu',reviewMatrixTask,reviewSelection,
+    TaskResultMatrix:'matrix',SelectMenu:'select-menu',RoundPlayback:'round-playback',reviewMatrixTask,reviewSelection,
     useState(value) { const i=cursor++; if (!(i in states)) states[i]=value; return [states[i],next=>{ states[i]=next; }]; },
     useRef(value) { return states[cursor++] ??= {current:value}; },
     useEffectEvent:fn=>fn,useMemo:fn=>fn(), useEffect:fn=>{ initial ??= fn; },

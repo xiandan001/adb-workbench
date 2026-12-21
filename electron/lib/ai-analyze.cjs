@@ -211,11 +211,12 @@ async function mapReduceAnalyze(lines, filterContext, customPrompt, sender) {
     onProgress: (phase, current, total) => { if (sender && !sender.isDestroyed()) sender.send('ai:mapReduceProgress', { phase, current, total }); }
   });
 }
-function register(rawIpcMain) {
+function register(rawIpcMain, reviews) {
   const ipcMain = https.protectIpc(rawIpcMain);
   ipcMain.handle('ai:analyzeLog', async (event, args) => {
     try {
       const { lines, filterContext, customPrompt, logChanged, thinkingMode } = args;
+      const reviewModel = args.review && reviews?.currentModel();
 
       if (!lines || lines.length === 0) {
         return { ok: false, error: tr("没有可分析的日志") };
@@ -352,8 +353,11 @@ function register(rawIpcMain) {
         if (fullResponse) {
           pushAiMessages(userContent, fullResponse);
           aiLastResult = fullResponse;
+          if (reviewModel) {
+            try { reviews.log(args.review, fullResponse, reviewModel); } catch { /* Do not lose the original reply if indexing fails. */ }
+          }
         }
-        emit('ai:streamEnd', {});
+        emit('ai:streamEnd', reviewModel ? {reviewModel} : {});
       };
 
       try {

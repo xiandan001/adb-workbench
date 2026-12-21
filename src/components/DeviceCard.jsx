@@ -4,9 +4,12 @@ import { createPortal } from 'react-dom';
 import { Camera, Video, ScrollText, Shield, Save, RotateCcw, Loader, Unlock, Package, Terminal, Download, Upload, FolderOpen, Folder, File, ChevronDown, ChevronRight, ArrowLeft, Copy, RefreshCw, Send, Loader2, Maximize2, Minimize2, X, ClipboardCheck, Wifi } from 'lucide-react';
 import themes from '../data/themes';
 import DeviceCardHeader from './DeviceCardHeader';
+import DeviceSmartStrip from './DeviceSmartStrip';
+import DeviceChannelBar from './DeviceChannelBar';
 import ControlButton from './ControlButton';
 import SelectMenu from './SelectMenu';
 import DeviceNavigationControls from './DeviceNavigationControls';
+import { connectionTarget } from '../shared/deviceDiscovery';
 import DeviceRecordingStatus from './DeviceRecordingStatus';
 import RecordingModeControl from './RecordingModeControl';
 import DeviceRecentMedia from './DeviceRecentMedia';
@@ -34,9 +37,13 @@ function DeviceTerminalSurface({ fullscreen, children }) {
   return fullscreen && typeof document !== 'undefined' ? createPortal(children, document.body) : children;
 }
 
-function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onStart, onScreenshot, onScreenRecordStart, onScreenRecordStop, onReboot, onRebootLoader, onUnlock, onRoot, onRemount, onDisconnect, showApkManager, onApkManager, onSelectApkForInstall, recentApks, onSelectRecentApk, onSelectApkForPush, onInstallApk, onPushApk, onBrowsePath, onPullFile, onPushPathChange, showToast, apkInstallPath, apkPushPath, apkInstallResult, apkPushResult, apkPushRemotePath, pushRemotePathHistory, apkBrowserPath, apkBrowserItems = [], apkBrowserLoading, apkBrowserLoaded, apkBrowserError, operationLoading, onExecuteCommand, theme, sharedCommandHistory, onSaveTerminalCommand, onClearTerminalHistory, vipStatus, pathPreferences, onOpenMemberCenter, isActive, onSelectDevice, onEnvironmentCheck, onInspectApplication, onViewApplicationLogs, onOpenReproduction, operationError, onDismissOperationError, isPinned, onTogglePin, deviceCardDensity = 'full', mirrorSession, onRetryMirror, onMirrorDiagnostics, onRememberMirror, onForgetMirror, onDismissMirrorStatus }) {
+function DeviceCard({ device, deviceName, onSelectChannel, onToggleChannelLink, onNameChange, onConnectNetworkAdb, onStart, onScreenshot, onScreenRecordStart, onScreenRecordStop, onReboot, onRebootLoader, onUnlock, onRoot, onRemount, onDisconnect, showApkManager, onApkManager, onSelectApkForInstall, recentApks, onSelectRecentApk, onSelectApkForPush, onInstallApk, onPushApk, onBrowsePath, onPullFile, onPushPathChange, showToast, apkInstallPath, apkPushPath, apkInstallResult, apkPushResult, apkPushRemotePath, pushRemotePathHistory, apkBrowserPath, apkBrowserItems = [], apkBrowserLoading, apkBrowserLoaded, apkBrowserError, operationLoading, onExecuteCommand, theme, sharedCommandHistory, onSaveTerminalCommand, onClearTerminalHistory, vipStatus, pathPreferences, onOpenMemberCenter, isActive, onSelectDevice, onEnvironmentCheck, onInspectApplication, onViewApplicationLogs, onOpenReproduction, operationError, onDismissOperationError, isPinned, onTogglePin, deviceCardDensity = 'full', mirrorSession, onRetryMirror, onMirrorDiagnostics, onDismissMirrorStatus }) {
   useLocale();
-  const isOnline = device.status === 'device';
+  // Each generation mounts a fresh card. New actions use its live binding;
+  // previous operations and confirmations never transfer to this connection.
+  const missingBinding = device.status === 'device' && device.transport === 'adb' &&
+    (device.serverSession || device.previousChannel) && (!device.serverSession || !device.transportId);
+  const isOnline = device.status === 'device' && !missingBinding;
   const harmony = isHarmonyDevice(device);
   const working = useDeviceWorkingState(device.id);
   const setWorkingField = working.set;
@@ -50,12 +57,14 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
   const setPanelOrder = useCallback(value => setWorkingField('panelOrder', value), [setWorkingField]);
   const setIsExecuting = value => working.set('isExecuting', value);
   const setRecordWithLogs = value => working.set('recordWithLogs', value);
-  const compact = deviceCardDensity === 'compact';
+  const smart = deviceCardDensity === 'smart';
+  const compact = smart || deviceCardDensity === 'compact';
   const showSecondaryTools = !compact || moreToolsOpen;
   const visibleOutput = visibleDeviceTerminalOutput(terminalOutput);
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(deviceName || '');
-  const [wifiOpen, setWifiOpen] = useState(false);
+  const [wifiOwner, setWifiOwner] = useState(null);
+  const wifiOpen = wifiOwner?.id === device.id && wifiOwner.generation === device.generation;
   // 终端放大模式：脱离原位置，全屏覆盖
   const [terminalFullscreen, setTerminalFullscreen] = useState(false);
   // 终端字体大小（Ctrl+滚轮缩放，范围 10-28px）
@@ -343,22 +352,28 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
   const isLoading = (key) => operationLoading?.[key] || false;
 
   const t = theme || themes.default;
-  const scrcpyLoading = isLoading(`scrcpy_${device.id}`);
+  const pendingMirror = isLoading(`scrcpy_${device.id}_${device.generation}`);
+  const session = mirrorSession?.generation === device.generation ? mirrorSession : null;
+  const scrcpyLoading = session?.phase === 'starting' || Boolean(pendingMirror && (!session || session.id === pendingMirror.previousId));
 
   return (
     <>
-    <div data-accent={t.primary} data-dark={isDarkTheme(t)} data-density={deviceCardDensity} onClickCapture={event => {
-      if (!event.target.closest('[data-device-pin]')) onSelectDevice?.();
+    <div data-accent={t.primary} data-dark={isDarkTheme(t)} data-density={deviceCardDensity} data-drop-device={device.id} onClickCapture={event => {
+      if (!event.target.closest('[data-device-pin], [data-device-channels]')) onSelectDevice?.();
     }} className={`device-card ${t.card} rounded-xl border shadow-sm overflow-hidden hover:shadow-md transition-shadow flex flex-col ${isActive ? 'ring-1 ring-emerald-500/50' : ''}`}>
-      <DeviceCardHeader device={device} deviceName={deviceName} theme={t} isOnline={isOnline}
-        isActive={isActive} isPinned={isPinned} scrcpyLoading={scrcpyLoading} mirrorActive={mirrorSession && ['starting', 'unconfirmed', 'running'].includes(mirrorSession.phase) && mirrorSession.generation === device.generation}
+      <DeviceCardHeader device={missingBinding ? {...device,status:'unconfirmed'} : device} deviceName={deviceName} theme={t} isOnline={isOnline}
+        isActive={isActive} isPinned={isPinned} scrcpyLoading={scrcpyLoading} mirrorActive={session?.phase === 'unconfirmed' || session?.phase === 'running'}
         isEditing={isEditing} editName={editName} onEditNameChange={setEditName}
         onEditNameKeyDown={handleNameKeyDown} onNameSubmit={handleNameSubmit}
         onBeginRename={() => { setEditName(deviceName || ''); setIsEditing(true); }}
         onSelectDevice={onSelectDevice} onTogglePin={onTogglePin} onDisconnect={onDisconnect} onStart={onStart} />
 
+      {device.transport === 'adb' &&
+        <DeviceChannelBar device={device} theme={t} onSelect={onSelectChannel}
+        onToggleLink={onToggleChannelLink} onDisconnect={onDisconnect} />}
+
       <div className={`device-card-actions ${t.text}`}>
-        <DeviceMirrorStatus session={mirrorSession} device={device} theme={t} onRetry={onRetryMirror} onDiagnostics={onMirrorDiagnostics} onRemember={onRememberMirror} onForget={onForgetMirror} onDismiss={onDismissMirrorStatus} />
+        <DeviceMirrorStatus session={mirrorSession} device={device} theme={t} onRetry={onRetryMirror} onDiagnostics={onMirrorDiagnostics} onDismiss={onDismissMirrorStatus} />
         {working.state.storageError && <div role="alert" className="mb-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
           {deviceWorkingErrorMessage(working.state.storageError)}<button type="button" onClick={working.retrySave} className="ml-2 underline">{tr('重试')}</button>
         </div>}
@@ -369,21 +384,25 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
             <button type="button" onClick={onDismissOperationError} className="shrink-0 underline">{tr("收起")}</button>
           </div>
         )}
-        {!isOnline && device.status !== 'unconfirmed' && (
+        {device.status === 'unconfirmed' && device.lastConfirmedAt && <p role="status" className={`mb-3 text-xs ${t.textMuted}`}>
+          {tr('最后确认：{0}。正在重新核验，暂不可操作。',{ 0:new Date(device.lastConfirmedAt).toLocaleTimeString() })}
+        </p>}
+        {!isOnline && device.status !== 'unconfirmed' && device.status !== 'device' && (
           <div role="status" className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
             <p>{deviceConnectionHint(device.status)}</p>
             <button type="button" onClick={onEnvironmentCheck} className="mt-1 underline underline-offset-2">{tr("打开环境自检")}</button>
           </div>
         )}
-        <DeviceNavigationControls deviceId={device.id} isOnline={isOnline} showToast={showToast} theme={t} onOpenApps={onApkManager} />
+        {smart && <DeviceSmartStrip device={device} theme={t} />}
+        {(!smart || moreToolsOpen) && <DeviceNavigationControls deviceId={device.id} binding={connectionTarget(device)} isOnline={isOnline} showToast={showToast} theme={t} onOpenApps={onApkManager} />}
         <section className="device-control-section" aria-label={tr("常用工具")}>
           <div className="device-control-toolbar"><h4 className={`device-control-heading ${t.textMuted}`}>{tr("常用工具")}</h4>
             {compact && <button type="button" aria-expanded={moreToolsOpen} onClick={() => working.set('moreToolsOpen', !moreToolsOpen)}
               className={`device-more-tools rounded border px-2 py-1 text-xs ${t.button.secondary}`}>{moreToolsOpen ? tr('收起更多工具') : tr('更多工具')}<ChevronDown size={12} className={moreToolsOpen ? 'rotate-180' : ''} /></button>}
           </div>
           <div className="device-tool-grid" data-wifi-quick={!harmony && !showSecondaryTools ? '' : undefined}>
-            {!harmony && <button type="button" data-wifi-entry aria-haspopup="dialog" disabled={!isOnline}
-              className="device-control-button device-wifi-entry" onClick={() => setWifiOpen(true)}>
+            {!harmony && <button type="button" data-wifi-entry aria-haspopup="dialog" aria-expanded={wifiOpen} disabled={!isOnline}
+              className="device-control-button device-wifi-entry" onClick={() => setWifiOwner({ id:device.id, generation:device.generation })}>
               <span className="device-control-icon"><Wifi size={17} aria-hidden="true" /></span><span className="device-control-label">{tr('Wi-Fi 管理')}</span>
             </button>}
             {showSecondaryTools && onOpenReproduction && <ControlButton icon={<ClipboardCheck size={16} />} label={tr('复现采证')} onClick={() => onOpenReproduction(device.id)} disabled={!isOnline} theme={t} isOnline={isOnline} />}
@@ -511,7 +530,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
       </div>
 
       {/* App 包管理增强：使用独立面板承载安装、推送、文件浏览、应用列表与会员操作 */}
-      {showApkManager && (
+      {showApkManager && !missingBinding && (
         <div style={{ order: getPanelOrder('apk') }}>
           <PackageManagerPanel
             device={device}
@@ -575,7 +594,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
               <button
                 onClick={onInstallApk}
                 disabled={!isOnline || !apkInstallPath || isLoading(`install_${device.id}`)}
-                className={`px-4 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''} disabled:opacity-50`}
+                className={`px-4 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary} disabled:opacity-50`}
               >
                 {isLoading(`install_${device.id}`) ? (
                   <RefreshCw size={14} className="animate-spin" />
@@ -632,7 +651,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
               <button
                 onClick={onPushApk}
                 disabled={!isOnline || !apkPushPath || isLoading(`push_${device.id}`)}
-                className={`px-4 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''} disabled:opacity-50`}
+                className={`px-4 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary} disabled:opacity-50`}
               >
                 {isLoading(`push_${device.id}`) ? (
                   <RefreshCw size={14} className="animate-spin" />
@@ -987,7 +1006,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
               <button
                 type="submit"
                 disabled={!terminalCommand.trim() || !isOnline}
-                className={`${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''} px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1 disabled:opacity-50`}
+                className={`${t.button.primary} px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1 disabled:opacity-50`}
               >
                 <Send size={14} />{tr("执行")}</button>
             )}
@@ -1040,7 +1059,7 @@ function DeviceCard({ device, deviceName, onNameChange, onConnectNetworkAdb, onS
       />
     </div>
     {wifiOpen && !harmony && <DeviceWifiDialog key={JSON.stringify([device.id, device.generation])} deviceId={device.id} generation={device.generation} deviceName={deviceName || device.model || device.id}
-      online={isOnline} connectionUnconfirmed={device.status === 'unconfirmed'} theme={t} onClose={() => setWifiOpen(false)} onConnectNetworkAdb={onConnectNetworkAdb} />}
+      online={isOnline} connectionUnconfirmed={device.status === 'unconfirmed'} theme={t} onClose={() => setWifiOwner(null)} onConnectNetworkAdb={onConnectNetworkAdb} />}
     </>
   );
 }

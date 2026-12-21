@@ -62,16 +62,16 @@ export default function ResultActionsMenu({ actions, isDark = false, disabled = 
     <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
       disabled={unavailable} onClick={() => open ? close(true) : show()}
       onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); if (open) menu.current?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true }); else show(); } }}
-      className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}>
+      className="wb-btn" data-dark={isDark}>
       <MoreHorizontal size={15} /><span>{label}</span>
     </button>
     {error && <p role="alert" className="mt-1 max-w-60 text-xs text-red-500">{error}</p>}
     {open && portalHost && createPortal(<div id={id} ref={menu} role="menu" aria-label={label} onKeyDown={onMenuKey}
       onBlur={event => { if (!menu.current?.contains(event.relatedTarget) && event.relatedTarget !== trigger.current) close(false); }}
       style={{ position: 'fixed', ...position, visibility: position ? 'visible' : 'hidden' }}
-      className={`z-[240] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-2xl ${isDark ? 'border-[#5F6368] bg-[#2D2F33]' : 'border-slate-200 bg-white'}`}>
+      className="wb-select-menu" data-dark={isDark}>
       {actions.map((action, index) => <button key={action.id} type="button" role="menuitem" data-action-index={index} tabIndex={-1} disabled={action.disabled}
-        onClick={() => select(action)} className={`flex min-h-9 w-full items-center rounded-lg px-3 py-2 text-left text-xs leading-5 outline-none disabled:opacity-40 ${action.danger ? 'text-red-500 hover:bg-red-500/10 focus:bg-red-500/10' : isDark ? 'text-[#E8EAED] hover:bg-[#3E4145] focus:bg-[#3E4145]' : 'text-slate-700 hover:bg-slate-100 focus:bg-slate-100'}`}>{action.label}</button>)}
+        onClick={() => select(action)} data-danger={action.danger||undefined}>{action.label}</button>)}
     </div>, portalHost)}
   </div>;
 }

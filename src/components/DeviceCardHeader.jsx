@@ -13,14 +13,24 @@ export default function DeviceCardHeader({ device, deviceName, theme, isOnline, 
     orange: 'bg-orange-100 text-orange-600' }[color] || 'bg-emerald-100 text-emerald-600';
   const dot = { blue: 'bg-blue-500', pink: 'bg-pink-500', green: 'bg-green-500', orange: 'bg-orange-500' }[color] || 'bg-emerald-500';
   const statusTone = ['blue', 'pink', 'green', 'orange'].includes(color) ? tone : 'bg-slate-100 text-slate-600';
-  return <div className={`device-card-header border-b ${theme.header}`}>
+  return <div className={`device-card-header border-b ${theme.header}`} onContextMenu={event => {
+    if (event.target.closest('button, input, code')) return;
+    event.preventDefault();
+    window.dispatchEvent(new CustomEvent('workbench:device-studio', { detail: { deviceId: device.id, section: 'overview' } }));
+  }}>
     <div className="device-card-identity">
-      <div className={`device-card-avatar ${isOnline ? tone : 'bg-slate-100 text-slate-400'}`} data-online={isOnline}><Smartphone size={24} /></div>
+      <button type="button" title={tr('查看详情')} aria-label={tr('查看详情')+' · '+name}
+        className={`device-card-avatar ${isOnline ? tone : 'bg-slate-100 text-slate-400'}`} data-online={isOnline}
+        onClick={()=>window.dispatchEvent(new CustomEvent('workbench:link',{detail:{
+          title:name,description:identifier,group:tr('设备列表'),online:isOnline,destination:{kind:'device',id:device.id},
+          fields:[[tr('型号'),device.model],[tr('平台'),platformLabel(device)],[tr('状态'),deviceStatusLabel(device.status)],
+            [tr('连接方式'),device.connectionType||device.transport]]
+        }}))}><Smartphone size={24} /></button>
       <div className="device-card-identity-content">
         <div className="device-card-name-row">
           {isEditing ? <input type="text" value={editName} onChange={event => onEditNameChange(event.target.value)}
             onKeyDown={onEditNameKeyDown} onBlur={onNameSubmit} autoFocus placeholder={tr('输入设备名称')}
-            aria-label={tr('输入设备名称')} className={`device-card-name-input rounded border px-2 py-1 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 ${theme.input} ${theme.text}`} />
+            aria-label={tr('输入设备名称')} className={`device-card-name-input wb-compact rounded border px-2 py-1 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 ${theme.input} ${theme.text}`} />
             : <h3 className={`device-card-name text-lg font-bold ${theme.text.replace('text-slate-700', 'text-slate-800').replace('text-pink-700', 'text-pink-800')}`} title={name}>{name}</h3>}
           {!isEditing && <div className="device-card-name-actions">
             <button type="button" onClick={onBeginRename} title={tr('编辑名称')} aria-label={tr('编辑名称')}
@@ -42,11 +52,11 @@ export default function DeviceCardHeader({ device, deviceName, theme, isOnline, 
     </div>
     <div className="device-card-header-actions">
       <button type="button" onClick={onSelectDevice} aria-pressed={isActive}
-        className={`device-card-selection rounded border px-2 py-1 text-xs ${isActive ? 'text-emerald-500 border-emerald-500/40' : theme.button.secondary}`}>
+        className="device-card-selection wb-btn wb-compact">
         {isActive ? tr('当前设备') : tr('选用')}
       </button>
       <button type="button" onClick={onDisconnect} title={tr('断开设备')} aria-label={tr('断开设备')} disabled={device.status === 'unconfirmed'}
-        className="device-card-disconnect rounded-lg p-2 text-slate-400 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"><Unplug size={20} /></button>
+        className="device-card-disconnect wb-icon-btn wb-ghost text-slate-400 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"><Unplug size={20} /></button>
       <button type="button" onClick={onStart} disabled={!isOnline || scrcpyLoading || mirrorActive} aria-busy={scrcpyLoading}
         className={`device-card-primary rounded-lg px-5 py-2.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${theme.button.primary}`}>
         {scrcpyLoading ? <Loader2 size={18} className="animate-spin" /> : <Play size={18} />}<span>{scrcpyLoading ? tr('启动中...') : mirrorActive ? tr('投屏中') : tr('开始投屏')}</span>

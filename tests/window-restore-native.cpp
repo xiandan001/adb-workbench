@@ -1,17 +1,33 @@
 #include <windows.h>
+#include <dwmapi.h>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#pragma comment(lib, "dwmapi.lib")
+
 int wmain(int argc, wchar_t** argv) {
   if (argc == 3 && std::wstring(argv[1]) == L"--style") {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HWND window = reinterpret_cast<HWND>(_wcstoui64(argv[2], nullptr, 10));
     if (!IsWindow(window)) return 2;
     const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
     BYTE alpha = 0; COLORREF color = 0; DWORD flags = 0;
     const BOOL attributes = GetLayeredWindowAttributes(window, &color, &alpha, &flags);
     std::cout << "{\"exStyle\":" << style << ",\"layered\":" << ((style & WS_EX_LAYERED) ? "true" : "false")
-      << ",\"hasAlpha\":" << (attributes ? "true" : "false") << ",\"alpha\":" << static_cast<int>(alpha) << "}\n";
+      << ",\"hasAlpha\":" << (attributes ? "true" : "false") << ",\"alpha\":" << static_cast<int>(alpha);
+    UINT border = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, &border, sizeof(border)))) {
+      RECT frame{}, client{}, bounds{};
+      POINT origin{};
+      if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) ||
+          !GetWindowRect(window, &bounds) || !GetClientRect(window, &client) || !ClientToScreen(window, &origin)) return 3;
+      OffsetRect(&client, origin.x, origin.y);
+      std::cout << ",\"border\":" << border << ",\"resizeInset\":" << client.left - bounds.left
+        << ",\"visibleEdges\":[" << client.left - frame.left << "," << frame.right - client.right
+        << "," << frame.bottom - client.bottom << "]";
+    }
+    std::cout << "}\n";
     return 0;
   }
   if (argc != 5) return 2;

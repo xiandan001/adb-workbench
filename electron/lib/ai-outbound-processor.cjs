@@ -10,6 +10,14 @@ function outboundWorkerPath(directory = __dirname, exists = fs.existsSync) {
 }
 
 function runOutboundJob(data, { locale, signal } = {}) {
+  return require('./workbench-resources.cjs').schedule('report',current=>executeOutbound(data,locale,current),
+    {source:'ai',signal,interruptible:true}).catch(error=>{
+      if(error.code==='CANCELLED')throw Object.assign(new Error(tr('AI 发送已取消。')), { code: 'AI_SEND_CANCELLED', name: 'AbortError' });
+      throw error;
+    });
+}
+
+function executeOutbound(data, locale, signal) {
   if (signal?.aborted) return Promise.reject(Object.assign(new Error(tr('AI 发送已取消。')), { code: 'AI_SEND_CANCELLED', name: 'AbortError' }));
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -17,8 +25,7 @@ function runOutboundJob(data, { locale, signal } = {}) {
     const finish = (error, value) => {
       if (settled) return; settled = true;
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
-      void worker.terminate();
-      if (error) reject(error); else resolve(value);
+      Promise.resolve(worker.terminate()).then(()=>{if(error)reject(error);else resolve(value);},reject);
     };
     const abort = () => finish(Object.assign(new Error(tr('AI 发送已取消。')), { code: 'AI_SEND_CANCELLED', name: 'AbortError' }));
     const timer = setTimeout(() => finish(Object.assign(new Error(tr('AI 预览准备超时，未发送。')), { code: 'AI_SEND_TIMEOUT' })), 30000);

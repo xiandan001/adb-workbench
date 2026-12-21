@@ -30,31 +30,31 @@ function fixture(t, options = {}) {
   }
   const mainWindow = new Window(); const display = { bounds: { x: 1920, y: 0, width: 1920, height: 1080 } };
   const matches = []; const screen = { getDisplayMatching: bounds => { matches.push(bounds); return display; } };
-  const api = createStartupPresentation({ BrowserWindow: Window, ipcMain, screen, mainWindow }); t.after(() => api.dispose());
+  const api = createStartupPresentation({ BrowserWindow: Window, ipcMain, screen, mainWindow, playIntro: true }); t.after(() => api.dispose());
   const emit = (channel, window = mainWindow, ...args) => ipcMain.emit(channel, { sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args);
   const prefs = flags => emit('startup:prefs', mainWindow, flags === undefined ? { startupAnimation: true, reducedMotion: false } : flags);
   return { api, windows, mainWindow, screen, matches, ipcMain, emit, prefs, Window, calls, tick: value => t.mock.timers.tick(value) };
 }
 
-test('enabled animation uses native transparent click-through display bounds and real relative main target', t => {
+test('first-run animation accepts skip input until it turns click-through at handoff', t => {
   const h = fixture(t); assert.equal(h.windows.length, 0); assert.equal(h.mainWindow.shows, 0);
   h.prefs(); const overlay = h.windows[0];
   assert.deepEqual(h.matches, [h.mainWindow.getBounds()]);
   for (const [key, value] of Object.entries({ x: 1920, y: 0, width: 1920, height: 1080, frame: false,
-    transparent: true, backgroundColor: '#00000000', show: false, focusable: false, skipTaskbar: true,
+    transparent: true, backgroundColor: '#00000000', show: false, focusable: true, skipTaskbar: true,
     alwaysOnTop: true, hasShadow: false, thickFrame: false, resizable: false, movable: false,
     minimizable: false, maximizable: false, fullscreen: false, fullscreenable: false, paintWhenInitiallyHidden: true })) assert.equal(overlay.config[key], value, key);
-  assert.equal(overlay.ignoreMouse, true); assert.equal(overlay.config.webPreferences.nodeIntegration, false);
+  assert.notEqual(overlay.ignoreMouse, true); assert.equal(overlay.config.webPreferences.nodeIntegration, false);
   assert.equal(overlay.config.webPreferences.contextIsolation, true); assert.equal(overlay.config.webPreferences.sandbox, true);
   assert.equal(overlay.config.webPreferences.devTools, false);
   assert.equal(overlay.config.webPreferences.preload, path.resolve(__dirname, '../electron/startup/preload.cjs'));
   assert.equal(overlay.file, path.resolve(__dirname, '../electron/startup/scene.html'));
   h.emit('startup:ready'); h.mainWindow.emit('ready-to-show'); h.emit('startup-overlay:ready', overlay);
-  assert.equal(overlay.inactiveShows, 1); assert.equal(overlay.focuses, 0); assert.equal(h.mainWindow.shows, 0);
+  assert.equal(overlay.shows, 1); assert.equal(overlay.focuses, 0); assert.equal(h.mainWindow.shows, 0);
   assert.deepEqual(overlay.webContents.sent, [['startup-overlay:play', { target: { x: -120, y: 100, width: 1600, height: 900 } }]]);
   h.tick(4400); assert.equal(h.mainWindow.shows, 0, 'elapsed time alone is not successful completion');
   h.emit('startup-overlay:finished', overlay);
-  assert.equal(overlay.destroyed, false); h.tick(280);
+  assert.equal(overlay.ignoreMouse, true); assert.equal(overlay.destroyed, false); h.tick(280);
   assert.equal(overlay.destroyed, true); assert.equal(h.mainWindow.shows, 1);
   assert.deepEqual(h.mainWindow.webContents.throttles, [], 'Startup must not override the main-window render policy');
 });
@@ -98,9 +98,9 @@ test('foreign windows and subframes cannot send prefs, readiness, failure or ove
     h.emit(channel, foreign); h.emit(channel, h.mainWindow);
     h.ipcMain.emit(channel, { sender: overlay.webContents, senderFrame: {} });
   }
-  assert.equal(overlay.inactiveShows, 0); assert.equal(h.mainWindow.shows, 0);
+  assert.equal(overlay.shows, 0); assert.equal(h.mainWindow.shows, 0);
   h.emit('startup-overlay:finished', overlay); assert.equal(h.mainWindow.shows, 0, 'cannot finish before play');
-  h.emit('startup-overlay:ready', overlay); assert.equal(overlay.inactiveShows, 1);
+  h.emit('startup-overlay:ready', overlay); assert.equal(overlay.shows, 1);
 });
 
 test('invalid and repeated payloads cannot override the first validated preferences or replay', t => {
@@ -108,9 +108,9 @@ test('invalid and repeated payloads cannot override the first validated preferen
   for (const value of [null, [], {}, { startupAnimation: 1, reducedMotion: false }, { startupAnimation: true, reducedMotion: false, extra: true }]) h.prefs(value);
   assert.equal(h.windows.length, 0); h.prefs();
   const overlay = h.windows[0]; h.prefs({ startupAnimation: false, reducedMotion: true });
-  h.emit('startup-overlay:ready', overlay, { forged: true }); assert.equal(overlay.inactiveShows, 0);
+  h.emit('startup-overlay:ready', overlay, { forged: true }); assert.equal(overlay.shows, 0);
   h.emit('startup-overlay:ready', overlay); h.emit('startup-overlay:ready', overlay);
-  assert.equal(overlay.inactiveShows, 1); assert.equal(h.windows.length, 1);
+  assert.equal(overlay.shows, 1); assert.equal(h.windows.length, 1);
   h.emit('startup-overlay:finished', overlay); h.prefs(); h.api.reveal(); h.tick(20000);
   assert.equal(h.mainWindow.shows, 1); assert.equal(h.windows.length, 1);
 });
@@ -189,7 +189,7 @@ test('overlay load timeout fails open at two seconds and ignores late ready even
   const h = fixture(t); h.prefs(); const overlay = h.windows[0];
   h.tick(1999); assert.equal(h.mainWindow.shows, 0); h.tick(1);
   assert.equal(h.mainWindow.shows, 1); assert.equal(overlay.destroyed, true);
-  h.emit('startup-overlay:ready', overlay); assert.equal(overlay.inactiveShows, 0);
+  h.emit('startup-overlay:ready', overlay); assert.equal(overlay.shows, 0);
 });
 
 test('play watchdog fails open at 5.4 seconds without requiring renderer completion', t => {

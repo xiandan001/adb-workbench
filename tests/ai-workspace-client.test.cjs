@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { createBuiltinClient, LIMITS } = require('../electron/lib/ai-workspace-client.cjs');
+const { createBuiltinClient, createBuiltinBatchClient, LIMITS } = require('../electron/lib/ai-workspace-client.cjs');
 const { withLocale } = require('../electron/lib/localization.cjs');
 
 const input = { systemPrompt: 'Return one synthetic result.', userContent: 'Synthetic fixture only.' };
@@ -11,7 +11,7 @@ const responseBody = (text = '{"ok":true}', usage) => JSON.stringify({ choices: 
 function harness({ status = 200, body = responseBody(), headers = {}, action, configOverride, synchronous = false, serializeBody, chatGptPlan = false } = {}) {
   const calls = [];
   const sockets = [];
-  const client = createBuiltinClient({ serializeBody, getConfig: () => ({ ...config, ...configOverride }), request: (options, callback) => {
+  const options = { serializeBody, getConfig: () => ({ ...config, ...configOverride }), request: (options, callback) => {
     const req = new EventEmitter();
     const res = new EventEmitter();
     res.statusCode = status;
@@ -35,9 +35,116 @@ function harness({ status = 200, body = responseBody(), headers = {}, action, co
     req.end = sent => { call.body = sent; queueMicrotask(reply); };
     if (synchronous) reply();
     return req;
-  } });
-  return { client, calls, sockets };
+  } };
+  return { client: createBuiltinClient(options), batch: createBuiltinBatchClient(options), calls, sockets };
 }
+
+const sse = value => 'data: ' + JSON.stringify(value) + '\r\n\r\n';
+const frame = (delta, finish_reason = null) => sse({ choices: [{ index: 0, delta, finish_reason }] });
+const done = 'data: [DONE]\n\n';
+
+test('stream mode emits content before end across split UTF-8, CRLF and multiple events, retaining the final usage', async () => {
+  const seen = [];
+  const first = '{"summary":"早', last = '上好🌟"}';
+  const h = harness({ serializeBody: async payload => JSON.stringify(structuredClone(payload)), action({ res }) {
+    const bytes = Buffer.from('\ufeff: keepalive\r\n\r\n' + frame({ role: 'assistant', content: null })
+      + frame({ reasoning_content: 'private' }) + frame({ content: first }));
+    for (const byte of bytes) res.emit('data', Buffer.from([byte]));
+    assert.deepEqual(seen, [first]);
+    res.emit('data', Buffer.from(frame({ content: last }) + frame({}, 'stop')
+      + sse({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 11 } }) + done));
+    assert.deepEqual(seen, [first, last]);
+    res.complete = true; res.emit('end');
+  } });
+  const result = await h.client({ ...input, onDelta: delta => seen.push(delta) });
+  assert.deepEqual(result, { ok: true, text: first + last, usage: { inputTokens: 9, outputTokens: 11, totalTokens: 20 } });
+  assert.equal(h.calls.length, 1);
+  const payload = JSON.parse(h.calls[0].body);
+  assert.equal(payload.stream, true);
+  assert.deepEqual(payload.stream_options, { include_usage: true });
+  assert.equal(h.calls[0].options.headers['Content-Length'], Buffer.byteLength(h.calls[0].body));
+});
+
+test('a provider ignoring streaming can return its usual completed JSON without an extra send', async () => {
+  const seen = [];
+  const h = harness({ body: responseBody('{"ok":true}', { prompt_tokens: 4, completion_tokens: 2 }) });
+  const result = await h.client({ ...input, onDelta: value => seen.push(value) });
+  assert.deepEqual(result, { ok: true, text: '{"ok":true}', usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } });
+  assert.deepEqual(seen, []);
+  assert.equal(h.calls.length, 1);
+});
+
+test('SSE errors, partial answers, tool calls and size limits fail closed without retry or leaking upstream details', async () => {
+  for (const [body, code] of [
+    [frame({ content: '{}' }), 'response'], [frame({ content: '{}' }, 'length') + done, 'output_limit'],
+    [frame({ tool_calls: [{ function: { name: 'private' } }] }) + done, 'response'],
+    [frame({ content: 'private', function_call: { name: 'private' } }) + done, 'response'],
+    [frame({ content: '{}' }) + sse({ error: 'private' }) + done, 'response'],
+    ['event: error\ndata: private\n\n', 'response'], [frame({ content: '{}' }) + 'data: {\n\n' + done, 'response'],
+    [frame({ content: 'x'.repeat(LIMITS.outputBytes + 1) }) + done, 'output_limit'],
+    [responseBody('{}') + ' '.repeat(LIMITS.responseBytes), 'output_limit'],
+  ]) {
+    const seen = [];
+    const h = harness({ body });
+    const result = await h.client({ ...input, onDelta: value => seen.push(value) });
+    assert.equal(result.code, code);
+    assert.doesNotMatch(JSON.stringify([result, seen]), /private/);
+    assert.equal(result.text, undefined);
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test('SSE envelope byte overhead does not consume the final content allowance', async () => {
+  const body = frame({ reasoning_content: 'x'.repeat(1024) }).repeat(256) + frame({ content: '{}' }, 'stop') + done;
+  assert.ok(Buffer.byteLength(body) > LIMITS.responseBytes);
+  const h = harness({ body, headers: { 'content-length': Buffer.byteLength(body) } });
+  const seen = [];
+  const result = await h.client({ ...input, onDelta: value => seen.push(value) });
+  assert.equal(result.text, '{}');
+  assert.deepEqual(seen, ['{}']);
+});
+
+test('interruption and cancellation stop all subsequent deltas, including those buffered in the same chunk', async () => {
+  for (const state of ['close', 'close-before-end', 'cancel']) {
+    const cancel = state === 'cancel';
+    const seen = [], controller = new AbortController();
+    const h = harness({ action({ res }) {
+      res.emit('data', Buffer.from(frame({ content: 'first' }) + (cancel ? frame({ content: 'next' }) : '')));
+      res.complete = state === 'close-before-end';
+      res.emit('close');
+      res.emit('data', Buffer.from(frame({ content: 'late' }) + done));
+      res.emit('end');
+    } });
+    const result = await h.client({ ...input, signal: controller.signal, onDelta: value => {
+      seen.push(value);
+      if (cancel) controller.abort();
+    } });
+    assert.deepEqual(seen, ['first']);
+    assert.equal(result.code, cancel ? 'cancelled' : 'network');
+    assert.equal(h.sockets[0].req.destroyed, true);
+  }
+});
+
+test('planned client only streams an explicitly requested single final answer inside run()', async () => {
+  const seen = [];
+  const onDelta = value => seen.push(value);
+  const h = harness();
+  const maps = await h.batch([{ ...input, onDelta }, input], { onDelta, run: start => {
+    assert.equal(h.calls.length, 0);
+    return start();
+  } });
+  assert.ok(maps.every(item => item.ok));
+  assert.ok(h.calls.every(call => JSON.parse(call.body).stream === false));
+  assert.deepEqual(seen, []);
+  const final = harness({ body: frame({ content: '{}' }) + done });
+  const [result] = await final.batch([input], { onDelta, run: start => {
+    assert.equal(final.calls.length, 0);
+    return start();
+  } });
+  assert.equal(result.text, '{}');
+  assert.equal(JSON.parse(final.calls[0].body).stream, true);
+  assert.deepEqual(seen, ['{}']);
+});
 
 test('builtin client sends one isolated bounded request using the existing configuration contract', async () => {
   const h = harness({ body: responseBody('fixture-result', { prompt_tokens: 7, completion_tokens: 4, total_tokens: 11 }) });

@@ -174,3 +174,46 @@ test('a duration-only RS232 run completes without waiting out an interval longer
   assert.equal(calls, 1);
   assert.equal(result.deviceRuns[0].completedRounds, 1);
 });
+
+test('ACK alone is unverified, never PASS or an execution failure, in worker, matrix, lab and export', async t=>{
+  const {outcomeCounts}=require('../electron/lib/rs232-task-outcomes.mjs');
+  const {taskMatrixStepStatus}=await import('../src/shared/taskResultMatrix.js');
+  const {project}=require('../electron/lib/lab-dashboard.cjs');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'task-ack-summary-'));
+  const worker=new Worker(require.resolve('../electron/lib/task-center-worker.cjs'),{workerData:{defaultArtifactBaseDir:dir}});
+  t.after(async()=>{await worker.terminate();await fs.rm(dir,{recursive:true,force:true});});
+  for(const mode of ['replay','stress']){
+    const final=new Promise((resolve,reject)=>{
+      const response=message=>{
+        if(message.type==='workerError')reject(Error(message.error));
+        if(message.type==='bridge:request')worker.postMessage({type:'bridge:response',id:message.id,ok:true,
+          result:{ok:false,status:'acknowledged',stopRun:false,error:'ACK',output:'ACK'}});
+        if(message.type==='done'){worker.off('message',response);resolve(message.task);}
+      };
+      worker.once('error',reject);
+      worker.on('message',response);
+    });
+    const steps=mode==='stress'?[step()]:[step(),{...step(),id:'not-reached'}];
+    worker.postMessage({action:'run',task:{id:'task-40-'+(mode==='stress'?'abc':'def'),scriptName:'ACK',status:'queued',
+      artifactBaseDir:dir,continueOnError:false,concurrency:1,completedSteps:0,failedSteps:0,totalSteps:2,
+      serialTarget:{path:'MOCK',serialOnly:true},deviceRuns:[{deviceId:'RS232 MOCK',steps:[]}],
+      script:{mode,name:'ACK',steps,loop:{count:2,continueOnError:false},acceptance:{failurePolicy:'min-rate',minSuccessRate:0}}}});
+    const task=await final;
+    assert.notEqual(task.status,'success');
+    assert.equal(task.failedSteps,0);
+    assert.equal(task.unverifiedSteps,1);
+    assert.equal(taskMatrixStepStatus(task.deviceRuns[0].steps[0]),'unverified');
+    const counts=outcomeCounts(task);
+    assert.deepEqual(counts,{unit:mode==='stress'?'rounds':'steps',passed:0,failed:0,unknown:1,cancelled:0,notRun:1});
+    assert.deepEqual(project({station:'qa',id:task.id,status:task.status,counts}).counts,counts);
+    if(mode==='stress'){
+      assert.equal(task.stressSummary.passed,false);
+      const report=JSON.parse(await fs.readFile(task.stressResultPath,'utf8'));
+      assert.equal(report.summary.unverifiedRounds,1);
+      assert.equal(report.devices[0].rounds[0].status,'unverified');
+      assert.equal(report.devices[0].rounds[0].steps[0].status,'unverified');
+    }
+  }
+  assert.deepEqual(outcomeCounts({totalSteps:4,failedSteps:1,unverifiedSteps:1,cancelledSteps:1}),
+    {unit:'steps',passed:0,failed:1,unknown:1,cancelled:1,notRun:1});
+});

@@ -1,8 +1,11 @@
-import { useId, useState } from 'react';
-import { CheckCircle2, Download, Loader2, TriangleAlert } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { CheckCircle2, Download, Loader2, TriangleAlert, X } from 'lucide-react';
+import ProgressCard from './ProgressCard.jsx';
 import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
-import SelectMenu from './SelectMenu.jsx';
+import FirmwareModes from './FirmwareModes.jsx';
+import { diagnoseFlash } from '../shared/firmwareDiagnosis.js';
+import PostFlashAcceptance from './PostFlashAcceptance.jsx';
 
 import { cancellableDirectPhases } from './FirmwareDirectState.js';
 
@@ -53,37 +56,7 @@ function writeDetail(job) {
 }
 const keepSameDevice = () => tr('保持目标设备接在原 USB 口，不要换线或更换设备。');
 const waitForAutoPowerOn = () => tr('请保持目标设备断电，等刷机工具提示就绪后再上电。');
-const errors = {
-  'flash-profile-unverified': () => tr('此平台尚未开放直刷，请使用厂商工具。'),
-  'flash-busy': () => tr('已有刷机任务在运行。'),
-  'flash-firmware-unavailable': () => tr('请重新选择并预检固件。'),
-  'flash-tool-unavailable': () => tr('未找到可用的直刷工具，请检查厂商工具。'),
-  'flash-usb-unavailable': () => tr('无法读取刷机 USB 状态，请检查设备连接。'),
-  'flash-plan-changed': () => tr('设备或固件已变化，请重新核对后开始。'),
-  'flash-target-unavailable': () => tr('无法确认原目标，请检查连接并重试。'),
-  'flash-no-compatible-target': () => tr('未识别到与固件匹配的刷机设备。'),
-  'flash-profile-no-match': () => tr('该固件尚未完成应用内直刷验收，可使用厂商工具。'),
-  'flash-firmware-content-unverified': () => tr('固件结构检查通过，但整包内容与已验收的直刷版本不一致。请选择已验收固件，或使用厂商工具。'),
-  'flash-firmware-review-required': () => tr('本次核对已失效，请重新核对固件。'),
-  'flash-anchor-required': () => tr('无法确认原目标，请检查连接并重试。'),
-  'flash-mtk-port-unknown': () => tr('未能确认 MTK 下载端口。请只连接这一台设备，保持同一 USB 口，重试等待上电。'),
-  'flash-mtk-auto-target-present': () => tr('单设备自动直刷要求其他刷机设备先断开，目标设备先断电。'),
-  'flash-rk-auto-target-present': () => tr('已检测到刷机设备。请断开其他刷机设备，让目标设备断电后重新准备。'),
-  'flash-rk-auto-target-unconfirmed': () => tr('未能唯一确认 RK 刷机设备。请只保留一台目标设备，断电后重新准备。'),
-  'flash-rk-storage-unverified': () => tr('未能核实 RK 芯片或存储。请检查驱动和 USB 连接后重试。'),
-  'flash-vendor-busy': () => tr('厂商刷机工具仍在运行。请等待现有任务结束并关闭工具。'),
-  'flash-mode-mismatch': () => tr('刷机工具执行模式与所选模式不一致，未确认刷写结果。'),
-  'flash-loader-request-failed': () => tr('暂时无法进入刷机模式，请检查目标设备的 USB 调试连接。'),
-  'flash-firmware-missing-files': () => tr('固件缺少配套文件，请解压完整固件包后重新选择。'),
-  'flash-firmware-space': () => tr('准备固件所需的磁盘空间不足，请释放空间后重试。'),
-  'flash-firmware-read-failed': () => tr('无法读取固件，请检查文件是否可读，或复制到本机后重试。'),
-  'flash-firmware-changed': () => tr('固件文件已变化，请重新选择并预检。'),
-  'flash-platform-mismatch': () => tr('当前选择与固件或设备的刷机平台不匹配，未启动写入。'),
-  'flash-completion-unconfirmed': () => tr('写入结果未确认，请检查设备和厂商工具。'),
-  'flash-boot-unverified': () => tr('请检查设备能否启动，并核对固件版本。'),
-  'flash-wait-expired': () => tr('等待刷机设备超时，可再次开始。'),
-};
-const errorText = code => Object.hasOwn(errors, code) ? errors[code]() : tr('固件刷机操作未完成，请重试。');
+const errorText = code => diagnoseFlash(code).message;
 
 function firmwareMismatchActions({ button, theme, disabled, fingerprint, onCopyPath, onOpenVendor, onCopyFingerprint, feedback }) {
   const action = callback => () => { if (!disabled) void callback(); };
@@ -109,7 +82,7 @@ function firmwareMismatchActions({ button, theme, disabled, fingerprint, onCopyP
   </div>;
 }
 
-export default function FirmwareDirectPanel({ direct, platform, theme, file, blocked, onCopyFirmwarePath,
+export default function FirmwareDirectPanel({ active = true, direct, platform, theme, file, blocked, onAcceptance, onFix, onCopyFirmwarePath,
   onOpenVendor, onCopyFirmwareFingerprint, handoffFeedback, handoffDisabled, onReviewFirmware, reviewPending, reviewFeedback }) {
   useLocale();
   const title = useId();
@@ -117,7 +90,10 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, blo
   const { enabled, job: currentJob, busy, running, error, unavailable, toolReady, preparingTool, preparingLocalTool } = direct;
   const modes = (direct.modes || []).filter(mode => Object.hasOwn(modeLabels, mode));
   const defaultMode = defaultModes[platform];
-  const preferred = choice?.platform === platform ? choice.mode : defaultMode;
+  const [quantity, setQuantity] = useState(null);
+  const batch = file?.firmwareId && direct.batch?.firmwareId === file.firmwareId ? direct.batch : null;
+  const inBatch = ['running','preparing','ready'].includes(batch?.phase);
+  const preferred = inBatch ? batch.mode : choice?.platform === platform ? choice.mode : defaultMode;
   const mode = modes.includes(preferred) ? preferred : modes.includes(defaultMode) ? defaultMode : undefined;
   const fixedMode = modes.length === 1 && modes[0] === defaultMode;
   const ready = file?.ok && typeof file.firmwareId === 'string' && file.firmwareId.length > 0;
@@ -156,6 +132,10 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, blo
   const stepPercent = writeStatus ? validPercent(job.partPercent) ?? validPercent(job.stagePercent) : undefined;
   const meterPercent = percent ?? stepPercent;
   const formatProgressPending = formatting && meterPercent === undefined;
+  const staging = preparation === 'staging-firmware';
+  const showMeter = staging || verifying || (writing && !formatProgressPending);
+  const localProgress = !staging && percent === undefined && stepPercent !== undefined;
+  const board = verification?.board || direct.powerBoard;
   const dark = isDarkTheme(theme);
   const accent = dark ? 'text-amber-300' : 'text-amber-700';
   const button = 'inline-flex min-h-10 min-w-0 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
@@ -167,13 +147,42 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, blo
   const modeRiskId = `${title}-mode-risk`;
   const autoJob = available && job?.autoPowerOn === true;
   const powerReady = autoJob && !job.code && (platform === 'rk' ? job.phase === 'waiting' : job.phase === 'armed');
-  const targetBlocked = Boolean(busy || blocked);
+  const targetBlocked = Boolean(busy || blocked || direct.acceptanceBusy);
   const needsTool = toolReady === false;
-  const canArm = Boolean(available && ready && mode && !running && !targetBlocked && !needsTool && !contentMismatch &&
-    (sessionReview ? reviewed || quickChecked : !verification || modeVerified));
-  const showReview = sessionReview && ready && !contentMismatch && (quickReview
-    ? verification?.phase !== 'checking' && (!quickPackage || reviewExpired)
-    : !reviewed);
+  const pendingStart = useRef(null);
+  const lastMtkStart = useRef(null);
+  const firmwareId = file?.firmwareId;
+  const counting = !formatsStorage && quantity?.id === firmwareId && !!quantity;
+  const count = inBatch ? batch.size : counting ? Number(quantity.value) : undefined;
+  const nextId = inBatch && batch.phase === 'ready' ? job?.id : undefined;
+  const validBatch = !inBatch && !counting || (Number.isInteger(count) && count >= 2 && count <= 99 &&
+    !formatsStorage && (!inBatch || nextId && mode === batch.mode));
+  useLayoutEffect(() => () => { pendingStart.current = null; }, [active, platform, firmwareId, mode, available, needsTool, running, count, nextId]);
+  // Creating and releasing MTK's protected hard links changes the NTFS file
+  // identity. Renew the snapshot on the next explicit start, not after a failure.
+  const needsCheck = !inBatch && quickReview && (!quickChecked || (platform === 'mtk' && lastMtkStart.current === firmwareId));
+  const canCheck = typeof onReviewFirmware === 'function' && !firmwareCheckFailed(verification?.code) &&
+    (!quickPackage || verification.modes.includes(mode));
+  const canArm = Boolean(active && validBatch && available && ready && mode && !running && !targetBlocked && !needsTool && !contentMismatch &&
+    (inBatch || (needsCheck ? canCheck : sessionReview ? reviewed || quickChecked : !verification || modeVerified)));
+  async function start() {
+    if (!canArm || pendingStart.current) return;
+    const ticket = Symbol();
+    pendingStart.current = ticket;
+    try {
+      if (needsCheck) {
+        const checked = await onReviewFirmware(mode, { refresh: reviewExpired, jobId: job?.id, checkOnly: true });
+        if (checked !== true || pendingStart.current !== ticket) return;
+      }
+      if (platform === 'mtk' && quickReview) lastMtkStart.current = firmwareId;
+      await direct.arm({ firmwareId, mode, coldStart: true, ...(count && { batchSize: count }),
+        ...(nextId && { previousJobId: nextId }) });
+      setQuantity(null);
+    } finally {
+      if (pendingStart.current === ticket) pendingStart.current = null;
+    }
+  }
+  const showReview = !inBatch && sessionReview && ready && !contentMismatch && !quickReview && !reviewed;
   const canReview = Boolean(showReview && !targetBlocked && mode && typeof onReviewFirmware === 'function' &&
     verification?.phase !== 'checking' && (reviewExpired || !verification || verification.phase === 'passed' ||
       (verification.phase === 'review-required' && verification.modes.includes(mode)) ||
@@ -184,27 +193,163 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, blo
     onCopyFingerprint: onCopyFirmwareFingerprint, feedback: handoffFeedback,
   }) : null;
   const mismatch = (error ? error.code : job?.code) === 'flash-platform-mismatch';
-  return <section className={`min-w-0 space-y-3 self-start rounded-lg border p-3 ${theme.input}`} aria-labelledby={title}>
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0">
-        <h4 id={title} className="text-sm font-semibold">{tr('应用内直刷')}</h4>
-        {!available && <p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>
-          {typeof enabled === 'boolean' || unavailable ? errors['flash-profile-unverified']() : !error && tr('正在检查直刷支持…')}
-        </p>}
-        {available && !ready && !job && <p className={`mt-1 text-xs ${theme.textMuted}`}>{errors['flash-firmware-unavailable']()}</p>}
-      </div>
-      {available && !running && <div className="flex max-w-full flex-wrap items-center gap-2">
+  if (!file && !running && available && !needsTool && !error) return null;
+  const failure = error?.code || (job?.phase === 'failed' ? job.code : null) ||
+    (verification?.phase === 'failed' ? verification.code : null);
+  const fix = failure && diagnoseFlash(failure).action;
+  return <section className="fw-direct min-w-0" aria-labelledby={title}>
+    <h4 id={title} className="sr-only">{tr('应用内直刷')}</h4>
+    {!available && <p className="fw-muted">
+      {typeof enabled === 'boolean' || unavailable ? errorText('flash-profile-unverified') : !error && tr('正在检查直刷支持…')}
+    </p>}
+    {available && !running && <div className="fw-config">
+      <div className="fw-inline">
+        <span className="fw-muted">{tr('刷机模式')}</span>
         {fixedMode && <span className={`rounded-md px-2 py-1 text-xs ${theme.textMuted}`}>{modeLabels[mode]()}</span>}
-        {!fixedMode && modes.length > 0 && <SelectMenu ariaLabel={tr('刷机模式')} value={mode} isDark={dark}
-          disabled={Boolean(busy || blocked)} options={modes.map(value => ({ value, label: modeLabels[value]() }))}
-          onChange={value => setChoice({ platform, mode: value })} />}
+        {!fixedMode && modes.length > 0 && <FirmwareModes ariaLabel={tr('刷机模式')} value={mode}
+          disabled={targetBlocked || inBatch} options={modes.map(value => ({ value, label: modeLabels[value]() }))}
+          onChange={value => { pendingStart.current = null; setQuantity(null); setChoice({ platform, mode: value }); }} />}
+      </div>
+      {ready && !formatsStorage && !inBatch && <div className="fw-inline">
+        <label className="fw-inline"><input type="checkbox" disabled={targetBlocked} checked={counting}
+          onChange={e=>setQuantity(e.target.checked ? {id:firmwareId,value:'2'} : null)}/>{tr('连续刷机')}</label>
+        {counting && <label className="fw-inline"><input type="number" className="wb-field wb-compact" min="2" max="99"
+          aria-label={tr('刷机台数')} value={quantity.value} disabled={targetBlocked} aria-invalid={!validBatch}
+          onChange={e=>setQuantity({id:firmwareId,value:e.target.value})}/>{tr('台')}</label>}
+      </div>}
+    </div>}
+    {batch && <div className="fw-head fw-batch" role="status">
+      <strong>{tr('连续刷机')} · {batch.completed} / {batch.size}</strong>
+      <span>{batch.phase==='preparing'?tr('正在为下一台复核固件…'):batch.phase==='ready'?
+        direct.acceptanceBusy?tr('正在验收上一台设备…'):tr('断开上一台设备，再连接下一台断电设备。'):
+        batch.phase==='completed'?tr('已完成'):batch.phase==='running'?tr('进行中'):tr('已停止')}</span>
+      {batch.code&&batch.code!==job?.code&&<span className="fw-warning">{errorText(batch.code)}</span>}
+      {inBatch && <button type="button" className="wb-btn wb-compact" disabled={busy||!job?.id}
+        onClick={()=>direct.stopBatch(job.id)}>{tr('结束连续刷机')}</button>}
+    </div>}
+    {modeRisk && <p id={modeRiskId} role="status" className={`flex items-start gap-2 rounded-md px-2.5 py-2 text-xs leading-5 ${formatsStorage
+      ? `bg-red-500/10 ${dark ? 'text-red-300' : 'text-red-800'}` : `bg-amber-500/10 ${accent}`}`}>
+      <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
+      {modeRisk}
+    </p>}
+    {!running && !inBatch && ((!job && verification) || (sessionReview && ready)) && <div data-firmware-verification={verification?.phase || 'review-pending'}
+      role={verification?.phase === 'failed' ? 'alert' : 'status'} className={`space-y-1 break-words rounded-md border border-current/10 px-2.5 py-2 text-xs leading-5 ${verification?.phase === 'failed' ? accent : theme.textMuted}`}>
+      {verification?.phase === 'checking' && <p className="flex items-start gap-2">
+        <Loader2 size={14} aria-hidden="true" className="mt-0.5 shrink-0 animate-spin text-emerald-500" />
+        {quickReview ? (platform === 'rk' ? tr('正在检查固件结构，尚未写入设备。') : tr('正在检查固件及依赖文件，尚未写入设备。'))
+          : tr('正在重新校验整包固件，尚未写入设备。')}
+      </p>}
+      {!sessionReview && verification?.phase === 'passed' && <>
+        <p>{tr('当前固件已通过整包校验。开始刷机前还会再次核对。')}</p>
+        {mode && !modeVerified && <p className={accent}>{tr('该固件不支持当前选择的直刷模式。请选择已验收的模式。')}</p>}
+      </>}
+      {sessionReview && verification?.phase !== 'checking' && verification?.phase !== 'failed' && <>
+        {reviewExpired && <p className={accent}>{quickReview ? tr('点击准备上电自动刷机时，将自动重新检查当前固件。') : tr('本次核对已失效，请重新核对固件。')}</p>}
+        {verification?.phase === 'review-required' && <>
+          <p>{quickPackage ? (platform === 'rk' ? tr('结构检查通过，开始后会在复制时校验一次整包。')
+            : tr('固件结构及依赖已检查。'))
+            : reviewed ? tr('已确认本次固件及刷机模式。开始刷机前还会再次核对。')
+              : tr('当前固件已通过整包校验，请核对本次使用的板卡和模式。')}</p>
+          <p className={quickPackage ? "sr-only" : "break-all font-medium"}>{tr('目标板卡：{0}', { 0: verification.board })} · {file.fileName}
+            {mode && <span> · {modeLabels[mode]()}</span>}</p>
+          {!quickPackage && <p><span className="me-2">{tr('整包指纹（SHA-256）')}</span>
+            <code className="select-text font-mono tabular-nums">{`${verification.fingerprint.slice(0, 12)}…`}</code>
+          </p>}
+          {mode && !verification.modes.includes(mode) && <p className={accent}>{quickPackage
+            ? tr('所选刷机模式不适用于当前固件。') : tr('该固件不支持当前选择的直刷模式。请选择已验收的模式。')}</p>}
+        </>}
+        {!quickReview && <p>{tr('核对仅对当前固件和所选模式有效，不会保存为永久验收。')}</p>}
+      </>}
+      {verification?.phase === 'failed' && <>
+        <p className="font-medium">{tr('未开始刷机：固件校验未通过')}</p>
+        <p>{errorText(verification.code || 'flash-firmware-read-failed')}</p>
+        {mismatchActions}
+      </>}
+      {sessionReview && reviewFeedback}
+    </div>}
+    {busy && !preparingTool && !status && <div role="status" className={`space-y-1 text-xs ${theme.textMuted}`}>
+      <p>{phaseLabels.preparing()}</p>
+      <p className={accent}>{waitForAutoPowerOn()}</p>
+    </div>}
+    {available && ready && !running && <PostFlashAcceptance onAcceptance={onAcceptance} key={file.firmwareId} platform={platform} firmwareId={file.firmwareId} job={job} theme={theme} />}
+    <div className="fw-result" data-problem={!!failure}>
+    <div className="fw-outcome">
+    {status && <div className="space-y-2">
+      {showMeter ? <>
+        <ProgressCard title={status} stage={staging || localProgress ? undefined : writeStatus}
+          percent={staging ? preparationPercent : meterPercent}
+          label={staging ? tr('固件准备进度') : localProgress ? writeStatus : tr('刷机进度')}
+          valueText={localProgress ? writeStatus : undefined}
+          phase={localProgress ? job.progressStage + ':' + job.part : job.phase}>
+          {cancellableDirectPhases.has(job.phase) && <button type="button" className="wb-progress-action"
+            disabled={direct.cancelling} onClick={() => void direct.cancel(job.id)}><X aria-hidden="true"/>{tr('取消')}</button>}
+        </ProgressCard>
+        {job.targetLabel && <p className={`break-words text-xs ${theme.textMuted}`}>{job.targetLabel}</p>}
+      </> : <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0" role="status">
+          <p className={`flex items-center gap-2 text-sm font-medium ${writeSucceeded ? (dark ? 'text-emerald-300' : 'text-emerald-700') : ''}`}>
+            {running && <Loader2 size={15} aria-hidden="true" className="shrink-0 animate-spin text-emerald-500" />}
+            {writeSucceeded && <CheckCircle2 size={15} aria-hidden="true" className="shrink-0" />}
+            {status}
+          </p>
+          {job.targetLabel && <p className={`mt-0.5 break-words text-xs ${theme.textMuted}`}>{job.targetLabel}</p>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {cancellableDirectPhases.has(job.phase) && <button type="button" className={`${button} ${theme.button.secondary}`}
+            disabled={direct.cancelling} onClick={() => void direct.cancel(job.id)}>{tr('取消')}</button>}
+        </div>
+      </div>}
+      {(autoJob && !powerReady && ['preparing', 'confirming', 'authorizing', 'waiting'].includes(job.phase)) && <p className={`text-xs leading-5 ${accent}`}>
+        {waitForAutoPowerOn()}
+      </p>}
+      {staging && <p className={`text-xs leading-5 ${theme.textMuted}`}>
+        {platform === 'rk' && quickReview ? tr('正在复制固件并计算 SHA-256，尚未写入设备。') : tr('正在准备文件，尚未写入设备。')}
+      </p>}
+      {job.phase === 'authorizing' && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('如出现 Windows 管理员授权，请手动确认；工具就绪后再让设备进入刷机模式。')}</p>}
+      {powerReady && <div role="status" className={`space-y-1 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2 text-xs leading-5 ${dark ? 'text-emerald-300' : 'text-emerald-700'}`}>
+        <p className="font-semibold">{platform === 'rk'
+          ? tr('现在给目标设备上电，按板卡要求进入 Loader / Maskrom；系统将自动核对目标并刷机。')
+          : tr('现在给设备上电，工具识别到下载端口后会自动开始刷机。')}</p>
+        <p>{tr('只连接这台待刷设备，不要更换 USB 口或连接其他刷机设备。')}</p>
+      </div>}
+      {(writing || verifying) && <>
+        {formatProgressPending && <p className={`text-xs ${theme.textMuted}`}>{tr('工具暂未报告格式化进度。')}</p>}
+        {writing && !formatting && meterPercent === undefined &&
+          <p className={`text-xs ${theme.textMuted}`}>{tr('工具未报告准确总进度，正在写入…')}</p>}
+        <p className={`text-xs ${accent}`}>{formatting ? tr('格式化期间请保持 USB 连接和供电。') : writing ? tr('写入期间请保持 USB 连接和供电。')
+          : keepSameDevice()}</p>
+      </>}
+      {job.code && !(quickReview && sessionReviewExpired(job.code)) && job.code !== 'flash-platform-mismatch' && (job.phase !== 'cancelled' || job.code === 'flash-wait-expired') &&
+        <p role={firmwareCheckFailed(job.code) ? 'alert' : undefined}
+          className={`break-words text-xs leading-5 ${job.phase === 'failed' ? accent : theme.textMuted}`}>{errorText(job.code)}</p>}
+      {mismatchActions}
+    </div>}
+    {mismatch ? <p role="alert" className={`flex items-start gap-2 rounded-md bg-amber-500/10 px-2.5 py-2 text-xs leading-5 ${accent}`}>
+      <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
+      {errorText('flash-platform-mismatch')}
+    </p> : error && !(quickReview && sessionReviewExpired(error.code)) && <p role="alert" className={`text-xs ${accent}`}>{errorText(error.code)}</p>}
+    </div>
+    {fix && onFix && !running && !inBatch && !(quickReview && sessionReviewExpired(failure)) &&
+      <button className="wb-btn wb-compact" type="button" disabled={targetBlocked} onClick={()=>onFix(fix)}>
+        {fix==='file'?tr('更换固件'):fix==='detect'?tr('重新检测驱动'):tr('工具、驱动与厂商工具')}</button>}
+    </div>
+    {available && !running && <div className="fw-launch">
+      <div className="fw-guidance">
+      {ready && board && verification?.phase !== 'review-required' && <p className="font-medium">{board} · {file.fileName}</p>}
+      <p className="font-medium">{tr('单设备上电自动刷机（无需 ADB 或登记）')}</p>
+      {ready && !formatsStorage && <p className={accent}>{tr('点击即授权本次刷机。请核对固件来源与板卡，写入可能覆盖系统和数据。')}</p>}
+      {showReview && !quickReview && <p>{tr('尚未开始等待上电，请先核对本次固件。')}</p>}
+      <p>{platform === 'mtk' ? tr('不需要预先识别 COM 端口。只连接一台待刷设备，并保持断电。')
+        : tr('准备前让目标设备保持断电，并断开其他刷机设备。')}</p>
+      </div>
+      <div className="wb-actions">
         {showReview && <button type="button" disabled={!canReview} aria-busy={Boolean(reviewPending)}
           aria-describedby={modeRisk ? modeRiskId : undefined}
           className={`${button} ${theme.button.secondary}`} onClick={() => {
-            if (canReview) void onReviewFirmware(mode, { refresh: reviewExpired, jobId: job?.id, ...(quickReview ? { checkOnly: true } : {}) });
+            if (canReview) void onReviewFirmware(mode, { refresh: reviewExpired, jobId: job?.id });
           }}>
           {reviewPending && <Loader2 size={15} aria-hidden="true" className="shrink-0 animate-spin" />}
-          {quickReview ? reviewExpired ? tr('重新检查固件') : tr('检查固件') : tr('核对本次固件')}
+          {tr('核对本次固件')}
         </button>}
         {needsTool ? <>
           <button type="button" disabled={targetBlocked || !direct.prepareTool} aria-busy={preparingTool && !preparingLocalTool}
@@ -218,118 +363,15 @@ export default function FirmwareDirectPanel({ direct, platform, theme, file, blo
             {tr('选择本机工具')}
           </button>}
         </> : <button type="button" disabled={!canArm} className={`${button} ${theme.button.primary}`}
+          data-firmware-start={platform} data-firmware-id={firmwareId} data-firmware-mode={mode}
+          data-firmware-count={count} data-previous-job-id={nextId}
+          data-firmware-board={board} data-firmware-file={file?.fileName}
           aria-describedby={modeRisk ? modeRiskId : undefined}
-          onClick={() => {
-            if (!canArm) return;
-            void direct.arm({ firmwareId: file.firmwareId, mode, coldStart: true });
-          }}>
-          {busy ? <Loader2 size={15} className="shrink-0 animate-spin" aria-hidden="true" /> : <Download size={15} className="shrink-0" aria-hidden="true" />}
-          {tr('准备上电自动刷机')}
+          onClick={start}>
+          {busy || (quickReview && reviewPending) ? <Loader2 size={15} className="shrink-0 animate-spin" aria-hidden="true" /> : <Download size={15} className="shrink-0" aria-hidden="true" />}
+          {nextId ? tr('已换机，等待上电') : tr('准备上电自动刷机')}
         </button>}
-      </div>}
-    </div>
-    {!running && ((!job && verification) || (sessionReview && ready)) && <div data-firmware-verification={verification?.phase || 'review-pending'}
-      role={verification?.phase === 'failed' ? 'alert' : 'status'} className={`space-y-1 break-words rounded-md border border-current/10 px-2.5 py-2 text-xs leading-5 ${verification?.phase === 'failed' ? accent : theme.textMuted}`}>
-      {verification?.phase === 'checking' && <p className="flex items-start gap-2">
-        <Loader2 size={14} aria-hidden="true" className="mt-0.5 shrink-0 animate-spin text-emerald-500" />
-        {quickReview ? (platform === 'rk' ? tr('正在检查固件结构，尚未写入设备。') : tr('正在检查固件及依赖文件，尚未写入设备。'))
-          : tr('正在重新校验整包固件，尚未写入设备。')}
-      </p>}
-      {!sessionReview && verification?.phase === 'passed' && <>
-        <p>{tr('当前固件已通过整包校验。开始刷机前还会再次核对。')}</p>
-        {mode && !modeVerified && <p className={accent}>{tr('该固件不支持当前选择的直刷模式。请选择已验收的模式。')}</p>}
-      </>}
-      {sessionReview && verification?.phase !== 'checking' && verification?.phase !== 'failed' && <>
-        {reviewExpired && <p className={accent}>{quickReview ? tr('固件检查已失效，请重新检查。') : tr('本次核对已失效，请重新核对固件。')}</p>}
-        {verification?.phase === 'review-required' && <>
-          <p>{quickPackage ? (platform === 'rk' ? tr('结构检查通过。开始后会在复制时校验一次整包；写入前请核对指纹、板卡和模式。')
-            : tr('固件结构及依赖已检查，刷机前仍需确认固件来源、板卡和模式。'))
-            : reviewed ? tr('已确认本次固件及刷机模式。开始刷机前还会再次核对。')
-              : tr('当前固件已通过整包校验，请核对本次使用的板卡和模式。')}</p>
-          <p>{tr('目标板卡：{0}', { 0: verification.board })}</p>
-          {mode && <p><span className="me-2">{tr('刷机模式')}</span>{modeLabels[mode]()}</p>}
-          {!quickPackage && <p><span className="me-2">{tr('整包指纹（SHA-256）')}</span>
-            <code className="select-text font-mono tabular-nums">{`${verification.fingerprint.slice(0, 12)}…`}</code>
-          </p>}
-          {mode && !verification.modes.includes(mode) && <p className={accent}>{quickPackage
-            ? tr('所选刷机模式不适用于当前固件。') : tr('该固件不支持当前选择的直刷模式。请选择已验收的模式。')}</p>}
-        </>}
-        {!quickReview && <p>{tr('核对仅对当前固件和所选模式有效，不会保存为永久验收。')}</p>}
-      </>}
-      {verification?.phase === 'failed' && <>
-        <p className="font-medium">{tr('未开始刷机：固件校验未通过')}</p>
-        <p>{errorText(Object.hasOwn(errors, verification.code) ? verification.code : 'flash-firmware-read-failed')}</p>
-        {mismatchActions}
-      </>}
-      {sessionReview && reviewFeedback}
-    </div>}
-    {available && !running && <div className={`space-y-1 border-t border-current/10 pt-2 text-xs leading-5 ${theme.textMuted}`}>
-      <p className="font-medium">{tr('单设备上电自动刷机（无需 ADB 或登记）')}</p>
-      {showReview && !quickReview && <p>{tr('尚未开始等待上电，请先核对本次固件。')}</p>}
-      <p>{platform === 'mtk' ? tr('不需要预先识别 COM 端口。只连接一台待刷设备，并保持断电。')
-        : tr('准备前让目标设备保持断电，并断开其他刷机设备。')}</p>
-    </div>}
-    {modeRisk && <p id={modeRiskId} role="status" className={`flex items-start gap-2 rounded-md px-2.5 py-2 text-xs leading-5 ${formatsStorage
-      ? `bg-red-500/10 ${dark ? 'text-red-300' : 'text-red-800'}` : `bg-amber-500/10 ${accent}`}`}>
-      <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
-      {modeRisk}
-    </p>}
-    {busy && !preparingTool && !status && <div role="status" className={`space-y-1 text-xs ${theme.textMuted}`}>
-      <p>{phaseLabels.preparing()}</p>
-      <p className={accent}>{waitForAutoPowerOn()}</p>
-    </div>}
-    {status && <div className="space-y-2 border-t border-current/10 pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0" role="status">
-          <p className={`flex items-center gap-2 text-sm font-medium ${writeSucceeded ? (dark ? 'text-emerald-300' : 'text-emerald-700') : ''}`}>
-            {running && <Loader2 size={15} aria-hidden="true" className="shrink-0 animate-spin text-emerald-500" />}
-            {writeSucceeded && <CheckCircle2 size={15} aria-hidden="true" className="shrink-0" />}
-            {status}
-          </p>
-          {job.targetLabel && <p className={`mt-0.5 break-words text-xs ${theme.textMuted}`}>{job.targetLabel}</p>}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {cancellableDirectPhases.has(job.phase) && <button type="button" className={`${button} ${theme.button.secondary}`}
-            disabled={direct.cancelling} onClick={() => void direct.cancel(job.id)}>{tr('取消')}</button>}
-        </div>
       </div>
-      {(autoJob && !powerReady && ['preparing', 'confirming', 'authorizing', 'waiting'].includes(job.phase)) && <p className={`text-xs leading-5 ${accent}`}>
-        {waitForAutoPowerOn()}
-      </p>}
-      {preparation === 'staging-firmware' && <>
-        <progress className="h-2 w-full accent-cyan-500" max={100} value={preparationPercent} aria-label={tr('固件准备进度')} />
-        <p className={`flex flex-wrap justify-between gap-2 text-xs ${theme.textMuted}`}>
-          <span>{platform === 'rk' && quickReview ? tr('正在复制固件并计算 SHA-256，尚未写入设备。') : tr('正在准备文件，尚未写入设备。')}</span>
-          {preparationPercent !== undefined && <span>{preparationPercent}%</span>}
-        </p>
-      </>}
-      {job.phase === 'authorizing' && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('如出现 Windows 管理员授权，请手动确认；工具就绪后再让设备进入刷机模式。')}</p>}
-      {powerReady && <div role="status" className={`space-y-1 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2 text-xs leading-5 ${dark ? 'text-emerald-300' : 'text-emerald-700'}`}>
-        <p className="font-semibold">{platform === 'rk'
-          ? tr('现在给目标设备上电，按板卡要求进入 Loader / Maskrom；系统将自动核对目标并刷机。')
-          : tr('现在给设备上电，工具识别到下载端口后会自动开始刷机。')}</p>
-        <p>{tr('只连接这台待刷设备，不要更换 USB 口或连接其他刷机设备。')}</p>
-      </div>}
-      {(writing || verifying) && <>
-        {!formatProgressPending && <div className="firmware-write-meter" data-indeterminate={meterPercent === undefined || undefined}>
-          <progress max={100} value={meterPercent} aria-label={percent === undefined && stepPercent !== undefined ? writeStatus : tr('刷机进度')} />
-        </div>}
-        <div className={`flex flex-wrap items-start justify-between gap-2 text-xs ${theme.textMuted}`}>
-          <span>{formatProgressPending ? tr('工具暂未报告格式化进度。') : writeStatus}</span>
-          {percent !== undefined && <span className="ms-auto font-medium tabular-nums">{percent}%</span>}
-          {writing && !formatting && meterPercent === undefined && <span>{tr('工具未报告准确总进度，正在写入…')}</span>}
-        </div>
-        <p className={`text-xs ${accent}`}>{formatting ? tr('格式化期间请保持 USB 连接和供电。') : writing ? tr('写入期间请保持 USB 连接和供电。')
-          : keepSameDevice()}</p>
-      </>}
-      {job.code && job.code !== 'flash-platform-mismatch' && (job.phase !== 'cancelled' || job.code === 'flash-wait-expired') &&
-        <p role={firmwareCheckFailed(job.code) ? 'alert' : undefined}
-          className={`break-words text-xs leading-5 ${job.phase === 'failed' ? accent : theme.textMuted}`}>{errorText(job.code)}</p>}
-      {mismatchActions}
     </div>}
-    {mismatch ? <p role="alert" className={`flex items-start gap-2 rounded-md bg-amber-500/10 px-2.5 py-2 text-xs leading-5 ${accent}`}>
-      <TriangleAlert size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
-      {errors['flash-platform-mismatch']()}
-    </p> : error && <p role="alert" className={`text-xs ${accent}`}>{errorText(error.code)}</p>}
   </section>;
 }

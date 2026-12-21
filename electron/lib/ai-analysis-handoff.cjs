@@ -61,8 +61,9 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
     for (const [id, entry] of contexts) if (entry.expiresAt <= now() || entry.owner !== getOwner() || entry.owner.isDestroyed()) discardEntry(id);
   }
   function metadata(entry) {
-    const { entries: _entries, owner: _owner, generation: _generation, ...visible } = entry;
+    const { entries: _entries, owner: _owner, generation: _generation, materials, ...visible } = entry;
     return { ...visible, handoffId: entry.id, expiresAt: new Date(entry.expiresAt).toISOString(), contextRef: entry.contextRef ? { ...entry.contextRef } : undefined,
+      ...(materials && { materials:materials.map(({ id:_id, ...item },index) => ({ ...item,index })) }),
       taskTargets: entry.taskTargets?.map(target => ({ ...target })), provenance: { ...entry.provenance } };
   }
   async function create(input, trust, binding, foreground = false) {
@@ -78,7 +79,8 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
     const contextRef = trust === 'server-snapshot' ? contextReference(input.contextRef) : undefined;
     const taskTargets = trust === 'server-snapshot' ? targetMetadata(input.taskTargets) : undefined;
     if (!text.trim() && !taskTargets?.length) throw fail(tr('没有可带入 AI 工作区的上下文。'));
-    const capturedAt = now(), provenance = { trust, origin, ...(binding ? { binding } : {}) };
+    const batched=trust==='server-snapshot'&&origin==='perfetto'&&input.spool;
+    const capturedAt = now(), provenance = { trust, origin:batched?'perfetto-batches':origin, ...(binding ? { binding } : {}) };
     const releaseQueued = queued.reserve(Buffer.byteLength(text));
     const operation = { owner, controller: new AbortController() }; active.add(operation);
     const signal = operation.controller.signal;
@@ -90,16 +92,24 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
         text: text || taskTargets.map(target => target.label).join('\n'), capturedAt, provenance,
         truncated: input.truncated === true, ...(origin === 'ip-control' && input.windowInfo && trust === 'server-snapshot' ? { windowInfo: input.windowInfo } : {}),
         timeBasis: trust === 'server-snapshot' && input.timeBasis || tr('冻结上下文；来源时钟与设备事实需按来源说明核对') }],
-        selection: { maxLines: 2000, contextLines: 0 }, now: capturedAt }, { locale: getLocale(), signal });
+        selection: { contextLines: 0 }, now: capturedAt }, { locale: getLocale(), signal });
+      if(trust==='server-snapshot'&&origin==='perfetto'){
+        const entry=result.entries[0];
+        if(!entry||entry.redactions||entry.originalLineCount!==entry.retainedLineCount||
+          entry.retainedLineCount!==entry.lineCount||(!input.truncated&&entry.truncated)){
+          throw fail(tr('异常材料未完整保留，请重新打开记录后再试，未发送。'));
+        }
+      }
       if (!current()) throw fail(tr('AI 工作区窗口已变化，请重新带入上下文。'));
       purge();
       if (result.bytes > LIMITS.sourceBytes || [...contexts.values()].reduce((sum, entry) => sum + entry.bytes, result.bytes) > LIMITS.totalBytes) throw fail(tr('AI 上下文暂存已满，请稍后重试。'));
       // Label/question redaction shares the worker, without promoting view metadata into device facts.
       const labels = await freeze({ sources: [{ kind: 'text', label: title, target: '', text: question || title, capturedAt, provenance }],
-        selection: { maxLines: 2000, contextLines: 0 }, now: capturedAt }, { locale: getLocale(), signal });
+        selection: { contextLines: 0 }, now: capturedAt }, { locale: getLocale(), signal });
       if (!current()) throw fail(tr('AI 工作区窗口已变化，请重新带入上下文。'));
       const id = randomUUID();
-      const frozen = await freezeCarrier({ id, origin, title: labels.entries[0].label,
+      const materials = trust === 'server-snapshot' && origin === 'reproduction' && input.materials;
+      const frozen = await freezeCarrier({ id, origin, title: labels.entries[0].label, ...(materials && { materials }),
         question: labels.entries[0].text.replace(/^\[L\d+\] /gm, ''), deviceId: sanitize(deviceId),
         ...(contextRef ? { contextRef } : {}), ...(taskTargets ? { taskTargets } : {}), entries: result.entries,
         provenance, createdAt: new Date(capturedAt).toISOString(), expiresAt: capturedAt + LIMITS.ttl,
@@ -109,7 +119,7 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
       staged = frozen.bytes; stagedBytes += staged;
       releaseResident = residentBudget.reserve(frozen.bytes);
       const entry = { ...frozen.preview, owner, generation, bytes: frozen.bytes };
-      if (basket && !taskTargets?.length) {
+      if (basket && !taskTargets?.length && !materials) {
         const { id, origin, title, question, deviceId, createdAt, provenance, truncated, entries } = entry;
         const saved = await basket.append({ id, origin, title, question, deviceId, createdAt, provenance, truncated: Boolean(truncated), entries }, { signal });
         entry.basketItem = true; entry.basketRevision = saved.revision;
@@ -133,8 +143,11 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
       if (args.reference) {
         const shapes = { serial: ['kind', 'workspace', 'sessionId'], 'ip-control': ['kind', 'sessionId'], ssh: ['kind', 'sessionId', 'terminalId'], artifact: ['kind', 'artifactId', 'name'], 'task-run': ['kind', 'taskId'], 'task-round': ['kind', 'taskId', 'round', 'targetIndex'] };
         shapes['stress-comparison'] = ['kind','beforeId','afterId'];
+        shapes.perfetto = ['kind','id','digest'];
         const reference = args.reference, keys = shapes[reference.kind];
-        if (!keys || Object.keys(reference).length !== keys.length || keys.some(key => typeof reference[key] !== 'string' || !reference[key] || reference[key].length > (key === 'artifactId' ? 2048 : 512))) throw fail(tr('AI 上下文引用无效。'));
+        if(reference.kind==='perfetto'&&(!uuid.test(reference.id)||!/^[a-f0-9]{64}$/.test(reference.digest)))throw fail(tr('AI 上下文引用无效。'));
+        const firmwareOnly=reference.kind==='stress-comparison' && Object.hasOwn(reference,'firmwareOnly') && reference.firmwareOnly===true;
+        if (!keys || Object.keys(reference).length !== keys.length+Number(firmwareOnly) || keys.some(key => typeof reference[key] !== 'string' || !reference[key] || reference[key].length > (key === 'artifactId' ? 2048 : 512))) throw fail(tr('AI 上下文引用无效。'));
         if (readingReference) throw fail(tr('正在读取一份 AI 来源，请稍后重试。'));
         const owner = getOwner();
         if (!owner || owner.isDestroyed()) throw fail(tr('AI 工作区窗口不可用。'));
@@ -144,13 +157,16 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
         try {
           const input = await readReference(reference, { signal: operation.controller.signal });
           if (owner.isDestroyed() || owner !== getOwner() || generations.get(owner) !== generation || lifecycle !== initialLifecycle) throw fail(tr('AI 工作区窗口已变化，请重新带入上下文。'));
-          return await create(input, 'server-snapshot', createHash('sha256').update(JSON.stringify(reference)).digest('hex'), true);
+          const binding=reference.kind==='perfetto'&&input.spool
+            ? require('./performance-trace-material.cjs').keyFor(reference)
+            : createHash('sha256').update(JSON.stringify(reference)).digest('hex');
+          return await create(input, 'server-snapshot', binding, true);
         } finally { active.delete(operation); readingReference = false; }
       }
       const view = args.view;
       if (!view || Object.keys(view).some(key => !['origin', 'title', 'question', 'text', 'deviceId', 'truncated'].includes(key))
         || Object.hasOwn(view, 'truncated') && typeof view.truncated !== 'boolean'
-        || !['log-filter', 'log-marker', 'log-diagnostic', 'serial-selection', 'ssh-selection', 'device-error'].includes(view.origin)) throw fail(tr('AI 上下文格式无效或超过大小限制。'));
+        || !['log-filter', 'log-marker', 'log-diagnostic', 'serial-selection', 'ssh-selection', 'device-error', 'perfetto', 'selected-text'].includes(view.origin)) throw fail(tr('AI 上下文格式无效或超过大小限制。'));
       return create(view, 'renderer-view', undefined, true);
     },
     get: id => metadata(resolve(id)),
@@ -168,7 +184,8 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
     resolveBasket: (revision, options) => basket ? basket.resolve(revision, options) : { revision: 0, items: [], entries: [] },
     async resolveForWorkspace(id) {
       const entry = resolve(id);
-      return { ...metadata(entry), entries: entry.entries.map(item => ({ ...item, provenance: { ...item.provenance },
+      return { ...metadata(entry), ...(entry.materials && { materials:structuredClone(entry.materials) }),
+        entries: entry.entries.map(item => ({ ...item, provenance: { ...item.provenance },
         windowInfo: item.windowInfo ? { ...item.windowInfo } : undefined,
         originalLineNumbers: item.originalLineNumbers?.slice(), events: item.events?.map(event => ({ ...event })) })) };
     },
@@ -177,6 +194,14 @@ function createHandoffBroker({ getOwner, freeze, publish, readReference, basket,
 }
 async function readReference(reference, options) {
   if (!reference || typeof reference !== 'object') throw fail(tr('AI 上下文引用无效。'));
+  if(reference.kind==='perfetto'){
+    try {return await require('./performance-monitor.cjs').readTraceEvidence(reference,options);}
+    catch(error){
+      if(error.code==='storage')throw fail(tr('本机可用空间不足，无法准备完整异常材料。'));
+      if(error.code==='cancelled')throw fail(tr('操作已取消'));
+      throw fail(tr('跟踪记录已变化或无法完整读取，未发送。'));
+    }
+  }
   if (reference.kind === 'ip-control') {
     const ip = require('./ip-control-ipc.cjs');
     const snapshot = ip.readAnalysisSnapshot(reference.sessionId);
@@ -234,7 +259,9 @@ function runtime() {
 function register(ipcMain) {
   const ctx = require('./app-context.cjs');
   for (const method of ['create', 'get', 'list', 'remove', 'clear']) ipcMain.handle(`ai-handoff:${method}`, async (event, args) => {
-    const windows = method === 'create' && args?.reference?.kind !== 'ip-control' ? [ctx.getMainWindow(), ctx.getLogAnalyzerWindow()] : [ctx.getMainWindow()];
+    const mayUseLogWindow = method === 'create' && !['ip-control','perfetto'].includes(args?.reference?.kind)
+      && args?.view?.origin !== 'selected-text';
+    const windows = mayUseLogWindow ? [ctx.getMainWindow(), ctx.getLogAnalyzerWindow()] : [ctx.getMainWindow()];
     const allowed = windows.some(window => window && !window.isDestroyed() && window.webContents === event.sender && event.senderFrame === window.webContents.mainFrame);
     if (!allowed) return { ok: false, code: 'AI_HANDOFF_OWNER', error: tr('仅允许在应用主窗口或日志窗口带入 AI 上下文。') };
     try {

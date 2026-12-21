@@ -4,6 +4,7 @@ const { tr } = require('./localization.cjs');
 const { validateReport, UUID } = require('./ai-workspace-history.cjs');
 const { atomicWriteAsync, cancelled } = require('./ai-workspace-store-async.cjs');
 const { contentBytes } = require('./ai-context-limits.json');
+const { traceBudget } = require('./performance-trace-manifest.cjs');
 
 const BASKET_LIMITS = Object.freeze({ items: 8, bytes: contentBytes });
 const fail = (code = 'AI_BASKET_INVALID', message = tr('本地证据篮无效或已损坏；原文件已保留。')) => Object.assign(new Error(message), { code, safe: true });
@@ -70,8 +71,11 @@ function createEvidenceBasketStore({ filename, io = fs }) {
     }
   }
   function publicBasket(value) {
-    return { revision: value.revision, bytes: Buffer.byteLength(JSON.stringify(value)), items: value.items.map(({ entries, ...item }) => ({ ...item,
-      bytes: Buffer.byteLength(JSON.stringify(entries)), lineCount: entries.reduce((sum, entry) => sum + entry.lineCount, 0) })) };
+    return { revision: value.revision, bytes: Buffer.byteLength(JSON.stringify(value)), items: value.items.map(({ entries, ...item }) => {
+      const perfetto=traceBudget(entries[0]);
+      return { ...item, ...(perfetto&&{perfetto}), bytes: Buffer.byteLength(JSON.stringify(entries)),
+        lineCount: entries.reduce((sum, entry) => sum + entry.lineCount, 0) };
+    }) };
   }
   function mutate(change, flag) {
     const result = tail.catch(() => {}).then(async () => {

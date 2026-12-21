@@ -15,7 +15,9 @@ let initialDevices;
 let selectionStorageEffect;
 traverse(ast, {
   VariableDeclarator({ node }) {
-    if (node.id.type === 'ArrayPattern' && node.id.elements[0]?.name === 'devices') initialDevices = node.init.arguments[0];
+    if (node.id.type === 'ArrayPattern' && node.id.elements[0]?.name === 'inventory') {
+      initialDevices = node.init.arguments[0].properties.find(field=>field.key.name==='devices').value;
+    }
     if (node.id.name === 'fetchDevices') fetchCallback = node.init;
   },
   CallExpression(call) {

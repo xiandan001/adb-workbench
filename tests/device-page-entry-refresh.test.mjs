@@ -71,6 +71,7 @@ function fixture({ page = 'devices', initialRows = [], discover = async () => in
   const membershipOriginRef = { current: null };
   const context = {
     tr, resolveActiveDeviceId, centerPage, rememberedCenterPages: { current: {} },
+    performance, routeStart: { current: 0 },
     historyVersion: { current: 0 }, worksetTargetRef: { current: '' }, devicesRef: { current: initialRows },
     membershipOriginRef, rememberMembershipOrigin: origin => { membershipOriginRef.current = origin; },
     document: { ...target('document'), visibilityState: 'visible' },
@@ -287,11 +288,13 @@ test('an already recovered channel clears its manual warning while another chann
 });
 
 test('retained unconfirmed rows keep the existing connection layout without counting as online', () => {
-  const evaluate = (devices, connectionFormOpen = false) => runInNewContext(
+  const evaluate = (devices, connectionFormOpen = false, initial = false) => runInNewContext(
     `${[...connectionDeclarations.values()].sort((a, b) => a.start - b.start).map(node => source.slice(node.start, node.end)).join('\n')} JSON.stringify({ hasOnlineDevice, hasConnectionRows, showConnectionForm });`,
-    { devices, connectionFormOpen });
+    { devices, connectionFormOpen, discoveryNotice:{initial} });
   const unconfirmed = [{ id: 'USB-A', status: 'unconfirmed' }];
   assert.deepEqual(JSON.parse(evaluate(unconfirmed)), { hasOnlineDevice: false, hasConnectionRows: true, showConnectionForm: false });
   assert.equal(JSON.parse(evaluate(unconfirmed, true)).showConnectionForm, true);
   assert.deepEqual(JSON.parse(evaluate([])), { hasOnlineDevice: false, hasConnectionRows: false, showConnectionForm: true });
+  assert.equal(JSON.parse(evaluate([], false, true)).showConnectionForm, false);
+  assert.equal(JSON.parse(evaluate([], true, true)).showConnectionForm, true);
 });

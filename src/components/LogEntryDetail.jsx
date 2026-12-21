@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookmarkPlus, Copy, Sparkles, X } from 'lucide-react';
+import { BookmarkPlus, Copy, FileCode2, Sparkles, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
 import { trapAppMessageFocus } from '../shared/appMessageDialog.js';
@@ -20,6 +20,17 @@ export default function LogEntryDetail({ entry, context = [], scopeLabel = '', o
   const filter = (field, value) => { onFilter?.({ field, value, mode: 'include' }); onClose(); };
   const pkg = entry.pkg || entry.processName || '';
   const heading = temporary ? tr('临时日志上下文') : tr('日志原文详情');
+  async function locateSource() {
+    const rows = context.slice(0, 11);
+    const selected = rows.findIndex(row => row === entry || (entry.id != null && row.id === entry.id));
+    if (selected < 0) rows.unshift(entry);
+    else rows[selected] = entry;
+    const text = rows.map(row => logListPreview(row.raw, row === entry ? 16384 : 4096).text).join('\n');
+    try {
+      const result = await window.electronAPI.logIde(text);
+      setMessage(result?.ok ? '' : tr('操作失败，请重试'));
+    } catch { setMessage(tr('操作失败，请重试')); }
+  }
   return <dialog ref={dialog} aria-label={heading} onKeyDown={trapAppMessageFocus} onCancel={event => { event.preventDefault(); onClose(); }}
     className={`m-auto max-h-[90vh] w-[min(64rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border p-0 shadow-2xl backdrop:bg-black/55 ${panel}`}>
     <header className="flex items-center gap-3 border-b border-slate-400/20 p-4"><div className="min-w-0 flex-1"><h3 className="text-sm font-semibold">{heading}</h3>
@@ -35,6 +46,7 @@ export default function LogEntryDetail({ entry, context = [], scopeLabel = '', o
       {message && <p role="status" className={`text-xs ${muted}`}>{message}</p>}
     </div>
     <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-400/20 p-4"><button type="button" onClick={async () => { try { await navigator.clipboard.writeText(entry.raw); setMessage(tr('原文已复制，未修改日志。')); } catch { setMessage(tr('复制失败，请手动选择原文复制。')); } }} className={button}><Copy size={13} className="mr-1 inline" />{tr('复制原文')}</button>
+      <button type="button" onClick={locateSource} className={button}><FileCode2 size={13} className="mr-1 inline" />{tr('定位源码')}</button>
       {!temporary && <><button type="button" disabled={busy || !onMark} onClick={() => onMark(entry)} className={button}><BookmarkPlus size={13} className="mr-1 inline" />{tr('标记此问题')}</button><button type="button" disabled={busy || !onAnalyze} onClick={() => onAnalyze(context.length ? context : [entry])} className={button}><Sparkles size={13} className="mr-1 inline" />{tr('分析这段上下文')}</button></>}</footer>
   </dialog>;
 }

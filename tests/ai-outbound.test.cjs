@@ -37,6 +37,7 @@ function fixture(options = {}) {
       setImmediate(() => {
         if (options.interrupt === 'request') { req.emit('close'); return; }
         const res = new EventEmitter(); res.statusCode = options.httpStatus || 200; res.headers = {}; res.destroy = () => destroyed.push('response');
+        if (options.contentType) res.headers['content-type'] = options.contentType;
         callback(res);
         if (options.interrupt === 'aborted' || options.interrupt === 'close') {
           res.emit('data', Buffer.from('partial data'));
@@ -47,7 +48,10 @@ function fixture(options = {}) {
         }
         if (options.requestCloseWithResponse) req.emit('close');
         const value = { choices: [{ message: { content: 'fixture answer' } }], usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 } };
-        if (JSON.parse(text).stream) res.emit('data', Buffer.from('data: ' + JSON.stringify({ usage: value.usage }) + '\n\ndata: [DONE]\n\n'));
+        if (options.jsonFallback) {
+          const bytes = Buffer.from('\ufeff  \n' + JSON.stringify(value, null, 2));
+          for (const byte of bytes) res.emit('data', Buffer.from([byte]));
+        } else if (JSON.parse(text).stream) res.emit('data', Buffer.from('data: ' + JSON.stringify({ usage: value.usage }) + '\n\ndata: [DONE]\n\n'));
         else res.emit('data', Buffer.from(JSON.stringify(value)));
         res.emit('end');
         res.emit('close');
@@ -99,6 +103,24 @@ test('visible frozen messages exactly match network bytes; wrong owner and reuse
   assert.equal(usage.complete, true);
 });
 
+test('a reviewed streaming request receiving JSON records its usage once, even with a missing or stale content type', async t => {
+  for (const contentType of ['application/json', undefined, 'text/event-stream']) {
+    const f = fixture({ jsonFallback: true, contentType }); t.after(() => f.transport.cleanup());
+    const sent = f.send('streaming fixture', true);
+    await waitUntil(() => f.transport.gate.list(f.owner).pending.length === 1);
+    const previewId = f.transport.gate.list(f.owner).pending[0].id;
+    assert.equal(f.transport.gate.get(f.owner, { previewId }).selectedRequest.parameters.stream, true);
+    assert.equal(f.calls.length, 0);
+    await f.transport.gate.decide(f.owner, { previewId, decision: 'send' });
+    await sent; await turn();
+    const usage = f.transport.gate.list(f.owner).operations[0].usage;
+    assert.equal(f.calls.length, 1);
+    assert.equal(usage.observedRequests, 1);
+    assert.deepEqual(usage.actual, { inputTokens: 12, outputTokens: 7, totalTokens: 19 });
+    assert.equal(usage.complete, true);
+  }
+});
+
 test('fixed map batch has one consent, derived reduce has a new consent, streaming remains streaming', async t => {
   const f = fixture(); t.after(() => f.transport.cleanup());
   const complete = f.transport.withOperation({ title: 'fixture analysis' }, async () => {
@@ -120,6 +142,7 @@ test('fixed map batch has one consent, derived reduce has a new consent, streami
   await complete; assert.equal(f.calls.length, 3);
   assert.equal(f.calls[2].body.stream, true);
   assert.equal(f.calls[2].body.stream_options.include_usage, true);
+  assert.deepEqual(f.transport.gate.list(f.owner).operations[0].usage.actual, { inputTokens: 36, outputTokens: 21, totalTokens: 57 });
 });
 
 test('declining and owner destruction cancel queued/active requests without hidden network retries', async t => {

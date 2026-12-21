@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "./styles/neutralDark.css";
+@import "./styles/workbenchPalette.css";
 @import "./styles/appCursor.css";
+@import "./styles/progress.css";
+@import "./styles/controls.css";
 
 html, body, #root {
   height: 100%;
@@ -15,6 +18,8 @@ body {
   overflow: hidden; /* App-like feel */
 }
 
+/* A nonzero duration activates the implicit "all" transition even on the
+   window surface, keeping the previous theme visible for a paint. */
 html[data-reduced-motion="true"],
 html[data-reduced-motion="true"] *,
 html[data-reduced-motion="true"] *::before,
@@ -22,7 +27,7 @@ html[data-reduced-motion="true"] *::after {
   scroll-behavior: auto !important;
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  transition-duration: 0ms !important;
   transition-delay: 0ms !important;
 }
 
@@ -37,7 +42,7 @@ html[data-reduced-motion="true"] .animate-spin {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0ms !important;
     transition-delay: 0ms !important;
   }
 
@@ -72,7 +77,6 @@ html[data-reduced-motion="true"] .animate-spin {
   -ms-user-select: text !important;
   cursor: text;
 }
-
 /* Custom terminal output area with selection */
 .terminal-selectable {
   user-select: text !important;
@@ -88,11 +92,4 @@ html[data-reduced-motion="true"] .animate-spin {
   -moz-user-select: text !important;
   -ms-user-select: text !important;
   cursor: text;
-}
-
-/* 更新安装加载条动画 */
-@keyframes loading {
-  0% { transform: translateX(-100%); }
-  50% { transform: translateX(0%); }
-  100% { transform: translateX(100%); }
 }

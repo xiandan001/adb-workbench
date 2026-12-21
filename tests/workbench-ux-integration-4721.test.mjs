@@ -30,6 +30,7 @@ test('late workset application defaults cannot overwrite target or package edits
     let release; const loaded = new Promise(resolve => { release = resolve; });
     const values = {}, mounted = { current: false }, epoch = { current: 0 }, loadTicket = { current: 0 }, targetEdited = { current: false };
     const bindings = { open: true, mounted, epoch, loadTicket, targetEdited, nameEdited: { current: false }, deviceId: 'A', packageName: '', devices: [{ id: 'A' }], page: 'devices', pages: { devices: 'Devices' }, suggestWorksetName, dialog: { current: { showModal() {}, close() {} } }, document: { activeElement: { focus() {} } },
+      window:{ electronAPI:{} }, setStationChoice() {}, setStations() {},
       setTarget: value => { values.target = value; }, setApplication: value => { values.application = value; }, setName() {}, setError() {}, setNotice() {}, setBusy() {}, load: () => { loadTicket.current++; return loaded; } };
     const cleanup = runInNewContext(`(${callback})`, bindings)();
     if (changed === 'target') { targetEdited.current = true; values.target = 'B'; values.application = ''; }
@@ -44,11 +45,26 @@ test('late workset application defaults cannot overwrite target or package edits
   assert.match(source, /targetEdited\.current = true; setApplication/);
 });
 
+const worksetSource='src/components/WorkbenchWorksets.jsx';
+const supportedPage='const supported='+initializer(worksetSource,'supported')+';\n';
+test('workset save keeps home and refuses unsupported pages instead of substituting devices',async()=>{
+  const code='const pages=('+initializer(worksetSource,'PAGE_LABELS')+')();\n'+supportedPage+declaration(worksetSource,'save')+'\nsave()';
+  const pages=[];
+  for(const page of ['home','settings','firmware','devices']){
+    await runInNewContext(code,{
+      page,tr:x=>x,action:(_,run)=>run(),name:'Test',mounted:{current:false},loadTicket:{current:0},
+      target:'A',application:'',selectedStation:undefined,stationChoice:'',
+      window:{electronAPI:{worksetSave:async item=>{pages.push(item.page);return {ok:true};}}}
+    });
+  }
+  assert.deepEqual(pages,['home','devices']);
+});
 test('late initial workset list cannot overwrite the result of a newer explicit save', async () => {
   let release; const oldList = new Promise(resolve => { release = resolve; }); let visible;
   const code = declaration('src/components/WorkbenchWorksets.jsx', 'load') + '\n' + declaration('src/components/WorkbenchWorksets.jsx', 'save') + '\n({load,save})';
   const old = { ok: true, items: [{ id: 'old' }], context: {} }, current = { ok: true, items: [{ id: 'new' }], context: {} };
-  const api = runInNewContext(code, { epoch: { current: 1 }, loadTicket: { current: 0 }, mounted: { current: true },
+  const api = runInNewContext(supportedPage+code, { epoch: { current: 1 }, loadTicket: { current: 0 }, mounted: { current: true },
+    selectedStation:undefined, stationChoice:'',
     window: { electronAPI: { worksetList: () => oldList, worksetSave: async () => current } },
     setData: value => { visible = value; }, setNotice() {}, name: 'Current configuration', nameEdited: { current: false }, target: 'A', application: 'com.fixture', pages: { devices: 'Devices' }, page: 'devices',
     action: async (_operation, run) => run(), confirmAppMessage: async () => true, tr: value => value });
@@ -59,13 +75,14 @@ test('late initial workset list cannot overwrite the result of a newer explicit 
 test('a stale initial list failure cannot replace feedback after a successful workset save', async () => {
   let rejectOld; const old = new Promise((_resolve, reject) => { rejectOld = reject; });
   const values = { error: '', notice: '', items: [] }, scope = { open: true, busy: '', epoch: { current: 0 }, loadTicket: { current: 0 }, targetEdited: { current: false }, nameEdited: { current: false }, mounted: { current: false },
+    selectedStation:undefined, stationChoice:'', setStationChoice() {}, setStations() {},
     deviceId: 'A', packageName: '', devices: [{ id: 'A' }], suggestWorksetName, name: 'Saved', target: 'A', application: '', page: 'devices', pages: { devices: 'Devices' },
     window: { electronAPI: { worksetList: () => old, worksetSave: async () => ({ ok: true, items: [{ id: 'saved' }], context: {} }) } },
     dialog: { current: { showModal() {}, close() {} } }, document: { activeElement: { focus() {} } },
     setTarget() {}, setApplication() {}, setName() {}, setBusy() {}, setData: value => { values.items = value.items; },
     setError: value => { values.error = value; }, setNotice: value => { values.notice = value; }, confirmAppMessage: async () => true, tr: value => value };
   const code = ['load', 'action', 'save'].map(name => declaration('src/components/WorkbenchWorksets.jsx', name)).join('\n') + `\nconst cleanup=(${effect('src/components/WorkbenchWorksets.jsx', 'targetEdited.current = false')})(); ({save,cleanup});`;
-  const api = runInNewContext(code, scope); await api.save(); rejectOld(Error('obsolete read failure'));
+  const api = runInNewContext(supportedPage+code, scope); await api.save(); rejectOld(Error('obsolete read failure'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(values.items[0].id, 'saved'); assert.match(values.notice, /工作集已保存/); assert.equal(values.error, ''); api.cleanup();
 });

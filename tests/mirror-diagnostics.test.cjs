@@ -15,6 +15,19 @@ test('split signatures and giant lines are classified with bounded raw carry, pa
   monitor.output(Buffer.alloc(1024 * 1024, 65), 'stderr'); assert.ok(monitor.bufferedBytes() <= 4096); monitor.output(Buffer.from('\nCannot create Audio'), 'stderr'); assert.equal(monitor.output(Buffer.from('Record\n'), 'stderr').audioStartupFailure, true);
   monitor.finish('exit', { exitCode: 1 }); assert.equal(monitor.bufferedBytes(), 0); assert.equal(rows.at(-1).diagnosticPartial, true); assert.ok(rows.at(-1).diagnosticTail.includes('AUDIO_CAPTURE')); const count = rows.length; monitor.dispose(); monitor.output(Buffer.from('ERROR: SECRET\n')); monitor.event('ready'); assert.equal(rows.length, count);
 });
+test('Windows D3D11VA and legacy renderer texture sizes signal video readiness across pipe chunks', () => {
+  for (const prefix of ['Texture (D3D11VA)', 'Texture', 'Initial texture', 'New texture']) {
+    const monitor = createMirrorDiagnostics({ transport: 'adb' });
+    assert.equal(monitor.output('INFO: ' + prefix.slice(0,3), 'stderr').videoReady, false);
+    assert.equal(monitor.output(prefix.slice(3) + ': 1920x1080\r\n', 'stderr').videoReady, true);
+    const row = monitor.event('ready',{readiness:'texture'});
+    assert.deepEqual([row.width,row.height], [1920,1080]);
+  }
+  for (const line of ['INFO: Texture:', 'INFO: Texture: 0x0', 'INFO: Texture (D3D11VA): 20000x300',
+    'ERROR: Texture: 1920x1080', 'INFO: Renderer: direct3d11']) {
+    assert.equal(createMirrorDiagnostics({transport:'adb'}).output(line).videoReady,false);
+  }
+});
 test('strict event projection ignores arbitrary text and unsafe values without invoking accessors or proxy traps', () => {
   const secret = 'SECRET C:/private https://host/?token=token';
   const row = normalizeMirrorLogEvent({ source: 'mirror', event: 'failure', transport: 'adb', reason: secret, phase: secret, signal: secret, exitCode: Infinity, width: 20000, toolVersion: secret, diagnosticTail: ['AUDIO_CAPTURE', secret], message: secret });

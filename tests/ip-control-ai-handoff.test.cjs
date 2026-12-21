@@ -70,6 +70,30 @@ test('empty datagram remains an explicit zero byte record; complete 65507 byte d
 test('worker packaging includes the network evidence formatter; no socket creation, clipboard or model action is exposed in the formatter', () => {
   const conf = JSON.parse(fs.readFileSync(path.resolve(__dirname,'../electron-builder.json'),'utf8'));
   assert.ok(conf.asarUnpack.includes('electron/lib/ip-control-ai-evidence.cjs'));
-  const registration = fs.readFileSync(path.resolve(__dirname,'../electron/lib/ai-analysis-handoff.cjs'),'utf8');
-  assert.match(registration,/method === 'create' && args\?\.reference\?\.kind !== 'ip-control'/);
+  const formatter = fs.readFileSync(path.resolve(__dirname,'../electron/lib/ip-control-ai-evidence.cjs'),'utf8');
+  assert.doesNotMatch(formatter,/createConnection\(|createSocket\(|clipboard\.|aiWorkspaceAnalyze\(/);
+});
+
+test('real IPC registration reserves network sessions, trace references and desktop selections for main-frame use',async()=>{
+  const filename=path.resolve(__dirname,'../electron/lib/ai-analysis-handoff.cjs'), local=createRequire(filename);
+  const module={exports:{}}, handlers={}, requests=[];
+  const window=()=>({webContents:{mainFrame:{}},isDestroyed:()=>false});
+  const main=window(), log=window(), other=window();
+  const ctx={getMainWindow:()=>main,getLogAnalyzerWindow:()=>log};
+  const source=fs.readFileSync(filename,'utf8')+'\nbroker={ createFromRenderer: async args => {requests.push(args);return {};} };';
+  vm.runInNewContext(source,{module,Buffer,requests,require:name=>name==='./app-context.cjs'?ctx:local(name)},{filename});
+  module.exports.register({handle:(name,handle)=>{handlers[name]=handle;}});
+  const invoke=(owner,args,frame=owner.webContents.mainFrame)=>handlers['ai-handoff:create']({
+    sender:owner.webContents,senderFrame:frame,
+  },args);
+  for (const args of [{reference:{kind:'ip-control'}},{reference:{kind:'perfetto'}},{view:{origin:'selected-text'}}]) {
+    const before=requests.length;
+    for (const response of [await invoke(log,args),await invoke(main,args,{}),await invoke(other,args)]) {
+      assert.equal(response.code,'AI_HANDOFF_OWNER');
+    }
+    assert.equal(requests.length,before);
+    assert.equal((await invoke(main,args)).ok,true);
+    assert.equal(requests.length,before+1);
+  }
+  assert.equal((await invoke(log,{view:{origin:'log-filter'}})).ok,true);
 });

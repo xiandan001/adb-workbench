@@ -44,7 +44,7 @@ test('reduced motion suppresses decorative animation but keeps loading spinners 
     assert.deepEqual(declarations(spinner)['animation-duration'], ['2s', true]);
     assert.deepEqual(declarations(spinner)['animation-iteration-count'], ['infinite', true]);
     assert.deepEqual(declarations(decorative)['animation-iteration-count'], ['1', true]);
-    assert.deepEqual(declarations(decorative)['transition-duration'], ['0.01ms', true]);
+    assert.deepEqual(declarations(decorative)['transition-duration'], ['0ms', true], 'window surfaces must switch on the first frame');
   }
 });
 

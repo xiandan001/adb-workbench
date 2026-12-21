@@ -30,7 +30,7 @@ export default function SshEditorTabs({ session, documents, activeDocumentId, on
   const mode = markdown ? modes[documentId] || (narrow ? 'preview' : 'split') : 'source';
   if (menu && (!active || menu.documentId !== documentId)) setMenu(null);
   const connected = session.status === 'connected';
-  const button = `inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
+  const button = 'wb-btn wb-compact';
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useLayoutEffect(() => {
     const list = tabList.current;
@@ -115,15 +115,15 @@ export default function SshEditorTabs({ session, documents, activeDocumentId, on
 
   return <section aria-label={tr("SSH 文件编辑器")} className={`ssh-file-editor flex h-full min-h-0 min-w-0 flex-col rounded-lg border ${theme.card}`}>
     <div className="flex min-h-10 min-w-0 shrink-0 items-stretch gap-2 border-b border-slate-400/20">
-      <div ref={tabList} role="tablist" aria-label={tr("SSH 文件标签")} className="flex min-w-0 flex-1 overflow-x-auto">
+      <div ref={tabList} role="tablist" aria-label={tr("SSH 文件标签")} className="workbench-tabs workbench-tabs-scroll flex-1" data-dark={isDarkTheme(theme)}>
         {documents.map(item => {
           const current = item.documentId === document?.documentId;
-          return <div key={item.documentId} className={`group flex min-w-0 max-w-[min(15rem,100%)] shrink-0 items-center gap-1 px-2 ${current
-            ? 'bg-emerald-500/10 shadow-[inset_0_-2px_0_#10b981]' : theme.textMuted}`}>
+          return <div key={item.documentId} className="workbench-tab-item group">
             <button type="button" role="tab" aria-selected={current} onClick={() => {setMenu(null);onSelect(item.documentId);}}
-              title={item.path+' · '+formatSshBytes(item.size)} className="flex h-full min-w-0 items-center gap-2 px-1 text-xs">
-              <FileCode2 size={14} className={current?'shrink-0 text-emerald-500':'shrink-0'} />
-              <span className="truncate">{item.path.split('/').at(-1) || item.path}{item.dirty ? ' ●' : ''}</span>
+              title={item.path+' · '+formatSshBytes(item.size)}>
+              <FileCode2 size={16} className="shrink-0" />
+              <span className="truncate">{item.path.split('/').at(-1) || item.path}</span>
+              {item.dirty && <span className="shrink-0">●</span>}
             </button>
             <button type="button" aria-label={tr("关闭文件 {0}", { 0: item.path })} disabled={item.saving} onClick={() => onClose(item)}
               className={`shrink-0 rounded p-1 hover:bg-slate-400/15 focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-30 ${current?'opacity-70':'opacity-0'}`}><X size={13} /></button>
@@ -143,10 +143,10 @@ export default function SshEditorTabs({ session, documents, activeDocumentId, on
         </div>}
         {document.kind==='text' && !document.readOnly && <button type="button" onClick={() => onSave(document)}
           aria-label={tr('保存到远端')} title={tr('保存到远端')+' · Ctrl+S'} disabled={!connected || document.remoteMissing || !document.dirty || document.saving}
-          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-emerald-500 hover:bg-emerald-500/10 disabled:text-current disabled:opacity-45">
+          className="wb-btn wb-compact wb-ghost">
           {document.saving?<Loader2 size={14} className="animate-spin"/>:<Save size={14}/>}<span className="ssh-save-caption">{document.saving ? tr("保存中…") : tr("保存")}</span>
         </button>}
-        <button type="button" className="rounded-md p-1.5 hover:bg-slate-400/15" title={tr('更多操作')} aria-label={tr('文件操作')}
+        <button type="button" className="wb-icon-btn wb-compact wb-ghost" title={tr('更多操作')} aria-label={tr('文件操作')}
           aria-haspopup="menu" aria-expanded={Boolean(menu)} onClick={event=>{
             const rect=event.currentTarget.getBoundingClientRect();
             setMenu({x:rect.right-195,y:rect.bottom+4,documentId});
@@ -157,10 +157,13 @@ export default function SshEditorTabs({ session, documents, activeDocumentId, on
       onClose={()=>setMenu(null)} items={[
         {id:'copy',label:tr("复制当前内容"),disabled:preview.kind!=='text'},
         {id:'path',label:tr("复制路径")},
+        ...(typeof document.previousText==='string'?[{id:'undo',label:tr('恢复上次保存前的内容'),disabled:document.saving||document.dirty||document.readOnly}]:[]),
         {id:'reload',label:tr("重新读取远端文件"),separator:true,disabled:!connected || document.saving},
         {id:'download',label:tr("下载当前文件"),disabled:!connected || document.remoteMissing}
       ]} onAction={async action=>{
         if (action==='copy') return copy();
+        if (action==='undo'&&!document.saving&&!document.dirty&&typeof document.previousText==='string')
+          return onEdit(documentId,document.previousText);
         if (action==='reload') return onReload(document);
         try {
           if (action==='path') { await navigator.clipboard.writeText(document.path); showToast?.(tr("远端路径已复制")); }
@@ -176,7 +179,7 @@ export default function SshEditorTabs({ session, documents, activeDocumentId, on
           if (event.nativeEvent.isComposing) return;
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (connected && !document.readOnly && !document.remoteMissing && document.dirty && !document.saving) onSave(document); }
           if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !document.readOnly) { event.preventDefault(); const target = event.currentTarget; const start = target.selectionStart; const end = target.selectionEnd; onEdit(document.documentId, document.draft.slice(0, start) + '\t' + document.draft.slice(end)); requestAnimationFrame(() => { if (target === editor.current) target.setSelectionRange(start + 1, start + 1); }); }
-        }} className={`min-h-0 w-full flex-1 resize-none border-0 p-3 font-mono text-xs leading-5 outline-none ${theme.input}`} />
+        }} className="min-h-0 w-full flex-1 resize-none border-0 bg-[var(--ssh-editor-bg,var(--control-field))] p-3 font-mono text-xs leading-5 outline-none" />
         {active && markdown && mode !== 'source' && <SshMarkdownPreview
           key={documentId+':'+(preview.offset || 0)+':'+preview.encoding} text={sourceText}
           paged={Boolean(preview.hasMore || preview.offset)} />}
@@ -196,9 +199,9 @@ export default function SshEditorTabs({ session, documents, activeDocumentId, on
         </span>
         {document.readOnly && preview.kind !== 'image' && <div className="flex items-center gap-2">
           {Boolean(preview.hasMore || currentPage?.history.length > 1) && <>
-            <button type="button" disabled={!connected || Boolean(pageLoading) || !(currentPage?.history.length > 1)} onClick={() => page('previous')} className="disabled:opacity-40">{tr("上一页")}</button>
+            <button type="button" disabled={!connected || Boolean(pageLoading) || !(currentPage?.history.length > 1)} onClick={() => page('previous')} className="wb-btn wb-compact">{tr("上一页")}</button>
             <span>{formatSshBytes(preview.offset || 0)}</span>
-            <button type="button" disabled={!connected || Boolean(pageLoading) || !preview.hasMore} onClick={() => page('next')} className="disabled:opacity-40">{tr("下一页")}</button>
+            <button type="button" disabled={!connected || Boolean(pageLoading) || !preview.hasMore} onClick={() => page('next')} className="wb-btn wb-compact">{tr("下一页")}</button>
           </>}
           {pageLoading === documentId && <Loader2 size={14} className="animate-spin" />}
           <SelectMenu id={encodingId} ariaLabel={tr('预览编码')} compact isDark={isDarkTheme(theme)} className="w-28"

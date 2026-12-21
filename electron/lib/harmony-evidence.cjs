@@ -1,6 +1,5 @@
 const { tr } = require('./localization.cjs');
-const { normalizeDiagnostic } = require('./ai-workspace-diagnostics.cjs');
-const { readHiLogSnapshot } = require('./harmony-log.cjs');
+const { LOG_SNAPSHOT_BYTES, assertLogSnapshot, normalizeDiagnostic } = require('./ai-workspace-diagnostics.cjs');
 
 function createHarmonyEvidence({ runHdc = (...args) => require('./hdc-runtime.cjs').runHdc(...args),
   resolve = (...args) => require('./device-registry.cjs').resolveDeviceRef(...args),
@@ -36,8 +35,11 @@ function createHarmonyEvidence({ runHdc = (...args) => require('./hdc-runtime.cj
         }
         text = values.join('\n');
       } else if (checkId === 'logcat_snapshot') {
-        const result = await readHiLogSnapshot(deviceId, { signal }, { runHdc });
+        // -x reads the current buffer once; do not inherit the live viewer's tail limit.
+        const result = await runHdc(deviceId, ['shell', 'hilog', '-x', '-v', 'time'],
+          { signal, timeoutMs: 12000, maxBuffer: LOG_SNAPSHOT_BYTES });
         if (signal?.aborted || result.cancelled) throw Object.assign(new Error(tr('操作已取消')), { code: 'CANCELLED' });
+        assertLogSnapshot(result);
         if (!result.ok) throw new Error(result.error || tr('HiLog 快照读取失败。'));
         text = String(result.stdout || '');
         if (!text.trim()) { unavailable = true; text = tr('日志缓冲暂无可读日志，不能据此确认没有异常。'); }
@@ -62,12 +64,13 @@ function createHarmonyEvidence({ runHdc = (...args) => require('./hdc-runtime.cj
         } else if (checkId === 'app_activity') {
           const output = await read(deviceId, ['shell', 'hidumper', '-s', 'AbilityManagerService', '-a', '-a'], signal);
           const exact = new RegExp(`(?:^|[^A-Za-z0-9_.])${name.replace(/\./g, '\\.')}($|[^A-Za-z0-9_.])`);
-          const matching = output.split(/\r?\n/).filter(line => exact.test(line)).slice(0, 2000);
+          const matching = output.split(/\r?\n/).filter(line => exact.test(line));
           if (!matching.length) throw new Error(tr('没有取得目标 Bundle 的 Ability 状态，不能据此确认应用正常。'));
           text = matching.join('\n');
         } else throw new Error(tr('鸿蒙只读检查类型无效。'));
       }
     } catch (error) {
+      if (error.code === 'AI_LOG_BUFFER') throw error;
       if (signal?.aborted || error.code === 'CANCELLED' || error.name === 'AbortError') throw Object.assign(error, { code: 'CANCELLED' });
       unavailable = true; text = `${tr('检查不可用，未将缺失数据视为正常。')}\n${error.message}`;
     }

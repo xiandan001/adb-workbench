@@ -20,6 +20,12 @@ test('worksets persist metadata only and reload through a second store without e
   assert.equal(saved.items[0].logs.deviceId, args.deviceId);
   assert.equal(saved.items[0].ssh.profileId, secondId);
   assert.equal(saved.items[0].serial.schemeId, 'scheme-A');
+  const recovered=await createWorksetStore({directory,uuid:()=>secondId}).recover(saved.items[0]);
+  assert.equal(recovered.items.length,2);
+  assert.equal(recovered.items[0].name,'My board (2)');
+  assert.deepEqual(recovered.items[0].logs,saved.items[0].logs);
+  assert.deepEqual(recovered.items[1],saved.items[0]);
+  assert.throws(()=>store.recover({...saved.items[0],command:'run'}));
   assert.equal(JSON.stringify(saved).includes('password'), false);
 });
 test('worksets retain exact Android and HDC identities and never attach another device log filter', async t => {

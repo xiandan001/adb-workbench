@@ -4,6 +4,7 @@ import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
 import SelectMenu from './SelectMenu';
 import { casebookPrefill } from '../shared/aiCasebookPrefill.js';
+import AiTeamCases from './AiTeamCases.jsx';
 
 function ReviewForm({ view, disabled, onSave, theme }) {
   useLocale();
@@ -38,16 +39,24 @@ function ReviewForm({ view, disabled, onSave, theme }) {
   </details>;
 }
 
-export default function AiWorkspaceCasebook({ state, theme }) {
+export default function AiWorkspaceCasebook({ state, theme, active = true }) {
   useLocale();
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
+  const [sharing,setSharing]=useState(false);
   const disabled = Boolean(state.reportBusy || Object.values(state.cases).some(value => value.busy));
   const view = state.current.reportView;
   const statusLabels = { verified: tr('已人工验证'), rejected: tr('已确认误判'), unverified: tr('待验证') };
   const button = `rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
   return <section className={`space-y-3 rounded-xl border p-4 ${theme.card}`}>
-    <h3 className="flex items-center gap-2 text-sm font-semibold"><BookCheck size={16} />{tr('本地验证案例库')}</h3>
+    <header className="flex flex-wrap items-center gap-2">
+      <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold"><BookCheck size={16} />{tr('本地验证案例库')}</h3>
+      <button type="button" className={button} aria-expanded={sharing} onClick={()=>setSharing(value=>!value)}>{tr('团队共享')}</button>
+      <button type="button" disabled={disabled} onClick={()=>state.transferCase()} className={button}>{tr('导入团队案例')}</button>
+    </header>
+    {sharing&&<div className="rounded-xl border border-current/15 p-3">
+      <AiTeamCases active={active} local={state.casebook} refresh={state.searchCasebook} theme={theme} disabled={disabled}/>
+    </div>}
     <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr('最多 50 个案例 / 64 MiB；仅本地检索，不会自动删除旧案例或调用 AI。')}</p>
     <div className="flex gap-2"><input aria-label={tr('案例关键词')} value={query} maxLength={200} onChange={event => setQuery(event.target.value)} disabled={disabled} className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-xs ${theme.input}`} /><button type="button" disabled={disabled} onClick={() => state.searchCasebook({ query, status })} aria-label={tr('搜索案例')} className={button}><Search size={14} /></button></div>
     <SelectMenu ariaLabel={tr('按验证状态筛选')} value={status} onChange={setStatus} disabled={disabled} isDark={isDarkTheme(theme)} options={[{ value: '', label: tr('全部验证状态') }, ...Object.entries(statusLabels).map(([value, label]) => ({ value, label }))]} className="w-full" />
@@ -55,7 +64,11 @@ export default function AiWorkspaceCasebook({ state, theme }) {
     <div className="max-h-64 space-y-2 overflow-auto">{state.casebook.map(item => <article key={item.id} className={`space-y-2 rounded-lg border p-3 ${theme.input}`}>
       <p className="break-words text-xs font-medium">{item.name}</p><p className={`break-words text-[11px] ${theme.textMuted}`}>{statusLabels[item.status]} · {item.packageName} {item.version}</p>
       {item.matchTerms?.length > 0 && <p className={`break-words text-[11px] ${theme.textMuted}`}>{tr('本地文字匹配：{0}（不是根因置信度）', { 0: item.matchTerms.join(', ') })}</p>}
-      <div className="flex gap-2"><button type="button" disabled={disabled} onClick={() => state.loadCase(item.id)} className={button}>{tr('只读打开')}</button><button type="button" disabled={disabled} onClick={() => state.deleteCase(item.id)} className={button}>{tr('删除案例')}</button></div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={disabled} onClick={() => state.loadCase(item.id)} className={button}>{tr('只读打开')}</button>
+        {item.status==='verified'&&<button type="button" disabled={disabled} onClick={()=>state.transferCase(item.id)} title={tr('只导出问题和人工验证记录，不含原始材料。')} className={button}>{tr('导出团队案例')}</button>}
+        <button type="button" disabled={disabled} onClick={() => state.deleteCase(item.id)} className={button}>{tr('删除案例')}</button>
+      </div>
     </article>)}</div>
     {!state.casebook.length && <p className={`text-xs ${theme.textMuted}`}>{tr('没有匹配的本地案例。')}</p>}
     {view && <ReviewForm key={`${view.report.id}:${view.report.revision || 0}`} view={view} disabled={disabled} onSave={state.saveCase} theme={theme} />}

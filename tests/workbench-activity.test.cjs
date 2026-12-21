@@ -3,6 +3,31 @@ const assert = require('node:assert/strict');
 const { createActivityRegistry } = require('../electron/lib/workbench-activity.cjs');
 const input = id => ({ id, kind: 'ai', title: 'Fixture', target: { page: 'ai-workspace', id } });
 
+test('a local preview leaves no completion toast and batch progress leads to the finished turn', () => {
+  const snapshots = [];
+  const registry = createActivityRegistry({ broadcast: state => snapshots.push(state) });
+  registry.begin(input('preparation'));
+  registry.finish('preparation', { transient: true, status: 'completed' });
+  assert.equal(registry.list().items.length, 0);
+  registry.begin(input('analysis'));
+  const batchProgress = { phase: 'analyzing', currentBatch: 3, totalBatches: 8, completedBatches: 2 };
+  registry.update('analysis', { batchProgress: { ...batchProgress, text: 'PRIVATE' } });
+  const [item] = registry.list().items;
+  assert.deepEqual(item.batchProgress, batchProgress);
+  assert.equal(item.progress, 25);
+  registry.update('analysis', { batchProgress: { phase: 'finalizing', currentBatch: 8, totalBatches: 8, completedBatches: 8 } });
+  const before = snapshots.length;
+  registry.finish('analysis', { status: 'completed', turnId: 'actual-turn' });
+  assert.equal(snapshots.length, before + 1);
+  const [final] = registry.list().items;
+  assert.equal(final.target.turnId, 'actual-turn');
+  assert.equal(final.target.id, 'analysis');
+  assert.equal(final.batchProgress, undefined);
+  assert.equal(final.progress, undefined);
+  assert.equal(final.stage, '');
+  assert.equal(registry.update('analysis', { batchProgress }), false);
+});
+
 test('activity exposes bounded DTOs and never serializes callbacks or private fields', () => {
   const registry = createActivityRegistry();
   registry.begin({ ...input('one'), cancel: () => {}, secret: 'hidden' });

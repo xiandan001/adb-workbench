@@ -3,6 +3,7 @@ import { tr, useLocale } from '../shared/i18n';
 
 function describePreflightIssue(issue) {
   switch (issue.code) {
+    case 'TASK_FLOW_INVALID': return [tr('流程规则无效'),tr('请在流程编排中核对条件来源、循环次数和并行范围。')];
     case 'TASK_IP_LIMIT': case 'TASK_RS232_LIMIT': return [tr('请核对压测轮数、最长时长和轮次间隔。'), tr('请在高级设置中调整压测参数。')];
     case 'TASK_IP_QUERY': return [tr('请选择内置的 IP Control 只读查询。'), tr('返回编辑器核对步骤，再开始运行。')];
     case 'TASK_IP_BUSY': return [tr('IP Control 正忙，请等待当前收发完成。'), tr('查看 IP Control 连接')];
@@ -19,6 +20,7 @@ function describePreflightIssue(issue) {
     case 'TASK_SERIAL_BUSY': return [tr('RS232 正被占用'), tr('等待当前串口操作或压测结束，再重新检查。')];
     case 'TASK_SERIAL_AMBIGUOUS': return [tr('回包无法唯一关联'), tr('回包无法唯一关联；请核对连接并重新连接串口。')];
     case 'TASK_STATION_MISSING': case 'TASK_STATION_READ': return [tr('测试工位不可用'), tr('请重新选择工位，或在工作集中核对档案。')];
+    case 'TASK_STATION_PROTOCOL': return [tr('工位协议或验收条件不匹配'), tr('请核对协议、规则版本和动作读回要求。')];
     case 'TASK_STATION_DEVICE': return [tr('ADB 目标与工位不一致'), tr('请选择工位档案中的设备，或在工作集中更新工位。')];
     case 'TASK_STATION_SERIAL_PORT': return [tr('串口与工位不一致'), tr('核对工位保存的串口和当前连接；端口改号后请重新绑定。')];
     case 'TASK_STATION_SERIAL_IDENTITY': return [tr('串口转接器已变化'), tr('核对后在工作集中重新绑定转接器，再连接串口。')];
@@ -40,7 +42,7 @@ function describePreflightIssue(issue) {
 
 export default function TaskRunPreflight({ check, serial, theme, busy, onRetry, onFix }) {
   useLocale();
-  return <section aria-label={tr('运行前检查')} className={`space-y-2 rounded-xl border p-3 ${theme.input}`}>
+  return <section data-task-preflight tabIndex={-1} aria-label={tr('运行前检查')} className={`space-y-2 rounded-xl border p-3 ${theme.input}`}>
     <header className="flex flex-wrap items-center justify-between gap-2">
       <h4 className="text-sm font-semibold">{tr('运行前检查')}</h4>
       <button type="button" disabled={busy || check.pending} onClick={onRetry} className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`}><RefreshCw size={13} />{tr('重新检查')}</button>
@@ -54,8 +56,10 @@ export default function TaskRunPreflight({ check, serial, theme, busy, onRetry, 
               const [reason, next] = describePreflightIssue(issue);
               const scope = issue.deviceId || (Number.isInteger(issue.stepIndex) ? tr('步骤 {0}', { 0: issue.stepIndex + 1 }) : '');
               const fixable = ['steps', 'serial', 'ip', 'stress', 'station'].includes(issue.section);
-              return <li key={index} className="flex items-start gap-2 py-2.5">
+              return <li key={index} tabIndex={-1} data-preflight-section={issue.section} data-preflight-step={issue.stepIndex ?? ''} className="flex flex-wrap items-start gap-2 py-2.5">
                 <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-500" />
+                {issue.section === 'targets' && onFix && <button type="button" disabled={busy} className={`order-last rounded-lg px-2 py-1 ${theme.button.secondary}`}
+                  onClick={() => onFix(issue)}>{tr('查看设备连接')}</button>}
                 <div className="min-w-0 flex-1"><p className="break-words font-medium">{[scope, reason, issue.fileName].filter(Boolean).join(' · ')}</p><p className={`mt-1 leading-5 ${theme.textMuted}`}>{next}</p></div>
                 {fixable && onFix && <button type="button" disabled={busy} onClick={() => onFix(issue)} className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 ${theme.button.secondary}`}><ArrowUpRight size={12} />{issue.section === 'ip' ? tr('查看 IP Control 连接') : issue.section === 'serial' ? tr('定位串口连接') : issue.section === 'station' ? tr('定位工位') : issue.section === 'stress' ? tr('高级设置') : tr('定位步骤')}</button>}
               </li>;

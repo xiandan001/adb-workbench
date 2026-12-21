@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import brandIcon from '../../assets/brand/icon-128.png';
+import { titleBarSymbolColor } from '../../electron/lib/main-titlebar-contrast.mjs';
 import { tr, useLocale } from '../shared/i18n.js';
 import { sampleMainTitleBarColor } from '../shared/mainWindowTitleBar.js';
 
@@ -20,32 +21,43 @@ export default function MainWindowTitleBar({ theme, ready }) {
   const [appearance, setAppearance] = useState(() => window.electronAPI?.initialMainTitleBar ?? null);
   const [windowState, setWindowState] = useState(() => null);
   const sample = useRef(null), mounted = useRef(false);
-  const request = useRef({ color: appearance?.color, ticket: 0 });
+  const request = useRef({ color: appearance?.color, symbolColor: appearance?.symbolColor });
   const maximizeButton = useRef(null);
   const enabled = Boolean(window.electronAPI?.initialMainTitleBar);
   const customControls = appearance?.customControls === true;
   const maximized = (windowState?.maximized ?? appearance?.maximized) === true;
   const snapState = windowState?.snapState ?? appearance?.snapState ?? 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled || !ready) return;
     const color = sampleMainTitleBarColor(sample.current, document.querySelector('.workbench-shell'));
-    if (!color || request.current.color === color) return;
-    const ticket = request.current.ticket + 1;
-    request.current = { color, ticket };
-    Promise.resolve().then(() => window.electronAPI.setMainTitleBarTheme(color)).then(next => {
-      if (!mounted.current || request.current.ticket !== ticket) return;
-      if (next) setAppearance(next);
-      else request.current.color = null;
-    }).catch(() => {
-      if (request.current.ticket === ticket) request.current.color = null;
-    });
-  }, [enabled, ready, theme]);
+    if (!color) return;
+    const symbolColor = titleBarSymbolColor(color);
+    if (customControls) {
+      setAppearance(previous => previous.color === color ? previous : { ...previous, color, symbolColor });
+    }
+    if (request.current.color === color) return;
+    const send = () => {
+      const pending = { color, symbolColor };
+      request.current = pending;
+      Promise.resolve().then(() => window.electronAPI.setMainTitleBarTheme(color)).then(next => {
+        if (!mounted.current || request.current !== pending) return;
+        if (!next) pending.color = null;
+        else if (!customControls) setAppearance(next);
+      }).catch(() => { pending.color = null; });
+    };
+    // Give Chromium a paint before DWM can put a bright border around a dark frame.
+    if (customControls && request.current.symbolColor === '#ffffff' && symbolColor === '#000000') {
+      let frame = window.requestAnimationFrame(() => { frame = window.requestAnimationFrame(send); });
+      return () => window.cancelAnimationFrame(frame);
+    }
+    send();
+  }, [enabled, ready, theme, customControls]);
 
   useEffect(() => {
     if (!customControls) return;
@@ -104,7 +116,7 @@ export default function MainWindowTitleBar({ theme, ready }) {
         <CaptionIcon type="close" />
       </button>
     </div>}
-    <span ref={sample} aria-hidden="true" className={`main-window-titlebar-sample ${theme.header}`} />
+    <span ref={sample} aria-hidden="true" data-theme-preserve className={`main-window-titlebar-sample ${theme.header}`} />
   </div>;
 }
 

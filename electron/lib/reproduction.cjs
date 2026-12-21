@@ -10,7 +10,22 @@ const { createSourceSnapshots, listSources } = require('./reproduction-sources.c
 const activity = require('./workbench-activity.cjs');
 const { readMarkerNeighborhood } = require('./reproduction-neighborhood.cjs');
 
-let singleton, automatic;
+let singleton, automatic, flight;
+function getFlight() {
+  return flight ||= require('./flight-service.cjs').recorder({
+    root:path.join(require('electron').app.getPath('userData'),'flight-recorder'),
+    verify:async id=>{
+      const ref=require('./device-registry.cjs').resolveDeviceRef(id);
+      await verifyDevice(id,ref);
+      return assertAutomaticDevice(id,ref);
+    },
+    check:assertAutomaticDevice,logs:openAutomaticLogs,
+    stations:()=>require('./test-stations.cjs').getStationStore().list(),activity,
+    metrics:id=>require('./performance-monitor.cjs').collectSnapshot(id,false,{timeoutMs:12000,includeFps:false}),
+    adb:(args,options)=>require('./adb-runtime.cjs').runAdb(args,options),
+    subscribe:sink=>require('./task-center.cjs').setFlightSink(sink),
+  });
+}
 const isVideoEvidence = file => /^video\.(?:mp4|webm)$/.test(file.name);
 async function verifyDevice(deviceId, deviceRef) {
   if (require('./device-platform.cjs').isHarmonyDevice(deviceId)) {
@@ -18,7 +33,7 @@ async function verifyDevice(deviceId, deviceRef) {
     const result = await require('./hdc-runtime.cjs').runHdc(deviceId, ['shell', 'echo', 'AWB_READY'], { deviceRef, timeoutMs: 5000, maxBuffer: 1024 });
     if (result.ok && String(result.stdout).trim() === 'AWB_READY') return;
   } else {
-    const result = await require('./adb-runtime.cjs').runAdb(['-s', deviceId, 'get-state'], { timeoutMs: 5000, maxBuffer: 1024 });
+    const result = await require('./adb-runtime.cjs').runAdb(['-s', deviceId, 'get-state'], { deviceRef, timeoutMs: 5000, maxBuffer: 1024 });
     if (result.ok && String(result.stdout).trim() === 'device') return;
   }
   throw new Error(tr('所选设备已离线，未切换到其他设备。'));
@@ -75,9 +90,17 @@ function getService() {
   const activities = new Map();
   singleton = createReproductionService({ directory: path.join(app.getPath('userData'), 'reproduction-sessions'),
     recording: require('./screen-recording.cjs'), startLog: args => require('./recording-log.cjs').startRecordingLog(args),
-    samplePerformance: async deviceId => require('./performance-monitor.cjs').collectSnapshot(deviceId, false, { timeoutMs: 12000 }),
+    backgroundFirstSample: true,
+    samplePerformance: async (deviceId, deviceRef, captureId) => require('./performance-monitor.cjs').collectSnapshot(deviceId, false, { deviceRef, captureId, timeoutMs: 12000 }),
     sourceSnapshots: createSourceSnapshots(sources),
-    verifyDevice,
+    currentTarget: require('./reproduction-target.cjs').currentTarget,
+    readAppVersion: require('./reproduction-target.cjs').readAppVersion,
+    verifyDevice: async (id, binding, packageName) => {
+      const target = require('./reproduction-target.cjs');
+      const ref = target.currentTarget(id, binding);
+      await verifyDevice(id, ref);
+      return target.bindTarget(id, ref, packageName);
+    },
     broadcast: payload => require('./app-context.cjs').broadcastToAllWindows('reproduction:update', payload) });
   singleton.onChange(session => {
     const terminal = ['completed', 'partial', 'interrupted'].includes(session.status);
@@ -103,22 +126,9 @@ async function openSession({ id } = {}) {
   }
   return { ok: true, session, videoUrl };
 }
-async function analyzeSession({ id } = {}) {
-  const service = getService(), session = await service.load(id);
-  if (['starting', 'recording', 'stopping'].includes(session.status)) throw new Error(tr('请先结束采集，再准备分析预览。'));
-  if (session.unsaved) throw new Error(tr('请先重试保存会话状态，再分析或导出。'));
-  const parts = [JSON.stringify({ title: session.title, deviceId: session.deviceId, startedAt: session.startedAt, endedAt: session.endedAt,
-    status: session.status, markers: session.markers, warnings: session.warnings, clockBasis: tr('标记按本机时间记录，各来源设备时钟未经同步。') }, null, 2)];
-  let bytes = Buffer.byteLength(parts[0]);
-  for (const file of session.files.filter(file => !isVideoEvidence(file))) {
-    if (bytes >= 440 * 1024) break;
-    const evidence = await service.store.readTail(id, file.name, Math.min(64 * 1024, 440 * 1024 - bytes));
-    const text = `${file.label}\n${evidence.truncated || file.truncated ? tr('仅包含保留的近期片段，并非完整原始数据。') : ''}\n${evidence.text}`;
-    parts.push(text); bytes += Buffer.byteLength(text);
-  }
-  const context = await require('./ai-analysis-handoff.cjs').createInternal({ origin: 'reproduction', deviceId: session.deviceId,
-    title: session.title, question: tr('请结合所选复现证据分析问题，区分事实、推测和仍需验证的信息。'), text: parts.join('\n\n') });
-  return { ok: true, ...context };
+async function analyzeSession(args = {}) {
+  const input = await require('./reproduction-analysis.cjs').analysisInput(getService(), args);
+  return { ok:true, ...await require('./ai-analysis-handoff.cjs').createInternal(input) };
 }
 
 async function exportSession({ id } = {}) {
@@ -156,15 +166,26 @@ function register(ipcMain) {
   // Restore metadata only. Never reconnect sources or resume capture after restart.
   void getService().list().catch(() => {});
   const operations = {
+    review:args=>require('./reproduction-insights.cjs').review(getService(),args?.id),
+    flightState:()=>getFlight().state(),
+    flightStart:args=>getService().hasActive()||getAutomatic().hasActive()?{ok:false,error:tr('请先停止自动留证，再开始手动复现采集。')}:getFlight().start(args),
+    flightStop:()=>getFlight().stop(),
+    flightDisplay:args=>getFlight().display(args),
+    flightRead:async args=>({ok:true,...require('./unified-playback.cjs').playback(await getFlight().read(args?.id))}),
+    flightExport:args=>require('./unified-playback.cjs').exportFlight(getFlight(),args.id),
     list: () => getService().list(), sources: () => ({ ok: true, ...listSources({ serial: require('./serial.cjs'), ssh: require('./ssh.cjs') }) }),
-    start: args => getAutomatic().hasActive() ? { ok: false, error: tr('请先停止自动留证，再开始手动复现采集。') } : getService().start(args),
+    start: args => flight?.hasActive() || getAutomatic().hasActive() ? { ok: false, error: tr('请先停止自动留证，再开始手动复现采集。') } : getService().start(args),
     mark: args => getService().mark(args), stop: args => getService().stop(args), retrySave: args => getService().retrySave(args), open: openSession,
     autoState: () => ({ ok: true, auto: getAutomatic().state() }),
-    autoStart: args => getService().hasActive() ? { ok: false, error: tr('请先结束手动复现采集，再开启自动留证。') } : getAutomatic().start(args),
+    autoStart: args => flight?.hasActive() || getService().hasActive() ? { ok: false, error: tr('请先结束手动复现采集，再开启自动留证。') } : getAutomatic().start(args),
     autoStop: () => getAutomatic().stop(),
     read: async args => {
       const session = await getService().load(args?.id);
       if (args?.markerId) return { ok: true, neighborhood: await readMarkerNeighborhood(getService().store, session, args.markerId) };
+      if (args?.playbackOffset!==undefined) return require('./reproduction-clock.cjs').playbackChunk(
+        getService().store,session,args.name,args.playbackOffset);
+      if (args?.videoMs!==undefined) return {ok:true,neighborhood:await require('./workbench-resources.cjs')
+        .schedule('live',()=>readMarkerNeighborhood(getService().store,session,null,args.videoMs),{key:'playback',source:'replay'})};
       if (!session.files.some(file => file.name === args?.name) || isVideoEvidence({ name: args.name })) throw new Error(tr('该证据文件不属于所选复现会话。'));
       return { ok: true, ...await getService().store.readTail(args.id, args.name, 64 * 1024) };
     }, analyze: analyzeSession, export: exportSession,
@@ -176,10 +197,11 @@ function register(ipcMain) {
   });
 }
 async function confirmQuit(ask) {
-  if (!singleton?.hasActive() && !singleton?.hasUnpersisted() && !automatic?.hasActive()) return true;
+  if (!singleton?.hasActive() && !singleton?.hasUnpersisted() && !automatic?.hasActive() && !flight?.hasActive()) return true;
   const answer = await ask({ type: 'question', title: tr('结束复现采集后退出？'), message: tr('将停止本次复现所拥有的采集并保存已有证据，不会断开其他会话。'),
     buttons: [tr('返回应用'), tr('结束采集并退出')], defaultId: 0, cancelId: 0 });
   if (answer.response !== 1) return false;
+  await flight?.stop();
   const stopped = await automatic?.stop();
   if (stopped?.ok === false && !singleton?.hasUnpersisted()) throw new Error(stopped.error);
   const result = await singleton.stopCurrent();
@@ -187,5 +209,5 @@ async function confirmQuit(ask) {
   return true;
 }
 module.exports = { register, getService, openSession, analyzeSession, exportSession, confirmQuit,
-  hasActive: () => singleton?.hasActive() || singleton?.hasUnpersisted() || automatic?.hasActive() || false,
-  cleanup: async () => { await automatic?.cleanup(); return singleton?.cleanup(); } };
+  hasActive: () => singleton?.hasActive() || singleton?.hasUnpersisted() || automatic?.hasActive() || flight?.hasActive() || false,
+  cleanup: async () => { await require('./reproduction-insights.cjs').shutdown(); await flight?.stop(); await automatic?.cleanup(); return singleton?.cleanup(); } };

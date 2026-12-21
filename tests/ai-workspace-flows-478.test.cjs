@@ -49,7 +49,24 @@ test('follow-up rejects changed targets and explicitly selected offline targets 
   assert.ok(h.devices.every(args => args[1] === 'device-A'));
 });
 
-test('history is manual, survives a new service, and loading never restores an analysis authorization', async t => {
+test('an autosave failure keeps the validated result and permits manual save without sending again', async t => {
+  const h = fixture(t, { recent: {
+    save: async () => { throw Error('private fixture path'); },
+    list: async () => [],
+  } });
+  const p = await h.collect(), answer = await h.analyze(p.preview);
+  assert.ok(answer.ok);
+  assert.equal(answer.result.summary, analysis.summary);
+  assert.ok(answer.historyWarning);
+  assert.doesNotMatch(answer.historyWarning, /private fixture/);
+  assert.equal(answer.recentItem, undefined);
+  const saved = await h.service.call('historySave', { caseId: h.caseId, turnId: answer.turn.id, name: 'Manual' });
+  assert.ok(saved.ok);
+  assert.equal((await h.service.call('historyLoad', { id: saved.item.id })).report.name, 'Manual');
+  assert.equal(h.calls.length, 1);
+});
+
+test('manual reports survive a new service, and loading never restores an analysis authorization', async t => {
   const h = fixture(t); const p = await h.collect(), a = await h.analyze(p.preview);
   assert.deepEqual((await h.service.call('historyList')).items, []);
   const stored = await h.service.call('historySave', { caseId: h.caseId, turnId: a.turn.id, name: 'saved fixture' }); assert.equal(stored.ok, true);

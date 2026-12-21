@@ -1,6 +1,7 @@
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createFrameCursor } = require('./frame-cursor.cjs');
+const { titleBarSymbolColor } = require('./main-titlebar-contrast.mjs');
 
 const HEIGHT = 32;
 const DEFAULT_COLOR = '#ffffff';
@@ -12,12 +13,7 @@ function normalizeMainTitleBarColor(value) {
 
 function mainTitleBarAppearance(value) {
   const color = normalizeMainTitleBarColor(value) || DEFAULT_COLOR;
-  const [red, green, blue] = color.slice(1).match(/../g).map(hex => {
-    const srgb = parseInt(hex, 16) / 255;
-    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-  });
-  const luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722;
-  return { color, symbolColor: luminance >= 0.179 ? '#000000' : '#ffffff', height: HEIGHT };
+  return { color, symbolColor: titleBarSymbolColor(color), height: HEIGHT };
 }
 
 function loadMainCaption({ packaged, resourcesPath, appRoot }) {
@@ -30,7 +26,7 @@ function loadMainCaption({ packaged, resourcesPath, appRoot }) {
   return null;
 }
 
-function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev, snapBridge }) {
+function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev, snapBridge, graphics }) {
   let appearance = mainTitleBarAppearance(initialColor);
   let lastWrite = normalizeMainTitleBarColor(initialColor) ? { color: appearance.color } : null;
   const customControls = Boolean(snapBridge);
@@ -101,6 +97,7 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
   }
 
   function attachWindow(owner) {
+    graphics?.track(owner);
     if (!customControls || windows.has(owner)) return;
     const tracked = { snapState: 0 };
     windows.set(owner, tracked);
@@ -164,6 +161,8 @@ function createMainTitleBar({ getOwner, saveColor, initialColor, appRoot, isDev,
       Boolean(snapBridge?.setResizeCursor && ownerFor(event) && frameCursor.update(id, hand, arrow)));
     ipcMain.handle('main-titlebar:command', command);
     ipcMain.handle('main-titlebar:maximize-bounds', updateBounds);
+    ipcMain.handle('desktop-graphics:get', event => ownerFor(event) && graphics ? graphics.read() : null);
+    ipcMain.handle('desktop-graphics:set', (event, enabled) => ownerFor(event) && graphics ? graphics.set(enabled) : null);
   }
 
   return { windowOptions, argument, attachWindow, attachCursor: frameCursor.attach, register };

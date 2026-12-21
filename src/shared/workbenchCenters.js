@@ -18,6 +18,7 @@ const centers = [
     pages: [
       { id: 'troubleshoot', label: () => tr('问题排查') },
       { id: 'performance', label: () => tr('性能监控') },
+      { id: 'perfetto', label: () => 'Perfetto' },
     ],
   },
   {

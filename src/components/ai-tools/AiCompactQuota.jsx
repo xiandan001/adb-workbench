@@ -18,8 +18,8 @@ export function AiCompactQuotaMetrics({ metrics, provider, balance = false, stal
         <span className="font-medium">{value} {quotaMetricText(provider, metric.unit) || ''}</span>
         {ratio && <div role="progressbar" aria-label={tr("{0}{1}比例", { 0: label, 1: ratio.kind === 'remaining' ? tr("剩余") : tr("已用") })}
           aria-valuenow={Math.round(ratio.value * 10) / 10} aria-valuemin={0} aria-valuemax={100}
-          className="ai-quota-track overflow-hidden rounded-full bg-slate-400/20">
-          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${ratio.value}%` }} />
+          className="ai-quota-track wb-meter">
+          <div style={{transform:`scaleX(${ratio.value/100})`}} />
         </div>}
         {reset && <span className={`ai-quota-reset text-right text-[11px] ${stale ? 'text-amber-500' : theme.textMuted}`}
           title={metric.resetAt ? tr("重置时间：{0}", { 0: new Date(metric.resetAt).toLocaleString(getLocale()) }) : undefined}>{reset}</span>}

@@ -59,14 +59,14 @@ export default function IpControlHistory({ theme, locked, revision, onConnect, m
   return <div className={compact ? 'min-w-0' : 'mt-3 border-t border-slate-400/15 pt-2'}>
     <button ref={toggle} type="button" aria-label={tr('连接历史')} aria-haspopup="dialog" aria-expanded={Boolean(open)} aria-controls={open ? listId : undefined}
       onClick={() => { if (opened.current) return; const token = {}; opened.current = token; setOpen(token); setNonce(value => value + 1); }}
-      className={`inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs ${theme.button.secondary}`}><History size={14}/>{tr('连接历史')}<span className="rounded-full bg-slate-400/15 px-1.5 tabular-nums">{entries.length}</span></button>
+      className="wb-btn wb-compact"><History size={14}/>{tr('连接历史')}<span className="rounded-full bg-slate-400/15 px-1.5 tabular-nums">{entries.length}</span></button>
     {!open && retry}
     {open && <dialog id={listId} ref={dialog} aria-label={tr('IP Control 连接历史')} onKeyDown={trapAppMessageFocus} onCancel={e=>{ e.preventDefault(); close(); }}
       className={`m-auto max-h-[85vh] w-[min(38rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border p-0 shadow-2xl open:flex backdrop:bg-black/55 ${theme.card} ${theme.text}`}>
       <header className="flex shrink-0 items-center gap-3 border-b border-slate-400/20 p-4">
         <History size={20} className="shrink-0 text-emerald-500"/><h3 className="min-w-0 flex-1 break-words font-semibold">{tr('IP Control 连接历史')}</h3>
-        {entries.length > 0 && <button type="button" disabled={busy} aria-label={tr('清除连接历史')} onClick={() => void remove(null)} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs disabled:opacity-50 ${theme.textMuted}`}><Trash2 size={13}/>{tr('清空')}</button>}
-        <button type="button" autoFocus disabled={busy} aria-label={tr('关闭')} onClick={close} className={`rounded-lg p-2 ${theme.button.secondary}`}><X size={16}/></button>
+        {entries.length > 0 && <button type="button" disabled={busy} aria-label={tr('清除连接历史')} onClick={() => void remove(null)} className="wb-btn wb-compact wb-danger"><Trash2 size={13}/>{tr('清空')}</button>}
+        <button type="button" autoFocus disabled={busy} aria-label={tr('关闭')} onClick={close} className="wb-icon-btn wb-compact wb-ghost"><X size={16}/></button>
       </header>
       <div className="min-h-0 space-y-3 overflow-y-auto p-4">{retry}
         <p className={`text-xs leading-5 ${theme.textMuted}`}>{locked ? tr('当前会话使用中，请先停止再切换模式。') : tr('选择记录将按该类型连接或启动监听，不会发送数据。')}</p>
@@ -78,7 +78,7 @@ export default function IpControlHistory({ theme, locked, revision, onConnect, m
                 className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-3 py-2 text-left text-xs enabled:hover:bg-emerald-500/10 disabled:opacity-65"><span className={`font-semibold ${theme.textMuted}`}>{name}</span><code className="break-all">{address}</code>
                 {entry.mode === 'udp' && entry.localPort > 0 && <span className={theme.textMuted}>{tr('本地端口')} {entry.localPort}</span>}
                 <time className={`tabular-nums ${theme.textMuted}`}>{new Date(entry.lastSuccessAt).toLocaleString(locale)}</time><span className="ml-auto inline-flex items-center gap-1 text-emerald-600">{entry.mode === 'tcp-server' ? tr('开始监听') : entry.mode === 'udp' ? tr('启用 UDP') : tr('连接')}<ArrowRight size={13}/></span></button>
-              <button type="button" disabled={busy} onClick={() => void remove(entry)} aria-label={tr('移除 {0}：{1}', { 0: name, 1: address })} className={`shrink-0 rounded-lg p-2 hover:text-red-500 disabled:opacity-50 ${theme.textMuted}`}><X size={14}/></button>
+              <button type="button" disabled={busy} onClick={() => void remove(entry)} aria-label={tr('移除 {0}：{1}', { 0: name, 1: address })} className="wb-icon-btn wb-compact wb-danger"><X size={14}/></button>
             </li>;
           })}
         </ul> : !notice && <p className={`py-3 text-xs ${theme.textMuted}`}>{tr('暂无成功连接记录')}</p>}

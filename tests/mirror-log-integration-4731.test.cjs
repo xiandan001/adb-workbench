@@ -34,7 +34,7 @@ test('actual scrcpy callbacks export full lifetime semantics and sanitized tool 
     tr: value => value, setTimeout(callback, ms) { const timer = { callback, ms }; timers.push(timer); return timer; }, clearTimeout(timer) { if (timer) timer.cleared = true; } };
   vm.createContext(scope); vm.runInContext(adbSource.slice(declaration.start, declaration.end), scope);
   const pending = scope.startScrcpyProcess('PRIVATE_DEVICE', 'PRIVATE_EXECUTABLE', [], { retryWithoutAudio: false }); proc.emit('spawn');
-  proc.stdout.write('scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>\nINFO: Texture: 640x360\n'); clock = 800; timers.find(timer => timer.ms === 800).callback(); assert.equal((await pending).ready, true);
+  proc.stdout.write('scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>\nINFO: Texture: 640x360\n'); assert.equal((await pending).ready, true);
   proc.stderr.write('MIRROR_FAILURE_MARKER token=PRIVATE_TOKEN\n'); clock = 1400; proc.emit('close', 1, null);
   const binary = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() }); api.observeToolProcess(binary, { tool: 'hdc', operation: 'mirror', stdout: 'binary', stderr: 'sensitive' }); assert.equal(binary.stdout.listenerCount('data'), 0); binary.stdout.write(Buffer.from('RAW_FRAME_PRIVATE')); binary.emit('close', 0, null); binary.stdout.destroy(); binary.stderr.destroy();
   await handlers.get('app-log:stop')(event); assert.equal((await handlers.get('app-log:export')(event)).success, true);

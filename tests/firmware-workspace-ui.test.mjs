@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { firmwareDriverAction } from '../src/components/FirmwareWorkspaceState.js';
+import { mount as mountDirect, button, copy } from './helpers/firmware-direct-ui-harness.mjs';
 
 const source = readFileSync(new URL('../src/components/FirmwareWorkspaceState.js', import.meta.url), 'utf8')
   .replace(/^import .+;\n/gm, '').replaceAll('export function ', 'function ');
@@ -336,6 +337,40 @@ for (const [platform, modes, fileName] of [
   assert.deepEqual(calls, ['restored', 'picked-1', 'picked-2', 'picked-3', 'picked-3']);
   ui.unmount();
 });
+
+for (const [platform, mode] of [['mtk', 'download-only'], ['rk', 'upgrade']]) {
+  test(`${platform} one explicit start joins the current selection check; no double submission`, async () => {
+    const starts = [], checks = [];
+    const result = { ok: true, reviewRequired: true, quickReview: true, modes: [mode], board: 'fixture' };
+    const api = {
+      firmwareChooseFile: async () => ({ ok: true, fileName: 'fixture', firmwareId: 'selected' }),
+      firmwareDirectValidateFile: (_platform, ticket) => new Promise(resolve => checks.push({ ticket, resolve })),
+      firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: [mode], [platform + 'FastReview']: true }),
+      firmwareDirectArm: async (p, args) => { starts.push([p, copy(args)]); return { ok: true }; },
+    };
+    const ui = mount(api, { requestId: platform, platformHint: platform });
+    const panel = mountDirect(api, { platform, onReviewFirmware: (mode, options) => ui.view().act('review', mode, options) });
+    await ui.view().act('file');
+    await flush();
+    const click = () => button(panel.render(ui.view().file).tree, '准备上电自动刷机').props.onClick();
+    assert.equal(ui.view().file.verification.phase, 'checking');
+    const preparing = click();
+    await click();
+    assert.equal(checks.length, 1);
+    assert.equal(starts.length, 0);
+    checks[0].resolve(result);
+    await preparing;
+    assert.deepEqual(starts, [[platform, { firmwareId: 'selected', mode, coldStart: true }]]);
+    if (platform === 'mtk') {
+      const next = click();
+      assert.equal(checks.length, 2, 'renew identity after hard link use');
+      checks[1].resolve(result);
+      await next;
+      assert.equal(starts.length, 2);
+    }
+    ui.unmount();
+  });
+}
 
 test('RK recent file receives fresh verification and review only for whole-package upgrade', async () => {
   const calls = [];

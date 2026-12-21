@@ -1,10 +1,11 @@
 import { tr } from './i18n.js';
+import { connectionTarget } from './deviceDiscovery.js';
 export function historyConnectionAddress(entry) {
   return String(entry.ip || (entry.type === 'wifi' ? entry.deviceId : '') || '').trim().replace(/^hdc:/, '');
 }
 
 // A connected device stays successful even if the optional history write fails.
-export async function connectWirelessDevice(address, { api, refreshDevices, refreshHistory, historyEntry, adbOnly = false, source, onWarning }) {
+export async function connectWirelessDevice(address, { api, refreshDevices, refreshHistory, historyEntry, adbOnly = false, source, onWarning, bindHistory = false }) {
   const target = String(address || '').trim();
   if (!target) return { success: false, message: tr("请输入设备 IP 地址和端口") };
   if (!api?.adbConnect) return { success: false, message: tr("连接功能需要 Electron 环境") };
@@ -20,11 +21,14 @@ export async function connectWirelessDevice(address, { api, refreshDevices, refr
   const result = { success: true, address: target, deviceId: connected.deviceId || target, transport: connected.transport || 'adb', message: tr("已连接 {0}", { 0: target }) };
   const refresh = Promise.resolve().then(refreshDevices);
   const save = async () => {
+    const rows = bindHistory && await refresh.catch(()=>null);
+    const device = Array.isArray(rows) && rows.find(row=>row.id===result.deviceId && row.status==='device' && row.serverSession);
     const saved = await api.saveConnectionHistory({
       deviceId: connected.deviceId || target,
       transport: connected.transport || 'adb',
       deviceName: historyEntry?.deviceName || target,
       ip: target,
+      ...(device && { binding:connectionTarget(device) }),
       type: 'wifi'
     });
     if (!saved.success) throw new Error(saved.error);

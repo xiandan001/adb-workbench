@@ -65,7 +65,8 @@ async function validateExportDestination(selected, destination) {
 }
 
 async function exportArtifact(item, destination, { temporaryDirectory = os.tmpdir(), signal } = {}) {
-  const selected = await collectArtifactFiles(item);
+  const resources=require('./workbench-resources.cjs');
+  const selected = await resources.schedule('report',()=>collectArtifactFiles(item),{source:'artifact',signal});
   const { target, realTarget } = await validateExportDestination(selected, destination);
   // 从当前原始证据重新打包，避免把旧的或失败遗留的 ZIP 当作有效证据。
   if (item.type === 'inspection') selected.files = selected.files.filter(file => file.name !== 'evidence-package.zip');
@@ -81,8 +82,9 @@ async function exportArtifact(item, destination, { temporaryDirectory = os.tmpdi
     for (const file of selected.files) {
       const copyPath = path.join(staging, 'evidence', file.name);
       await fs.promises.mkdir(path.dirname(copyPath), { recursive: true });
-      await fs.promises.copyFile(file.source, copyPath);
-      const processed = path.basename(copyPath).toLowerCase() === 'run-result.json' ? await transformRunManifest(copyPath) : null;
+      await resources.schedule('report',()=>fs.promises.copyFile(file.source, copyPath),{source:'artifact',signal});
+      const processed = path.basename(copyPath).toLowerCase() === 'run-result.json'
+        ? await resources.schedule('report',()=>transformRunManifest(copyPath),{source:'artifact',signal}) : null;
       const bytes = processed?.bytes ?? (await fs.promises.stat(copyPath)).size;
       copiedFiles.push({ path: `evidence/${file.name.split(path.sep).join('/')}`, bytes,
         ...(processed?.excludedFields.length ? { excludedFields: processed.excludedFields } : {}) });
@@ -93,7 +95,8 @@ async function exportArtifact(item, destination, { temporaryDirectory = os.tmpdi
       files: copiedFiles
     };
     await fs.promises.writeFile(path.join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-    await zipDirectory(staging, bundle, signal);
+    await resources.schedule('report',current=>zipDirectory(staging,bundle,current),
+      {source:'artifact',signal,interruptible:true,allowCancel:true});
     signal?.throwIfAborted();
     await fs.promises.copyFile(bundle, realTarget);
     return { path: target, fileCount: selected.files.length, reused: false };

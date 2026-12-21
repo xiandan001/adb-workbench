@@ -1,0 +1,39 @@
+.ide-plans {min-width:0}
+.ide-plan-bar,.ide-plan-bar form {display:flex;align-items:center;gap:8px;min-width:0}
+.ide-plan-bar {flex-wrap:wrap}
+.ide-plan-bar > svg {color:var(--accent);flex:none}
+.ide-plan-bar > strong {font-size:13px;white-space:nowrap;margin-inline-end:5px}
+.ide-plan-bar > .choice-menu,.ide-plan-bar form,.ide-plan-bar > span {flex:1 1 170px;min-width:0;font-size:13px}
+.ide-plan-bar button:not([role=combobox]) {flex:none;white-space:nowrap}
+.ide-plan-bar .ide-plan-danger,.ide-plan-issues {color:light-dark(#a64310,#ffd28c)}
+.ide-plan-bar form input {flex:1;user-select:text}
+.ide-plans > small {display:block;margin-top:5px;color:var(--accent)}
+.ide-build .ide-batch:not(.ide-batch-results) > footer {
+  position:sticky;
+  bottom:0;
+  z-index:1;
+  padding:10px 0;
+  background:var(--paper);
+  box-shadow:0 -8px 12px -8px #0002;
+}
+.ide-batch-key {scroll-margin-block:64px}
+.ide-batch-key .ide-external-key {scroll-margin-block:64px 16px}
+.ide-build .ide-batch:has(.ide-batch-key input[type=password]) > footer {
+  position:static;
+  box-shadow:none;
+}
+.ide-batch-key input {scroll-margin-block:72px}
+.ide-batch-key .ide-external-key[data-restored] {padding:8px 12px;gap:6px}
+.ide-remember {gap:6px 12px}
+.ide-password-saved {color:var(--accent);background:var(--tint);border-radius:8px;padding:4px 9px}
+.ide-password-saved > span {display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:12px}
+.ide-password-saved button {color:var(--accent);font-size:12px}
+.ide-external-key small[role=alert] {color:light-dark(#a64310,#ffd28c)}
+.ide-external-key[data-restored] button:not([role=combobox]) {padding:4px 8px}
+.ide-external-key[data-restored] label {gap:4px}
+.ide-plan-issues {padding:6px 12px 10px;border:1px solid color-mix(in srgb,currentColor 30%,transparent);background:color-mix(in srgb,currentColor 5%,transparent);border-radius:10px;font-size:12px}
+.ide-plan-issues > div:last-child {max-height:80px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+@container(max-width:740px) {
+  .ide-plan-bar > strong,.ide-plan-bar > svg {display:none}
+  .ide-plan-bar button:not([role=combobox]) {padding-inline:6px}
+}

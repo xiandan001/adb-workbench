@@ -10,8 +10,11 @@ function stateFrom(previous, response) {
     modes: Array.isArray(response.modes) ? response.modes : previous?.modes,
     sessionReviewRequired: typeof response.sessionReviewRequired === 'boolean' ? response.sessionReviewRequired : previous?.sessionReviewRequired,
     powerOnOnly: typeof response.powerOnOnly === 'boolean' ? response.powerOnOnly : previous?.powerOnOnly,
+    powerBoard: typeof response.powerBoard === 'string' ? response.powerBoard : previous?.powerBoard,
     mtkFastReview: typeof response.mtkFastReview === 'boolean' ? response.mtkFastReview : previous?.mtkFastReview,
     rkFastReview: typeof response.rkFastReview === 'boolean' ? response.rkFastReview : previous?.rkFastReview,
+    batch: Object.hasOwn(response,'batch') ? response.batch : previous?.batch,
+    acceptanceBusy: response.acceptanceBusy ?? previous?.acceptanceBusy,
     job: Object.hasOwn(response, 'job') ? response.job : previous?.job,
     globalBusy: typeof response.busy === 'boolean' ? response.busy : previous?.globalBusy,
     toolReady: typeof response.toolReady === 'boolean' ? response.toolReady : previous?.toolReady,
@@ -58,6 +61,7 @@ export function useFirmwareDirect({ platform, active, firmwareId, api = globalTh
         if (alive && ticket === revision.current) setReadError({ platform });
       } finally {
         if (alive && (command.current.active || command.current.cancelling || lastState.current[platform]?.globalBusy ||
+          lastState.current[platform]?.acceptanceBusy || ['preparing','ready'].includes(lastState.current[platform]?.batch?.phase) ||
           activeJob(lastState.current[platform]?.job))) timer = setTimeout(read, 800);
       }
     }
@@ -109,6 +113,7 @@ export function useFirmwareDirect({ platform, active, firmwareId, api = globalTh
       : readError?.platform === platform ? readError : null,
     busy, running, cancelling, unavailable: !api?.firmwareDirectState,
     arm: value => request(() => api?.firmwareDirectArm?.(platform, value)),
+    stopBatch: id => request(() => api?.firmwareStopBatch?.(platform,id), true),
     cancel: id => request(() => api?.firmwareDirectCancel?.(platform, id), true),
     clearReviewError: () => setActionError(previous => previous?.platform === platform && previous.firmwareId === firmwareId &&
       ['flash-firmware-changed', 'flash-firmware-review-required'].includes(previous.code) ? null : previous),

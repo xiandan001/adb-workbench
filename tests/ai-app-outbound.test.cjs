@@ -23,7 +23,8 @@ function fixture(activated = true, chatGptResponse = false) {
         type: 'message', content: [{ type: 'text', text: '模型回答' }], usage: { input_tokens: 11, output_tokens: 3 }, stop_reason: 'end_turn'
       } : { choices: [{ message: { content: '内置回答' } }] };
       const responseText = external && chatGptResponse
-        ? 'data: {"type":"response.output_text.delta","delta":"ChatGPT answer"}\n\n'
+        ? 'data: {"type":"response.reasoning_summary_text.delta","delta":"private reasoning"}\n\n'
+          + 'data: {"type":"response.output_text.delta","delta":"ChatGPT answer"}\n\n'
           + 'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":12,"output_tokens":3}}}\n\n'
         : JSON.stringify(text);
       const response = Readable.from([Buffer.from(responseText)], { objectMode: false });
@@ -63,7 +64,7 @@ function fixture(activated = true, chatGptResponse = false) {
         destination: { source: 'chatgpt', name: 'ChatGPT', host: 'api.openai.com', model: 'plan-model', protocol: 'openai-responses' } };
     },
     enableBuiltin() { available = true; },
-    send() { return client({ systemPrompt: 'Review logs.', userContent: 'password=private-fixture-value' }); },
+    send(onDelta) { return client({ systemPrompt: 'Review logs.', userContent: 'password=private-fixture-value', onDelta }); },
     async preview() {
       for (let retry = 0; retry < 100; retry++) {
         const [pending] = transport.gate.list(owner).pending;
@@ -161,6 +162,26 @@ test('ChatGPT plan calls use official SSE after consent and work without Workben
   assert.equal(sent.body.instructions, preview.selectedRequest.messages[0].content);
   assert.deepEqual(Object.keys(sent.body).sort(), ['input', 'instructions', 'model', 'store', 'stream']);
   assert.equal(sent.body.input[0].content, preview.selectedRequest.messages[1].content);
+});
+
+test('streaming workspace client preserves ChatGPT preview, text-only deltas and one usage charge', async t => {
+  const f = fixture(false, true); t.after(() => f.transport.cleanup());
+  f.selectChatGpt(async () => 'fixture-oauth-token');
+  const deltas = [];
+  const pending = f.transport.withOperation({ kind: 'analysis', allowChatGpt: true }, () => f.send(value => deltas.push(value)));
+  const preview = await f.preview();
+  assert.equal(preview.selectedRequest.parameters.stream, true);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(deltas, []);
+  assert.equal((await f.approve(preview)).ok, true);
+  const result = await pending;
+  assert.deepEqual(deltas, ['ChatGPT answer']);
+  assert.equal(result.text, deltas.join(''));
+  assert.deepEqual(result.usage, { inputTokens: 12, outputTokens: 3, totalTokens: 15 });
+  const counter = f.transport.getChatGptUsage('fixture-profile-id');
+  assert.equal(counter.requests, 1);
+  assert.equal(counter.totalTokens, result.usage.totalTokens);
+  assert.equal(f.calls.length, 1);
 });
 
 test('ChatGPT plan cannot be sent through implicit operations or external MCP routes', async t => {

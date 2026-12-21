@@ -13,6 +13,12 @@ const SETTINGS_FILE = 'settings.json';
 const QUALITY_CENTER_DIR = 'quality-center';
 
 function register(ipcMain) {
+  require('./field-assistant.cjs').registerField(ipcMain,{
+    directory:()=>path.join(app.getPath('userData'),'field-assistant'),
+    getMainWindow:()=>require('./app-context.cjs').getMainWindow(),dialog,
+    readTask:id=>require('./task-center.cjs').readTaskRecord(id),
+    createAI:input=>require('./ai-analysis-handoff.cjs').createInternal(input)
+  });
   require('./evidence-review.cjs').registerEvidenceReview(ipcMain, { dialog, getMainWindow: () => require('./app-context.cjs').getMainWindow() });
   const sizeSessions = new WeakMap();
   async function indexedList(event, withSizes) {
@@ -285,14 +291,15 @@ async function scanRegression(baseDirs) {
     if (!exists(reportPath) && !exists(resultPath)) return null;
     const result = readJson(resultPath) || {};
     const diff = result.diff || {};
+    const legacy = !Array.isArray(diff.coverage);
     const stat = await safeStat(dir);
     return {
       id: `regression:${dir}`,
       type: 'regression',
       typeLabel: tr("回归差异"),
       title: result.name || tr("回归差异报告"),
-      subtitle: diff.summary || (result.status ? tr("状态：{0}", { 0: result.status }) : path.basename(dir)),
-      status: result.status || 'done',
+      subtitle: legacy ? tr('历史报告缺少分项证据，请重新验证。') : diff.summary || tr('未验证'),
+      status: legacy ? (result.status === 'failed' ? 'failed' : 'unverified') : diff.status || 'unverified',
       deviceId: result.deviceId || '',
       createdAt: result.comparedAt || stat?.birthtime?.toISOString() || stat?.mtime?.toISOString(),
       updatedAt: result.comparedAt || stat?.mtime?.toISOString(),

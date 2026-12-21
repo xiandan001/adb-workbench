@@ -47,11 +47,30 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
   };
   const expired = job => job.deadline !== undefined && now() >= job.deadline;
 
-  function finish(job, phase, code) {
+  function transition(job, phase, code) {
+    const changed = phase !== job.phase;
+    Object.assign(job, { phase, code });
+    if (!changed || !services.record) return;
+    const { id, platform, mode, startedAt, firmwareId, fileName, targetLabel, batchIndex, batchSize, plan } = job;
+    const receipt = job.staged?.firmware || plan?.receipt;
+    const digest = receipt?.contentSha256 || receipt?.sha256;
+    try {
+      const saved = services.record({ id, platform, mode, phase, code, startedAt, firmwareId, fileName, targetLabel,
+        batchIndex, batchSize, board: plan?.profile?.board, chip: plan?.profile?.chip,
+        sha256: /^[0-9a-f]{64}$/i.test(digest) ? digest : undefined, endedAt: livePhases.has(phase) ? undefined : now() });
+      saved?.catch?.(() => {});
+    } catch { /* History is not part of write authorization or the vendor verdict. */ }
+  }
+
+  function finish(job, phase, code, target) {
+    job.finishStation?.(phase,code==='flash-completion-unconfirmed');
+    job.finishStation=null;
     clearTimer(job.timer);
     job.timer = undefined;
     job.abort.abort();
-    Object.assign(job, { phase, code, candidates: [], plan: null, owner: null });
+    transition(job, phase, code);
+    job.batch?.finish(job, target);
+    Object.assign(job, { candidates: [], plan: null, owner: null, batch: null });
     const staged = job.staged;
     job.staged = null;
     if (staged?.release) void Promise.resolve().then(staged.release).catch(() => {});
@@ -91,10 +110,17 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
   async function arm(request, owner) {
     if (active()) return failure('flash-busy');
     if (!services.canStart(owner)) return failure('flash-busy');
-    const job = { id: randomUUID(), platform: request.platform, phase: 'preparing', preparation: 'checking-environment',
+    const job = { id: randomUUID(), platform: request.platform, preparation: 'checking-environment',
+      mode: request.mode, fileName: request.fileName, startedAt: now(), batch: request.batch,
       candidates: [], percent: null, owner, coldStart: request.coldStart === true, autoPowerOn: request.autoPowerOn === true,
       firmwareId: request.firmwareId, abort: new AbortController() };
+    if (services.claimStation) {
+      job.finishStation=services.claimStation(job);
+      if (!job.finishStation) return failure('flash-busy');
+    }
     current = job;
+    if (job.batch) Object.assign(job, job.batch.start(job.id));
+    transition(job, 'preparing');
     void prepare(job, request);
     return { ok: true, ...status(job.platform) };
   }
@@ -114,7 +140,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       if (!job.plan?.ok) { finish(job, 'failed', job.plan?.code || 'flash-firmware-unavailable'); return; }
       if (prepared.preparedCopy) job.staged = prepared.preparedCopy;
       if (prepared.sessionReview?.rkDeferred) {
-        job.phase = 'confirming';
+        transition(job, 'confirming');
         const result = await services.reviewSealedRk(prepared, { owner: job.owner, signal: job.abort.signal });
         if (!alive(job)) return;
         if (!result?.ok) { finish(job, result?.cancelled ? 'cancelled' : 'failed', result?.code || 'flash-cancelled'); return; }
@@ -129,14 +155,14 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       if (job.plan.profile?.product && !job.anchor && !job.plan.coldStart) { finish(job, 'failed', 'flash-anchor-required'); return; }
       const only = !job.plan.coldStart && !request.targetHint && baseline.candidates.length === 1 ? baseline.candidates[0] : null;
       if (!job.plan.coldStart || job.plan.autoPowerOn) {
-        job.phase = 'confirming';
+        transition(job, 'confirming');
         if (!await services.confirm(job.plan, only || job.anchor, { owner: job.owner, signal: job.abort.signal })) {
           if (alive(job)) finish(job, 'cancelled', 'flash-cancelled');
           return;
         }
       }
       if (!alive(job)) return;
-      job.phase = 'preparing';
+      transition(job, 'preparing');
       const staged = job.staged || await services.stage(job.plan, { signal: job.abort.signal });
       if (!alive(job)) { await staged?.release?.(); return; }
       if (!staged?.firmware) { finish(job, 'failed', staged?.code || 'flash-plan-changed'); return; }
@@ -152,7 +178,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       job.deadline = now() + waitMs;
       if (job.plan.elevatedMtk) { await armVendor(job); return; }
       if (only) { await dispatch(job, only); return; }
-      job.phase = 'waiting';
+      transition(job, 'waiting');
       await poll(job);
     } catch {
       if (alive(job)) finish(job, 'failed', 'flash-preparation-failed');
@@ -171,21 +197,28 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
         finish(job, 'failed', fresh.blocked); return;
       }
       if (!fresh) {
-        Object.assign(job, { candidates: [], phase: 'waiting', code: 'flash-usb-unavailable' });
+        job.candidates = [];
+        transition(job, 'waiting', 'flash-usb-unavailable');
       } else if (job.platform === 'rk' && job.plan.autoPowerOn) {
         if (fresh.anchor || fresh.candidates.length > 1) { finish(job, 'failed', 'flash-rk-auto-target-unconfirmed'); return; }
         if (fresh.candidates.length === 1) { await dispatch(job, fresh.candidates[0]); return; }
-        Object.assign(job, { candidates: [], phase: 'waiting', code: undefined });
+        job.candidates = [];
+        transition(job, 'waiting');
       } else if (job.anchor) {
         const matched = fresh.candidates.filter(target => services.matchesAnchor(job.anchor, target, job.plan));
         if (matched.length === 1) { await dispatch(job, matched[0], true); return; }
         const choices = matched.length ? matched : fresh.candidates.filter(target => target.location === job.anchor.location);
-        Object.assign(job, { candidates: choices, phase: choices.length ? 'choice-required' : 'waiting', code: undefined });
+        job.candidates = choices;
+        transition(job, choices.length ? 'choice-required' : 'waiting');
       } else {
-        Object.assign(job, { candidates: fresh.candidates, phase: fresh.candidates.length ? 'choice-required' : 'waiting', code: undefined });
+        job.candidates = fresh.candidates;
+        transition(job, fresh.candidates.length ? 'choice-required' : 'waiting');
       }
     } catch {
-      if (alive(job) && choicePhases.has(job.phase) && sweep === job.sweep) Object.assign(job, { candidates: [], phase: 'waiting', code: 'flash-usb-unavailable' });
+      if (alive(job) && choicePhases.has(job.phase) && sweep === job.sweep) {
+        job.candidates = [];
+        transition(job, 'waiting', 'flash-usb-unavailable');
+      }
     }
     if (sweep === job.sweep) later(job);
   }
@@ -198,14 +231,14 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
     if (!target) return failure('flash-target-unavailable');
     clearTimer(job.timer);
     job.sweep = (job.sweep || 0) + 1;
-    job.phase = 'confirming';
+    transition(job, 'confirming');
     void Promise.resolve().then(async () => {
       if (!alive(job)) return;
       const confirmed = await services.confirm(job.plan, target, { owner, signal: job.abort.signal });
       if (!alive(job)) return;
       if (confirmed) await dispatch(job, target);
       else if (job.plan.sessionReview?.rkDeferred) finish(job, 'cancelled', 'flash-cancelled');
-      else { job.phase = 'waiting'; await poll(job); }
+      else { transition(job, 'waiting'); await poll(job); }
     }).catch(() => { if (alive(job)) finish(job, 'failed', 'flash-preparation-failed'); });
     return { ok: true, ...status(platform) };
   }
@@ -213,9 +246,9 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
   async function dispatch(job, target, automatic = false) {
     if (!alive(job)) return;
     if (expired(job)) { finish(job, 'cancelled', 'flash-wait-expired'); return; }
-    job.phase = 'checking';
     job.candidates = [];
     job.targetLabel = target.label;
+    transition(job, 'checking');
     try {
       if (!services.canStart(job.owner) || !await services.validate(job.plan, job.staged, { signal: job.abort.signal })) {
         finish(job, 'failed', 'flash-plan-changed'); return;
@@ -230,7 +263,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       const exact = (!singleRequired || fresh?.candidates.length === 1) && fresh?.candidates.find(sameTarget);
       if (!exact || !services.canStart(job.owner)) { finish(job, 'failed', 'flash-plan-changed'); return; }
       const coldMtk = job.platform === 'mtk' && job.plan.coldStart === true;
-      if (!job.plan.profile?.product) job.phase = 'writing';
+      if (!job.plan.profile?.product) transition(job, 'writing');
       const result = await services.write(job.plan, exact, job.staged, {
         signal: job.abort.signal,
         canDispatch: () => canCheckWriteTarget(job),
@@ -240,14 +273,14 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
             item.location === exact.location && (!automatic || services.matchesAnchor(job.anchor, item, job.plan));
           return canCheckWriteTarget(job) && (!singleRequired || latest?.candidates.length === 1) && latest?.candidates.some(stillApproved);
         },
-        onWriteStart: () => { if (alive(job) && job.phase === 'checking') job.phase = 'writing'; },
+        onWriteStart: () => { if (alive(job) && job.phase === 'checking') transition(job, 'writing'); },
         onReady: info => { if (coldMtk) markVendorReady(job, 'checking', info); },
         onProgress: (value, details) => {
-          if (coldMtk && alive(job) && job.phase === 'armed' && (value === null || percentValue(value))) job.phase = 'writing';
+          if (coldMtk && alive(job) && job.phase === 'armed' && (value === null || percentValue(value))) transition(job, 'writing');
           if (alive(job) && job.phase === 'writing') writeProgress(job, value, details);
         },
       });
-      conclude(job, result);
+      conclude(job, result, exact);
     } catch {
       finish(job, 'failed', job.phase === 'writing' ? 'flash-completion-unconfirmed' : 'flash-preparation-failed');
     }
@@ -255,7 +288,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
 
   function markVendorReady(job, previous, info) {
     if (!alive(job) || job.phase !== previous) return;
-    job.phase = 'armed';
+    transition(job, 'armed');
     if (Number.isInteger(info?.timeoutMs) && info.timeoutMs > 0) job.deadline = now() + Math.min(info.timeoutMs, waitMs);
   }
 
@@ -264,22 +297,22 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       if (alive(job)) finish(job, 'failed', 'flash-anchor-required');
       return;
     }
-    job.phase = 'authorizing';
     job.targetLabel = job.anchor?.label || job.plan.profile?.board;
+    transition(job, 'authorizing');
     const result = await services.armVendor(job.plan, job.anchor, job.staged, {
       beforeDispatch: () => alive(job) && services.canStart(job.owner),
       onReady: info => markVendorReady(job, 'authorizing', info),
       onProgress: (value, details) => {
         if (!alive(job) || !['armed', 'writing'].includes(job.phase)) return;
         if (value !== null && !percentValue(value)) return;
-        job.phase = 'writing';
+        if (job.phase !== 'writing') transition(job, 'writing');
         writeProgress(job, value, details);
       },
     });
     conclude(job, result);
   }
 
-  function conclude(job, result) {
+  function conclude(job, result, target) {
     if (result?.transferCompleted !== true) {
       const safeCodes = new Set(['flash-plan-changed', 'flash-mtk-port-unknown', 'flash-cancelled', 'flash-wait-expired',
         'flash-tool-unavailable', 'flash-rk-storage-unverified', 'flash-target-unavailable', 'flash-busy', 'flash-vendor-busy',
@@ -293,7 +326,19 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
     }
     job.percent = 100;
     // The vendor confirmed a write, not a boot. Neither platform waits for ADB after this point.
-    finish(job, 'written');
+    const { plan, staged } = job;
+    finish(job, 'written', undefined, target);
+    // Never let an optional post-write check change the vendor verdict.
+    if (services.written) {
+      const receipt = staged?.firmware || plan.receipt;
+      const digest = receipt?.contentSha256 || receipt?.sha256;
+      try {
+        services.written({ jobId: job.id, platform: job.platform, firmwareId: job.firmwareId, writtenAt: now(),
+          sha256: /^[0-9a-f]{64}$/i.test(digest) ? digest : null, product: plan.profile?.product,
+          serial: job.anchor?.serial, location: target?.location || job.anchor?.location,
+          preexisting: [...(plan.prePowerAdbLocations || [])], preexistingSerials: [...(plan.prePowerAdbSerials || [])] });
+      } catch { /* Writing is final; the separate review remains available. */ }
+    }
   }
 
   async function enterLoader(platform, jobId, owner) {

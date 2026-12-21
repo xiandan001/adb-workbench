@@ -40,7 +40,7 @@ async function readExact(handle, size, position) {
 }
 
 function assetPath(name, directory = false) {
-  // eslint-disable-next-line no-control-regex -- Reject invisible or Windows-unsafe archive paths.
+  // Reject invisible or Windows-unsafe archive paths.
   if (typeof name !== 'string' || !name || Buffer.byteLength(name) > 1024 || /[\\:<>'"|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufeff]/.test(name)) throw invalid();
   const parts = (directory ? name.slice(0, -1) : name).split('/');
   if (parts.length > 25 || parts.some(part => !part || part.length > 255 || /[. ]$/.test(part) ||

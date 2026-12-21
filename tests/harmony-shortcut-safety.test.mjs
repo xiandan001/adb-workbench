@@ -50,7 +50,7 @@ test('local app manager shortcut invokes only the clicked card callback and does
 });
 test('real Controls handler opens local apps without a misleading sent-command toast', async () => {
   let opened = 0; const toasts = [];
-  const run = expression('runAction', { deviceId: 'hdc:A', isOnline: true, busyRef: { current: false },
+  const run = expression('runAction', { deviceId: 'hdc:A', binding: { id:'hdc:A', generation:2 }, isOnline: true, busyRef: { current: false },
     executor: { current: shortcuts.createShortcutExecutor() }, window: { electronAPI: new Proxy({}, { get() { assert.fail('No device commands'); } }) },
     onOpenApps: () => { opened++; }, confirmShell: () => assert.fail('No shell confirmation'),
     setError() {}, setPending() {}, editing: false, showToast: value => toasts.push(value), deviceShortcutDisplayLabel: action => action.label });

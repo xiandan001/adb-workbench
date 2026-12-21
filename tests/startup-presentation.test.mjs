@@ -93,7 +93,7 @@ test('saved animation-off preference skips the surface and fade but never skips 
 test('slow loading never pretends ready and permits retry or later real completion', () => {
   const h = harness(); h.tick(6000);
   assert.equal(h.nodes['app-startup'].dataset.state, 'slow'); assert.equal(h.nodes.root.attributes.has('inert'), true);
-  assert.equal(h.nodes['startup-retry'].hidden, false); h.nodes['startup-retry'].click(); assert.equal(h.reloads(), 1);
+  assert.equal(h.nodes['startup-retry'].hidden, false); h.nodes['startup-retry'].click(); h.nodes['startup-retry'].click(); assert.equal(h.reloads(), 1);
   h.window.__workbenchStartup.complete(); h.tick(180); assert.equal(h.nodes['app-startup'].removed, true);
 });
 
@@ -141,7 +141,7 @@ test('static local markup precedes the app module and only App first-frame readi
 test('React ready effect cancels abandoned first frames and survives strict-mode setup/cleanup', () => {
   const source = readFileSync(new URL('../src/components/StartupReady.jsx', import.meta.url), 'utf8');
   const ast = require('@babel/parser').parse(source, { sourceType: 'module', plugins: ['jsx'] }); let callback;
-  require('@babel/traverse').default(ast, { CallExpression({ node }) { if (node.callee.name === 'useEffect') callback = node.arguments[0]; } });
+  require('@babel/traverse').default(ast, { CallExpression({ node }) { if (node.callee.name === 'useLayoutEffect') callback = node.arguments[0]; } });
   const frames = new Map(); let nextFrame = 0; let ready = 0;
   const effect = runInNewContext('(' + source.slice(callback.start, callback.end) + ')', {
     window: { __workbenchStartup: { complete: () => ready++ } },

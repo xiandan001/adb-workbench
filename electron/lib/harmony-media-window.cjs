@@ -263,6 +263,14 @@ function register(ipcMain, workflow = null) {
   });
 }
 module.exports = { register, openWindow: deviceId => getManager().openWindow(deviceId),
+  closeMirror(deviceId, ordinal) {
+    const view = singleton?.views.get(deviceId);
+    if (!view || view.ordinal !== ordinal || view.window.isDestroyed() || view.closing) return {ok:false};
+    if (singleton.recordings.list({deviceId}).some(record => ACTIVE_RECORDINGS.has(record.status)))
+      return {ok:false, error:tr('请先在投屏窗口结束录屏。')};
+    view.window.close();
+    return {ok:true};
+  },
   getRecordingService: () => getManager().recordings,
   onRecordingState: listener => { getManager().recordingListeners.add(listener); return () => getManager().recordingListeners.delete(listener); },
   hasActiveStreams: () => Boolean(singleton?.streams.hasActiveStreams()),

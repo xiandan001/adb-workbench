@@ -27,7 +27,7 @@ export default function AiProviderForm({ provider, tools, theme, isDark, onSave,
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [preset, setPreset] = useState(initialPreset);
   const set = (key, value) => { setError(''); setDraft(previous => ({ ...previous, [key]: value })); };
-  const input = `mt-1 w-full rounded-lg border px-3 py-2 text-sm disabled:opacity-50 ${theme.input}`;
+  const input = `mt-1 w-full ${theme.input}`;
   const credentials = providerCredentialContext(draft, provider);
   const removalHint = tr("保存后移除已保存的密钥");
   const apiHint = draft.clearKey ? removalHint : credentials.apiKeyError;
@@ -46,7 +46,7 @@ export default function AiProviderForm({ provider, tools, theme, isDark, onSave,
   return <AiToolsDialog title={provider ? tr("编辑 AI 供应商") : tr("添加 AI 供应商")} theme={theme} busy={busy} onClose={onClose} wide>
     <form onSubmit={submit} className="space-y-3"><p className={`text-xs leading-5 ${theme.textMuted}`}>{tr("保存不会自动改写工具配置或发起模型推理。已配置的额度会按自动刷新开关，在页面可见时查询。")}</p>
       {!provider && <div><label htmlFor={`${id}-preset`} className="text-xs">{tr("快速填写常用供应商")}</label><SelectMenu id={`${id}-preset`} value={preset} options={[{ value: '', label: tr("手动配置") }, ...AI_PROVIDER_PRESETS.map(item => ({ ...item, label: tr(item.label) }))]} onChange={value => { setPreset(value); if (value) setDraft(previous => applyProviderPreset(previous, value)); }} isDark={isDark} disabled={busy} className="mt-1" /><p className={`mt-1 text-[11px] ${theme.textMuted}`}>{tr("模板会填写地址与协议，并清空草稿密钥和模型；请自行填写可用模型，不会导入登录凭据。")}</p></div>}
-      <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs">{tr("名称")}<input aria-label={tr("AI 供应商名称")} autoFocus={!focusModels} required maxLength={120} value={draft.name} onChange={event => set('name', event.target.value)} disabled={busy} className={input} /></label><div><label htmlFor={`${id}-protocol`} className="text-xs">{tr("接口协议")}</label><SelectMenu id={`${id}-protocol`} value={draft.protocol} options={AI_PROTOCOLS} onChange={value => set('protocol', value)} isDark={isDark} disabled={busy} className="mt-1" /></div></div>
+      <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))]"><label className="text-xs">{tr("名称")}<input aria-label={tr("AI 供应商名称")} autoFocus={!focusModels} required maxLength={120} value={draft.name} onChange={event => set('name', event.target.value)} disabled={busy} className={input} /></label><div><label htmlFor={`${id}-protocol`} className="text-xs">{tr("接口协议")}</label><SelectMenu id={`${id}-protocol`} value={draft.protocol} options={AI_PROTOCOLS} onChange={value => set('protocol', value)} isDark={isDark} disabled={busy} className="mt-1" /></div></div>
       <label className="block text-xs">{tr("服务地址")}<input aria-label={tr("AI 服务地址")} required placeholder="https://api.example.com/v1" value={draft.baseUrl} onChange={event => set('baseUrl', event.target.value)} disabled={busy} className={input} /></label>
       <label className="block text-xs">{tr("API 密钥")}
         <input aria-label={tr("AI API 密钥")} aria-describedby={apiHint ? `${id}-api-key-hint` : undefined} aria-required={credentials.apiScopeChanged && !draft.clearKey}
@@ -80,7 +80,7 @@ export default function AiProviderForm({ provider, tools, theme, isDark, onSave,
         {draft.quota?.adapter === 'custom' && <AiQuotaTemplateEditor value={draft.quotaTemplate} onChange={value => set('quotaTemplate', value)} theme={theme} disabled={busy} />}
       </div></details>
       {error && <p role="alert" className="break-words text-xs text-red-500">{tr(error)}</p>}
-      <div className="flex justify-end gap-2 pt-1"><button type="button" disabled={busy} onClick={onClose} className={`rounded-lg px-4 py-2 text-sm ${theme.button.secondary}`}>{tr("取消")}</button><button type="submit" disabled={busy} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:opacity-50 ${theme.button.primary}`}>{busy && <Loader2 size={14} className="animate-spin" />}{tr("保存供应商")}</button></div>
+      <div className="wb-actions justify-end pt-1"><button type="button" disabled={busy} onClick={onClose} className={`rounded-lg px-4 py-2 text-sm ${theme.button.secondary}`}>{tr("取消")}</button><button type="submit" disabled={busy} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:opacity-50 ${theme.button.primary}`}>{busy && <Loader2 size={14} className="animate-spin" />}{tr("保存供应商")}</button></div>
     </form>
   </AiToolsDialog>;
 }

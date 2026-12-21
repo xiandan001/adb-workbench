@@ -19,9 +19,9 @@ function createIpControlTransactions({ sessionId, mode, timing }) {
     resetStream();
   }
 
-  function begin(bytes, cursor, time, commandId) {
+  function begin(bytes, cursor, time, commandId, { customReplyCheck, taskReceiptOnly } = {}) {
     if (!scope) return null;
-    return transactions.begin({ sessionId: scope, bytes, cursor: streamEnd + 1, time, protocolCommandId: commandId });
+    return transactions.begin({ sessionId: scope, bytes, cursor: streamEnd + 1, time, protocolCommandId: commandId, customReplyCheck, taskReceiptOnly });
   }
 
   function receiveSegment(segment, recordId, order) {

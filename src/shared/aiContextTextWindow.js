@@ -8,24 +8,26 @@ const tooLarge = () => new Error(tr('完整 AI 材料超过 20 MiB，请减少�
 const yieldTask = () => new Promise(resolve => setTimeout(resolve, 0));
 const boundary = (text, index) => index > 0 && index < text.length && /[\uDC00-\uDFFF]/.test(text[index]) && /[\uD800-\uDBFF]/.test(text[index - 1]) ? index - 1 : index;
 
-async function stringBytes(text, quoted, checkpoint) {
-  if (text.length > AI_CONTEXT_BYTES) throw tooLarge();
+async function stringBytes(text, quoted, checkpoint, limit = AI_CONTEXT_BYTES) {
+  if (text.length > limit) throw tooLarge();
   let bytes = quoted ? 2 : 0;
   for (let start = 0; start < text.length;) {
     const end = boundary(text, Math.min(text.length, start + CHUNK));
     const part = text.slice(start, end);
     bytes += encoder.encode(quoted ? JSON.stringify(part) : part).byteLength - (quoted ? 2 : 0);
-    if (bytes > AI_CONTEXT_BYTES) throw tooLarge();
+    if (bytes > limit) throw tooLarge();
     await checkpoint(end - start); start = end;
   }
   return bytes;
 }
 
-export async function contextTextBytes(text) {
+async function measureTextBytes(text, limit) {
   if (typeof text !== 'string') throw new TypeError(tr('AI 材料必须是文本，原内容未更改。'));
   let work = 0;
-  return stringBytes(text, false, async units => { work += units; if (work >= CHUNK * 4) { work = 0; await yieldTask(); } });
+  return stringBytes(text, false, async units => { work += units; if (work >= CHUNK * 4) { work = 0; await yieldTask(); } }, limit);
 }
+export const contextTextBytes = text => measureTextBytes(text, AI_CONTEXT_BYTES);
+export const materialTextBytes = text => measureTextBytes(text, Infinity);
 
 export async function contextPayloadBytes(value) {
   const seen = new Set(); let work = 0, total = 0;

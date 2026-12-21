@@ -1,7 +1,7 @@
 import { createElement, useCallback, useId, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Bot, Cable, ClipboardList, Crown, Gauge, HardDriveDownload, MessageSquare,
+  Bot, Cable, ClipboardList, CodeXml, Crown, Gauge, HardDriveDownload, House, MessageSquare,
   PanelLeftClose, PanelLeftOpen, Server, Settings, Smartphone, Sparkles,
 } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
@@ -26,6 +26,7 @@ const deviceItems = [
   ['ssh', Server, () => tr('SSH 工作区')],
 ];
 const centerItems = [
+  ['ide', CodeXml, () => tr('开发调试')],
   ['test-center', ClipboardList, () => tr('测试中心')],
   ['diagnostics-center', Gauge, () => tr('诊断中心')],
   ['ai-center', Sparkles, () => tr('AI 中心')],
@@ -110,6 +111,7 @@ export default function WorkbenchSidebar({
       </WorkbenchSidebarButton>
     </div>
     <nav id={navId} aria-label={tr('导航')} className="workbench-sidebar-nav">
+      {renderItem(['home', House, () => tr('工作台')])}
       <div className="workbench-sidebar-group" role="group" aria-label={tr('设备与连接')}>
         <div className="workbench-sidebar-group-label" aria-hidden="true">{tr('设备与连接')}</div>
         {deviceItems.map(renderItem)}

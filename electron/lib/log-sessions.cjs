@@ -93,7 +93,21 @@ function normalizeSession(input) {
     if (!turn || typeof turn.content !== 'string' || !Array.isArray(turn.evidenceRefs || [])) throw new Error(tr("AI 对话内容无效"));
     const evidenceRefs = turn.evidenceRefs || [];
     if (evidenceRefs.some(ref => !validRefs.has(ref))) throw new Error(tr("AI 对话缺少对应原始证据，不能保存不完整引用"));
+    const review = {};
+    if (turn.analysisId && ID_PATTERN.test(turn.analysisId)) {
+      const refs = turn.analysisRefs || evidenceRefs;
+      if (!Array.isArray(refs) || refs.some(ref => !validRefs.has(ref))) throw new Error(tr("AI 对话缺少对应原始证据，不能保存不完整引用"));
+      review.analysisId = turn.analysisId;
+      review.analysisRefs = refs;
+      review.reviewStatus = turn.reviewStatus === 'completed' ? 'completed' : 'incomplete';
+      review.modelRef = require('./shared-ai-review.cjs').modelRef(turn.modelRef);
+      if (Number.isSafeInteger(turn.reviewRange?.total) && turn.reviewRange.total >= refs.length &&
+          Number.isSafeInteger(turn.reviewRange.bytes) && turn.reviewRange.bytes >= 0) {
+        review.reviewRange = { total:turn.reviewRange.total, bytes:turn.reviewRange.bytes, partial:turn.reviewRange.partial === true };
+      }
+    }
     return {
+      ...review,
       header: String(turn.header || ''), content: turn.content,
       reasoning: String(turn.reasoning || ''), reasoningExpanded: false, evidenceRefs
     };
@@ -154,12 +168,12 @@ function createSessionStore(directory, { trashItem, signal, maxBytes = MAX_SESSI
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) throw new Error(tr("会话文件无效或超过 64 MB 限制"));
     return stat;
   }
-  async function read(id) {
+  async function read(id, reviewsOnly = false, search) {
     const file = sessionPath(id);
     await fileStat(id);
     const bytes = await fs.promises.readFile(file, signal ? { signal } : undefined);
     if (bytes.length > maxBytes) throw new Error(tr("会话文件无效或超过 64 MB 限制"));
-    return runSessionJob('decode', { bytes, id }, { signal, maxBytes });
+    return runSessionJob('decode', { bytes, id, reviewsOnly, search }, { signal, maxBytes });
   }
   async function writeMetadata(session) {
     const stat = await fileStat(session.id);
@@ -208,6 +222,7 @@ function createSessionStore(directory, { trashItem, signal, maxBytes = MAX_SESSI
       return encoded.summary;
     },
     read,
+    reviews: id => read(id,true),
     async rename(id, name) {
       const session = await read(id);
       const encoded = await runSessionJob('encode', { input: { ...session, name }, id, savedAt: session.savedAt }, { signal, maxBytes });

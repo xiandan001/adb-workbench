@@ -52,11 +52,14 @@ function analyzeHarmonyLogs(text) {
 
 async function collectHarmonyQualitySnapshot(deviceId, options = {}, dependencies = {}) {
   const deviceRef = resolveDeviceRef(deviceId, options), native = { ...options, deviceRef };
-  const info = await readHarmonyDeviceInfo(deviceId, native, dependencies.runHdc || runHdc);
+  const previous = options.previous;
+  delete native.previous;
+  const keep = key => previous?.checks?.[key]?.state === 'collected';
+  const info = keep('props') ? {props:previous.props,device:previous.device,errors:[]} : await readHarmonyDeviceInfo(deviceId, native, dependencies.runHdc || runHdc);
   const [packagesResult, logResult, performanceResult] = await Promise.all([
-    (dependencies.listPackages || listPackages)(deviceId, native).then(packages => ({ packages, error: '' })).catch(error => ({ packages: [], error: error.message })),
-    (dependencies.readHiLogSnapshot || readHiLogSnapshot)(deviceId, { ...native, maxLines: 600 }),
-    options.includePerformance === false ? Promise.resolve({ snapshot: null, skipped: true })
+    keep('packages') ? {packages:previous.packages,error:''} : (dependencies.listPackages || listPackages)(deviceId, native).then(packages => ({ packages, error: '' })).catch(error => ({ packages: [], error: error.message })),
+    keep('logcat') ? {ok:true, logs:previous.logs} : (dependencies.readHiLogSnapshot || readHiLogSnapshot)(deviceId, { ...native, maxLines: 600 }),
+    keep('performance') ? {snapshot:previous.performance} : options.includePerformance === false ? Promise.resolve({ snapshot: null, skipped: true })
       : (dependencies.collectHarmonySnapshot || collectHarmonySnapshot)(deviceId, { ...native, includeProcesses: false, timeoutMs: 12000 })
         .then(snapshot => ({ snapshot, error: snapshot.sampleError || '' })).catch(error => ({ snapshot: null, error: error.message }))
   ]);
@@ -66,7 +69,7 @@ async function collectHarmonyQualitySnapshot(deviceId, options = {}, dependencie
   return { deviceId, platform: 'harmony', transport: 'hdc', capturedAt: new Date().toISOString(), device: info.device, props: info.props,
     propertyErrors: info.errors, packages, packageError: packagesResult.error, versionMetadataIncomplete,
     performance: performanceResult.snapshot, performanceSkipped: performanceResult.skipped === true, performanceError: performanceResult.error || '',
-    logs: analyzeHarmonyLogs(logResult.ok ? logResult.stdout : ''), logError: logResult.ok ? '' : logResult.error || tr('鸿蒙日志采集失败。') };
+    logs: logResult.logs || analyzeHarmonyLogs(logResult.ok ? logResult.stdout : ''), logError: logResult.ok ? '' : logResult.error || tr('鸿蒙日志采集失败。') };
 }
 
 module.exports = { PARAMS, taskReadOptions, checkHarmonyDevice, readHarmonyDeviceInfo, analyzeHarmonyLogs, collectHarmonyQualitySnapshot };

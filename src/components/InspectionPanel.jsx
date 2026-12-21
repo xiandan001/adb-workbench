@@ -1,3 +1,4 @@
+import ProgressCard from './ProgressCard.jsx';
 import { tr, useLocale } from '../shared/i18n';
 import PathPreferenceInput from './PathPreferenceInput.jsx';
 import { isDarkTheme } from '../shared/theme';
@@ -250,18 +251,9 @@ export default function InspectionPanel({ open, device, theme, vipStatus, pathPr
             </div>
 
             {running && (
-              <div className={`p-4 rounded-xl border ${soft}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <Loader2 size={16} className="animate-spin text-emerald-400" />
-                    <span className="text-sm font-medium">{progress?.stepLabel || tr("执行中")}</span>
-                  </div>
-                  <span className={`text-xs ${muted}`}>{progress?.index || 0}/{progress?.total || 0}</span>
-                </div>
-                <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-[#202124]' : 'bg-slate-200'}`}>
-                  <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progressPercent}%` }} />
-                </div>
-              </div>
+              <ProgressCard title={progress?.stepLabel || tr("执行中")}
+                stage={progress?.total ? `${progress.index || 0}/${progress.total}` : undefined}
+                percent={progress?.total ? progressPercent : undefined} />
             )}
 
             {error && (

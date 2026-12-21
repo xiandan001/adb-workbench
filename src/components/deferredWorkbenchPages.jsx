@@ -31,9 +31,9 @@ const pages = {
   tasks: route(() => import('./TaskCenter.jsx')), quality: route(() => import('./QualityWorkspace.jsx')),
   serial: route(() => import('./SerialPanel.jsx')), artifacts: route(() => import('./ArtifactCenter.jsx')),
   performance: route(() => import('./PerformanceDashboard.jsx')), troubleshoot: route(() => import('./TroubleshootingWizard.jsx')),
-  member: route(() => import('./MemberCenter.jsx')),
+  perfetto: route(() => import('./PerfettoPage.jsx')), member: route(() => import('./MemberCenter.jsx')),
 };
 export const TaskCenter = pages.tasks.Page, QualityCenter = pages.quality.Page, SerialPanel = pages.serial.Page,
-  ArtifactCenter = pages.artifacts.Page, PerformanceDashboard = pages.performance.Page,
+  ArtifactCenter = pages.artifacts.Page, PerformanceDashboard = pages.performance.Page, PerfettoPage = pages.perfetto.Page,
   TroubleshootingWizard = pages.troubleshoot.Page, MemberCenter = pages.member.Page;
 export function warmWorkbenchPage(id) { pages[id]?.warm(); }

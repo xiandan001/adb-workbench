@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'rolldown/utils';
 
-const source = ['FirmwareDirectState.js', 'FirmwareDirectPanel.jsx']
+const source = ['../shared/firmwareDiagnosis.js','FirmwareDirectState.js', 'ProgressCard.jsx', 'FirmwareDirectPanel.jsx']
   .map(name => readFileSync(new URL(`../../src/components/${name}`, import.meta.url), 'utf8'))
   .join('\n').replace(/^import .+;\n/gm, '').replace(/export (?:default )?(?=function |const )/g, '');
 const code = transformSync('FirmwareDirectPanel.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
@@ -25,10 +25,12 @@ function mount(api, options = {}) {
   }
   const runtime = {
     useId: () => 'direct-title', useLocale() {}, isDarkTheme: () => false,
-    Loader2: 'loading', Download: 'download', TriangleAlert: 'warning', CheckCircle2: 'done', ChevronDown: 'chevron',
-    SelectMenu: 'selection', React: { Fragment: 'fragment' },
+    Activity: 'activity', X: 'x', Loader2: 'loading', Download: 'download', TriangleAlert: 'warning', CheckCircle2: 'done', ChevronDown: 'chevron',
+    FirmwareModes: 'selection', PostFlashAcceptance: 'post-flash-acceptance', React: { Fragment: 'fragment' },
     tr: (label, values) => values ? label.replace(/\{(\d+)\}/g, (_, key) => values[key]) : label,
-    jsx: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    jsx: (type, props, ...children) => typeof type === 'function'
+      ? type({ ...props, children }) : { type, props: { ...props, children } },
+    useLayoutEffect(effect, deps) { runtime.useEffect(effect, deps); },
     useEffect(effect, deps) {
       const index = cursor++;
       const previous = slots[index];
@@ -49,8 +51,8 @@ function mount(api, options = {}) {
   const render = (file = readyFile, blocked = false) => {
     cursor = 0;
     const direct = model.useFirmwareDirect({ platform, active, api, firmwareId: file?.firmwareId });
-    const tree = model.FirmwareDirectPanel({ platform, direct, file, theme, targetHint: Object.hasOwn(options, 'targetHint') ? options.targetHint : 'usb1',
-      blocked, onCopyFirmwarePath: options.onCopyFirmwarePath, onOpenVendor: options.onOpenVendor,
+    const tree = model.FirmwareDirectPanel({ active, platform, direct, file, theme, targetHint: Object.hasOwn(options, 'targetHint') ? options.targetHint : 'usb1',
+      blocked, onFix: options.onFix, onCopyFirmwarePath: options.onCopyFirmwarePath, onOpenVendor: options.onOpenVendor,
       onCopyFirmwareFingerprint: options.onCopyFirmwareFingerprint, handoffFeedback: options.handoffFeedback, handoffDisabled: options.handoffDisabled,
       onReviewFirmware: options.onReviewFirmware, reviewPending: options.reviewPending, reviewFeedback: options.reviewFeedback });
     for (const effect of effects.splice(0)) effect();

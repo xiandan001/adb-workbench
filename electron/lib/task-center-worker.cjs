@@ -11,12 +11,14 @@ const path = require('path');
 const zlib = require('zlib');
 const { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity } = require('./task-run-manifest.cjs');
 const stressCheckpoint = require('./task-stress-checkpoint.cjs');
+const {countUnsuccessfulStep,stepOutcome,roundOutcome} = require('./rs232-task-outcomes.mjs');
 const { normalizeStressLoop } = require('./task-stress-loop.cjs');
 const protocolReview = require('./task-protocol-review.cjs');
 const { taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell } = require('./task-step-evidence.cjs');
 const { AI_BRIDGE_TOTAL_MS, normalizeSummary } = require('./task-ai-summary-bridge.cjs');
 const { isHarmonyDevice, deviceTarget } = require('./device-platform.cjs');
 const { resolveDeviceRef } = require('./device-registry.cjs');
+const { targetAdbArgs } = require('./device-invocation.cjs');
 const { runHdc, runHdcHost } = require('./hdc-runtime.cjs');
 const { assertTaskPlatform, taskPlatform } = require('./task-platform.cjs');
 const { captureHarmonyLayout, normalizeHarmonyCoordinate, normalizeHarmonyDuration, normalizeHarmonyPoints } = require('./harmony-task-ui.cjs');
@@ -48,6 +50,10 @@ const DEVICE_IDENTITY_COMMAND = [
   'echo "ro_boot_serialno=$(getprop ro.boot.serialno)"',
   'echo "ro_product_model=$(getprop ro.product.model)"',
   'echo "ro_product_device=$(getprop ro.product.device)"',
+  'echo "ro_product_name=$(getprop ro.product.name)"',
+  'echo "ro_build_display=$(getprop ro.build.display.id)"',
+  'echo "ro_hw_revision=$(getprop ro.boot.hardware.revision)"',
+  'echo "ro_hwrev=$(getprop ro.boot.hwrev)"',
   'echo "ro_product_manufacturer=$(getprop ro.product.manufacturer)"',
   'echo "ro_build_fingerprint=$(getprop ro.build.fingerprint)"',
   'echo "wifi_mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)"'
@@ -78,7 +84,9 @@ const bridgeRequests = new Map();
 const taskUpdateTimers = new Map();
 let bridgeRequestSeq = 0;
 
+let flightCapture=workerData?.flightCapture || '';
 parentPort.on('message', (message) => {
+  if(message?.type==='flight:capture'){flightCapture=message.token;return;}
   if (message?.type === 'bridge:response') {
     handleBridgeResponse(message);
     return;
@@ -127,6 +135,9 @@ function prepareTaskForRun(source) {
   task.procs = new Set();
   task.timers = new Set();
   task.deviceIdentityCache = new Map();
+  // The worker's HDC registry can have a different lifetime from the owner.
+  // Keep its local execution descriptors separate from the owner's bindings.
+  if (task.validateTargets) task.ownerBindings = { ...task.deviceRefs };
   task.logs = Array.isArray(task.logs) ? task.logs : [];
   task.deviceRuns = Array.isArray(task.deviceRuns) ? task.deviceRuns : [];
   task.deviceRuns.forEach(run => {
@@ -232,7 +243,13 @@ async function runDevice(task, run) {
   const logWindow = await startRunLogWindow(task, run, false);
   broadcastTask(task);
 
-  for (let i = 0; i < task.script.steps.length; i += 1) {
+  if (task.script.steps.some(step => step.flow)) {
+    await require('./task-visual-flow.cjs').runFlow({
+      task,run,stepRecord:createStepRun,trim:trimOutput,publish:()=>broadcastTask(task),
+      invoke:async step=>executeStep(task,await resolveRunDeviceId(task,run,step),step,logWindow),
+      log:(record,line)=>appendTaskLog(task,'['+run.deviceId+'] '+record.label+' · '+line,taskStepLogIdentity(run,record)),
+    });
+  } else for (let i = 0; i < task.script.steps.length; i += 1) {
     if (task.cancelled) break;
     const step = task.script.steps[i];
     const stepRun = createStepRun(step, i);
@@ -245,7 +262,7 @@ async function runDevice(task, run) {
     try {
       const activeDeviceId = await resolveRunDeviceId(task, run, step);
       const result = await executeStep(task, activeDeviceId, step, logWindow);
-      stepRun.status = result.ok ? 'success' : 'failed';
+      stepRun.status = task.cancelled ? 'cancelled' : result.ok ? 'success' : 'failed';
       stepRun.output = trimOutput(result.output || result.stdout || '');
       stepRun.error = result.error || '';
       stepRun.artifact = result.artifact || '';
@@ -254,11 +271,11 @@ async function runDevice(task, run) {
       protocolReview.retain(task, run, stepRun, result);
       if (result.imageCompare?.currentPath) stepRun.screenshotArtifact = result.imageCompare.currentPath;
       stepRun.endedAt = new Date().toISOString();
-      if (result.ok) {
+      if (stepRun.status==='success') {
         task.completedSteps += 1;
         appendTaskLog(task, tr("[{0}] {1} 完成", { 0: run.deviceId, 1: stepRun.label }), taskStepLogIdentity(run, stepRun));
       } else {
-        task.failedSteps += 1;
+        countUnsuccessfulStep(task,stepRun);
         appendTaskLog(task, tr("[{0}] {1} 失败：{2}", { 0: run.deviceId, 1: stepRun.label, 2: stepRun.error || tr("未知错误") }), taskStepLogIdentity(run, stepRun));
         if (task.protocolStopReason || !task.continueOnError && !step.continueOnError) {
           run.status = 'failed';
@@ -269,7 +286,7 @@ async function runDevice(task, run) {
       stepRun.status = task.cancelled ? 'cancelled' : 'failed';
       stepRun.error = error.message;
       stepRun.endedAt = new Date().toISOString();
-      task.failedSteps += 1;
+      countUnsuccessfulStep(task,stepRun);
       appendTaskLog(task, tr("[{0}] {1} 异常：{2}", { 0: run.deviceId, 1: stepRun.label, 2: error.message }), taskStepLogIdentity(run, stepRun));
       if (task.protocolStopReason || !task.continueOnError && !step.continueOnError) {
         run.status = 'failed';
@@ -411,11 +428,16 @@ async function runStressDevice(task, run) {
     if (round.status === 'success') {
       run.completedRounds += 1;
       appendTaskLog(task, tr("[{0}] 第 {1} 轮完成", { 0: run.deviceId, 1: roundIndex }));
+    } else if (roundOutcome(round)==='unverified') {
+      run.unverifiedRounds=(run.unverifiedRounds||0)+1;
+      appendTaskLog(task,tr('未验证'));
     } else if (round.status === 'failed') {
       run.failedRounds += 1;
       appendTaskLog(task, tr("[{0}] 第 {1} 轮失败", { 0: run.deviceId, 1: roundIndex }));
     }
-    stressCheckpoint.recordRound(checkpointRoot(), task, run, round);
+    const row=stressCheckpoint.recordRound(checkpointRoot(), task, run, round);
+    if(flightCapture)parentPort.postMessage({type:'flight:round',token:flightCapture,runId:task.id,row,
+      protocolOnly:Boolean(task.serialTarget?.serialOnly||task.ipTarget?.protocolOnly)});
     if (round.status === 'failed' && (task.protocolStopReason || loop.continueOnError === false)) {
       run.stressStoppedEarly = roundIndex < maxCount && Date.now() < deadline;
       break;
@@ -479,6 +501,17 @@ async function executeReadbackCases(task, step) {
 }
 
 async function executeStep(task, deviceId, step, logWindow) {
+  if (step.gestureSource || step.guardedInput) {
+    let safe;
+    try {
+      safe = await require('./task-recording-replay.cjs').resolveRecording(task, deviceId, step,
+        { runAdb, parseUiNodes, withHarmonyTask, captureHarmonyLayout });
+    } catch { /* Never substitute the original coordinates after a failed check. */ }
+    if (!safe) return { ok:false, error:step.guardedInput ?
+      tr('输入控件无法核验或内容敏感，未输入。请在设备上完成此操作。') :
+      tr('屏幕方向、比例或手势范围不匹配，未执行。请重新录制或改用控件定位。') };
+    step = safe;
+  }
   if (logWindow !== undefined && acceptanceLogs.legacyClear(step)) return logWindow
     ? { ok: true, output: tr('已记录本轮日志起点，未清空设备日志。') }
     : { ok: false, error: tr('无法核对本轮日志范围。已保留设备日志，不能判定本轮无异常。') };
@@ -907,7 +940,7 @@ function buildRecordedStep(action, args) {
 
 function toPublicUiNode(node, index) {
   const attrs = node.attrs || {};
-  const password = attrs.password === 'true';
+  const password = require('./task-recording-guard.mjs').privateNode(node);
   const center = getNodeCenter(node);
   const label = (!password && (attrs.text || attrs['content-desc'])) || attrs['resource-id'] || attrs.class || tr("控件 {0}", { 0: index + 1 });
   return {
@@ -919,7 +952,7 @@ function toPublicUiNode(node, index) {
     className: attrs.class || '',
     xpath: node.xpath || '',
     packageName: attrs.package || '',
-    password: attrs.password === 'true',
+    password,
     bounds: attrs.bounds || '',
     x: center.x,
     y: center.y
@@ -1285,7 +1318,24 @@ function paethPredictor(left, up, upLeft) {
   return pb <= pc ? up : upLeft;
 }
 
+function rejectConnection(task, message) {
+  task.protocolStopReason ||= message || tr('设备连接已变化，请重新核对目标后重试。');
+  throw new Error(task.protocolStopReason);
+}
+
+async function checkBinding(task, deviceId) {
+  const ref = (task.ownerBindings || task.deviceRefs)?.[deviceId];
+  if (!ref || !Number.isSafeInteger(ref.generation)) rejectConnection(task);
+  const reply = await requestMain('deviceBinding', { taskId:task.id, deviceId }, 5000);
+  if (!reply.ok || reply.result?.generation !== ref.generation || reply.result.transportId !== ref.transportId ||
+      reply.result.serverSession !== ref.serverSession) rejectConnection(task, reply.error);
+  return ref;
+}
+
 async function resolveRunDeviceId(task, run, step = {}) {
+  if (task.validateTargets && step.type !== 'delay') {
+    await checkBinding(task, run.originalDeviceId || run.deviceId);
+  }
   if (!isDeviceBoundStep(step)) return run.deviceId;
   if (isHarmonyDevice(run.deviceId)) return resolveHarmonyRunDeviceId(task, run, step);
   run.originalDeviceId = run.originalDeviceId || run.deviceId;
@@ -1295,6 +1345,13 @@ async function resolveRunDeviceId(task, run, step = {}) {
   let lastReason = '';
   while (!task.cancelled) {
     const devices = await listOnlineAdbDevices(task);
+    if (task.validateTargets) {
+      const ref = task.deviceRefs[run.originalDeviceId];
+      const matches = devices.filter(device => device.id === run.originalDeviceId);
+      const target = matches[0]?.detail.match(/(?:^|\s)transport_id:([1-9]\d{0,19})(?=\s|$)/)?.[1];
+      if (!target || matches.length !== 1 || ref.transportId !== target) rejectConnection(task);
+      return run.originalDeviceId;
+    }
     if (devices.some(device => device.id === run.deviceId)) return run.deviceId;
 
     const match = await findReboundDevice(task, run, devices);
@@ -1322,6 +1379,7 @@ async function resolveHarmonyRunDeviceId(task, run, step) {
       readHdc: (id, args, options) => runHdc(id, args, { ...options, command: task.hdcPath, isCancelled: () => task.cancelled })
     })).filter(device => device.transport === 'hdc' && device.status === 'device');
     const current = devices.find(device => device.id === run.deviceId);
+    if (task.validateTargets && !current) rejectConnection(task);
     if (current) {
       task.deviceRefs[current.id] = resolveDeviceRef(current.id, { deviceRef: current });
       const identity = await readHarmonyIdentity(task, current.id);
@@ -1446,6 +1504,9 @@ async function readDeviceIdentity(task, deviceId) {
     roBootSerialno: normalizeIdentityValue('roBootSerialno', raw.ro_boot_serialno),
     model: normalizeIdentityValue('model', raw.ro_product_model),
     device: normalizeIdentityValue('device', raw.ro_product_device),
+    product: normalizeIdentityValue('product',raw.ro_product_name),
+    displayBuild: normalizeIdentityValue('displayBuild',raw.ro_build_display),
+    hardware: normalizeIdentityValue('hardware',raw.ro_hw_revision || raw.ro_hwrev),
     manufacturer: normalizeIdentityValue('manufacturer', raw.ro_product_manufacturer),
     fingerprint: normalizeIdentityValue('fingerprint', raw.ro_build_fingerprint),
     wifiMac: normalizeIdentityValue('wifiMac', raw.wifi_mac)
@@ -1535,10 +1596,14 @@ function buildDeviceRebindError(run, reason) {
   return tr("{0}，无法继续执行{1}", { 0: prefix, 1: reason ? `：${reason}` : '' });
 }
 
-function runAdb(task, args, timeoutMs = DEFAULT_TIMEOUT_MS) {
+async function runAdb(task, args, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const target = args[args.indexOf('-s') + 1];
   if (args.includes('-s') && isHarmonyDevice(target)) return Promise.resolve({ ok: false, error: tr('此鸿蒙步骤未提供原生命令实现，未回退到 ADB。'), output: '' });
-  return runProcess(task, getAdbCommand(task), args, timeoutMs);
+  if (!task.validateTargets || args[0] !== '-s') return runProcess(task, getAdbCommand(task), args, timeoutMs);
+  const ref = await checkBinding(task, target);
+  const result = await runProcess(task, getAdbCommand(task), targetAdbArgs(args,ref), timeoutMs);
+  if (!task.cancelled) await checkBinding(task, target);
+  return result;
 }
 
 function runProcess(task, command, args, timeoutMs, cwd = undefined) {
@@ -1758,6 +1823,7 @@ function publicTask(task) {
     runResultPath: task.runResultPath || '',
     completedSteps: task.completedSteps,
     failedSteps: task.failedSteps,
+    unverifiedSteps:task.unverifiedSteps||0, cancelledSteps:task.cancelledSteps||0,
     totalSteps: task.totalSteps,
     ...(task.script?.mode === 'stress' && task.script.loop?.durationMs > 0 && {
       stressDurationMs: task.script.loop.durationMs, stressRoundLimit: task.script.loop.count || 0,
@@ -1772,11 +1838,16 @@ function publicTask(task) {
       previousDeviceIds: Array.isArray(run.previousDeviceIds) ? run.previousDeviceIds.slice(-5) : [],
       comparisonIdentity: deviceComparisonIdentity(run.deviceIdentity),
       ...(task.script?.mode === 'stress' && run.deviceIdentity?.fingerprint && {firmwareBuild:run.deviceIdentity.fingerprint.slice(0,256)}),
+      ...(task.script?.mode === 'stress' && run.deviceIdentity?.model && {model:run.deviceIdentity.model.slice(0,128)}),
+      ...(task.script?.mode === 'stress' && run.deviceIdentity?.displayBuild && {
+        displayBuild:run.deviceIdentity.displayBuild.slice(0,250),product:run.deviceIdentity.product?.slice(0,128),
+        hardware:run.deviceIdentity.hardware?.slice(0,64)
+      }),
       status: run.status,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
       completedRounds: run.completedRounds || 0,
-      failedRounds: run.failedRounds || 0,
+      failedRounds: run.failedRounds || 0, unverifiedRounds:run.unverifiedRounds||0, cancelledRounds:run.cancelledRounds||0,
       stressRounds: (run.stressRounds || []).slice(-20).map(round => ({
         ...round,
         steps: (round.steps || []).slice(-20).map(step => ({ ...step }))
@@ -1807,6 +1878,7 @@ function normalizeScript(raw) {
   const steps = Array.isArray(source.steps) ? source.steps.map((step, index) => normalizeStep(step, index, platform)).filter(Boolean) : [];
   if (steps.length === 0) throw new Error(tr("脚本至少需要一个步骤"));
   const mode = source.mode === 'stress' || source.type === 'stress' ? 'stress' : 'replay';
+  if (steps.some(step=>step.flow!=null))require('./task-visual-flow.cjs').validateFlow(steps,mode);
   return {
     id: String(source.id || `script-${Date.now()}-${Math.random().toString(16).slice(2)}`).trim(),
     name: String(source.name || tr("未命名脚本")).trim().slice(0, 80),
@@ -1850,6 +1922,7 @@ function normalizeStep(raw, index, platform = 'android') {
     xpath: String(raw.xpath || raw.path || ''),
     selector: normalizeStepSelector(raw.selector || {}),
     requireUnique: raw.requireUnique === true,
+    ...require('./task-recording-guard.mjs').normalizeRecording(raw),
     x: coordinate(raw.x),
     y: coordinate(raw.y),
     endX: coordinate(raw.endX),
@@ -1869,7 +1942,8 @@ function normalizeStep(raw, index, platform = 'android') {
     timeoutMs: clampNumber(raw.timeoutMs, 1000, 600000, DEFAULT_TIMEOUT_MS),
     intervalMs: clampNumber(raw.intervalMs, 500, 60000, 2000),
     durationMs: platform === 'harmony' ? normalizeHarmonyDuration(raw) : clampNumber(raw.durationMs, 100, 600000, 1000),
-    continueOnError: raw.continueOnError === true
+    continueOnError: raw.continueOnError === true,
+    ...(raw.flow!=null && { flow:structuredClone(raw.flow) })
   };
 }
 
@@ -1936,11 +2010,11 @@ function finishStressStep(task, run, stepRun, result) {
   if (result.rs232Cases) stepRun.rs232Cases = result.rs232Cases;
   if (result.imageCompare?.currentPath) stepRun.screenshotArtifact = result.imageCompare.currentPath;
   stepRun.endedAt = new Date().toISOString();
-  if (result.ok) {
+  if (stepRun.status==='success') {
     task.completedSteps += 1;
     appendTaskLog(task, tr("{0} 完成", { 0: stepRun.label }), taskStepLogIdentity(run, stepRun));
   } else {
-    task.failedSteps += 1;
+    countUnsuccessfulStep(task,stepRun);
     appendTaskLog(task, tr("{0} 失败：{1}", { 0: stepRun.label, 1: stepRun.error || tr("未知错误") }), taskStepLogIdentity(run, stepRun));
   }
 }
@@ -2015,17 +2089,17 @@ async function writeStressArtifacts(task, summary) {
       deviceId: run.deviceId,
       status: run.status,
       completedRounds: run.completedRounds || 0,
-      failedRounds: run.failedRounds || 0,
+      failedRounds: run.failedRounds || 0, unverifiedRounds:run.unverifiedRounds||0, cancelledRounds:run.cancelledRounds||0,
       rounds: (run.stressRounds || []).map(round => ({
         index: round.index,
-        status: round.status,
+        status: roundOutcome(round),
         startedAt: round.startedAt,
         endedAt: round.endedAt,
         warnings: round.warnings || [],
         steps: (round.steps || []).map(step => ({
           label: step.label,
           type: step.type,
-          status: step.status,
+          status: stepOutcome(step),
           error: step.error || '',
           artifact: step.artifact || '',
           ...(step.rs232Outcome ? { rs232Outcome: step.rs232Outcome } : {}),
@@ -2046,14 +2120,17 @@ function buildStressReport(result, aiSummary) {
   const lines = [
     tr("# {0} 自动化压测报告", { 0: result.scriptName }),
     '',
-    tr("- 状态：{0}", { 0: result.status }),
+    tr("- 状态：{0}", { 0: result.status==='failed' && !result.summary.failedRounds && result.summary.unverifiedRounds ? tr('未验证') : result.status }),
     tr("- 开始时间：{0}", { 0: result.startedAt || '-' }),
     tr("- 结束时间：{0}", { 0: result.endedAt || '-' }),
     tr("- 总轮次：{0}", { 0: result.summary.totalRounds }),
     tr("- 成功轮次：{0}", { 0: result.summary.successRounds }),
     tr("- 失败轮次：{0}", { 0: result.summary.failedRounds }),
+    '- '+tr('未验证轮次')+'：'+result.summary.unverifiedRounds,
+    '- '+tr('未执行轮次')+'：'+result.summary.notRunRounds,
+    '- '+tr('取消轮次')+'：'+result.summary.cancelledRounds,
     tr("- 成功率：{0}%", { 0: result.summary.successRate }),
-    tr("- 结论：{0}", { 0: result.summary.passed ? tr("通过") : tr("失败") }),
+    tr("- 结论：{0}", { 0: result.summary.passed ? tr("通过") : !result.summary.failedRounds && result.summary.unverifiedRounds ? tr('未验证') : tr("失败") }),
     result.summary.reason ? tr("- 原因：{0}", { 0: result.summary.reason }) : '',
     '',
     tr("## 设备结果"),
@@ -2064,7 +2141,7 @@ function buildStressReport(result, aiSummary) {
     lines.push(`### ${device.deviceId}`, '');
     lines.push(tr("- 状态：{0}", { 0: device.status }));
     lines.push(tr("- 成功轮次：{0}", { 0: device.completedRounds }));
-    lines.push(tr("- 失败轮次：{0}", { 0: device.failedRounds }), '');
+    lines.push(tr("- 失败轮次：{0}", { 0: device.failedRounds }), '- '+tr('未验证轮次')+'：'+device.unverifiedRounds, '- '+tr('取消轮次')+'：'+device.cancelledRounds,'');
   }
 
   lines.push(tr("## 失败明细"), '');

@@ -26,6 +26,35 @@ function PreferenceSwitch({ title, description, checked, disabled, busy, onChang
   return <div className="flex items-center justify-between gap-4 py-3"><div className="min-w-0"><label htmlFor={id} className="cursor-pointer text-sm font-medium">{title}</label><p id={`${id}-description`} className={`mt-1 text-xs leading-5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{description}</p></div><div className="flex shrink-0 items-center gap-2">{busy && <Loader2 size={13} aria-label={tr("正在处理启动设置")} className="animate-spin text-emerald-500" />}<label className={`relative inline-flex ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}><input id={id} role="switch" type="checkbox" aria-describedby={`${id}-description`} checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} className="peer sr-only" /><span aria-hidden="true" className={`relative h-6 w-11 rounded-full transition-colors peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-emerald-500 ${checked ? 'bg-emerald-500' : isDark ? 'bg-slate-600' : 'bg-slate-300'}`}><span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-5' : ''}`} /></span></label></div></div>;
 }
 
+function GraphicsPreference({ api, isDark }) {
+  useLocale();
+  const [state, setState] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api?.desktopGraphicsGet?.().then(value => { if (live) setState(value); }).catch(() => {});
+    return () => { live = false; };
+  }, [api]);
+  if (!state?.available) return null;
+  const save = async enabled => {
+    setSaving(true); setError(false);
+    try {
+      const next = await api.desktopGraphicsSet(enabled);
+      if (next) setState(next);
+      else setError(true);
+    } catch { setError(true); }
+    finally { setSaving(false); }
+  };
+  return <div>
+    <PreferenceSwitch title={tr("窗口显示兼容模式")} description={tr("仅在确认窗口有黑角或闪烁时开启。只适用于当前系统和显卡驱动，修改后重启应用生效。")}
+      checked={state.enabled} disabled={saving} busy={saving} onChange={save} isDark={isDark} />
+    <p className="pb-2 text-xs opacity-75">{tr("本次启动首帧 {0} 毫秒 · 图形进程退出 {1} 次，重启 {2} 次", { 0: state.firstPaintMs ?? '—', 1: state.gpuExits, 2: state.gpuRestarts })}</p>
+    {error ? <p role="alert" className="pb-2 text-xs text-red-500">{tr("未能保存显示设置，请重新打开设置后重试。")}</p>
+      : state.enabled !== state.applied && <p role="status" className="pb-2 text-xs text-emerald-500">{tr("已保存，下次启动生效。")}</p>}
+  </div>;
+}
+
 export default function StartupPreferences({ theme, isDark }) {
   useLocale();
   const api = window.electronAPI;
@@ -80,8 +109,9 @@ export default function StartupPreferences({ theme, isDark }) {
     <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold"><Sparkles size={16} className="text-emerald-500" />{tr("启动与动效")}</h3>
     <div className={`divide-y ${isDark ? 'divide-slate-600/40' : 'divide-slate-100'}`}>
       <PreferenceSwitch title={tr("减少动态效果")} description={tr("立即减少动画和过渡；系统的“减少动态效果”设置始终优先。")} checked={motion.value.reducedMotion} onChange={enabled => saveMotion('reducedMotion', enabled)} isDark={isDark} />
-      <PreferenceSwitch title={tr("启动动画")} description={tr("下次启动生效；播放约 4.4 秒的透明粒子动画。关闭或启用减少动态效果后直接进入，不影响数据恢复检查。")} checked={motion.value.startupAnimation} onChange={enabled => saveMotion('startupAnimation', enabled)} isDark={isDark} />
+      <PreferenceSwitch title={tr("启动动画")} description={tr("仅首次安装和更新后播放，可点击或按任意键跳过。日常启动就绪即进入，关闭动画不影响数据恢复检查。")} checked={motion.value.startupAnimation} onChange={enabled => saveMotion('startupAnimation', enabled)} isDark={isDark} />
       <PreferenceSwitch title={tr("开机自启")} description={startupLoading ? tr("正在读取当前电脑的启动设置…") : startupDescription(startup)} checked={startup?.enabled ?? true} disabled={startupLoading || startupSaving || !startup || typeof api?.startupSettingsSet !== 'function'} busy={startupLoading || startupSaving} onChange={saveStartup} isDark={isDark} />
+      <GraphicsPreference api={api} isDark={isDark} />
     </div>
     {motion.error && <p role="alert" className="mt-2 text-xs leading-5 text-red-500">{tr(motion.error)}</p>}
     {motionNotice && <p role="status" className="mt-2 text-xs leading-5 text-emerald-500">{tr(motionNotice)}</p>}

@@ -55,6 +55,7 @@ const needsToolSelection = result => result?.code === 'tool-unavailable' || resu
 export function useFirmwareWorkspace({ active, entryDevice }) {
   const [selection, setSelection] = useState(() => ({ platform: readFirmwarePlatform() }));
   const platform = resolveFirmwarePlatform(selection, entryDevice);
+  const [automatic, setAutomatic] = useState(true);
   const [supportExpanded, updateSupportExpanded] = useState(readSupportExpanded);
   const [states, setStates] = useState({});
   const [busy, setBusy] = useState('');
@@ -62,6 +63,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
   const alive = useRef(false);
   const request = useRef({});
   const recentRequest = useRef({});
+  const fileChecks = useRef({});
   const operation = useRef(false);
   const reviewScope = useRef(null);
   const update = useCallback((type, data) => {
@@ -108,7 +110,10 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
     const validate = file.ok && typeof file.firmwareId === 'string' && file.firmwareId &&
       typeof api?.firmwareDirectValidateFile === 'function';
     update(type, { ...feedback, file: validate ? { ...file, verification: { phase: 'checking' } } : file });
-    if (validate) void verifyPickedFile(api, type, file.firmwareId);
+    // An explicit start may arrive before the selection's read-only check settles.
+    fileChecks.current[type] = validate ? {
+      firmwareId: file.firmwareId, pending: verifyPickedFile(api, type, file.firmwareId),
+    } : null;
   }, [update, verifyPickedFile]);
 
   const refresh = useCallback(async (type, force = false) => {
@@ -170,7 +175,10 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
   }
 
   function changePlatform(value) {
-    if (!isPlatform(value) || operation.current || confirm) return;
+    if (operation.current || confirm) return;
+    if (value === 'auto') { setAutomatic(true); return; }
+    if (!isPlatform(value)) return;
+    setAutomatic(false);
     setSelection({ platform: value, requestId: entryDevice?.requestId });
     try { globalThis.localStorage?.setItem(platformKey, value); } catch { /* Remember for this session. */ }
   }
@@ -215,10 +223,14 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
       recentRequest.current[type] === ticket;
     if (!current() || !reviewModes[type]?.has(mode) || !file?.ok || !file.firmwareId ||
         (!checkOnly && typeof api?.firmwareDirectReviewFile !== 'function') || typeof api?.firmwareDirectValidateFile !== 'function' ||
-        file.verification?.phase === 'checking') return false;
+        (!checkOnly && file.verification?.phase === 'checking')) return false;
     const { firmwareId } = file;
     let verification = file.verification;
-    if (checkOnly || options?.refresh || verification?.phase !== 'review-required') {
+    if (verification?.phase === 'checking') {
+      const check = fileChecks.current[type];
+      if (check?.firmwareId !== firmwareId) return false;
+      verification = await check.pending;
+    } else if (checkOnly || options?.refresh || verification?.phase !== 'review-required') {
       updateVerification(type, firmwareId, { phase: 'checking' });
       verification = await verifyPickedFile(api, type, firmwareId);
     }
@@ -253,12 +265,25 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
       if (kind === 'file') {
         recentRequest.current[type] = Symbol();
         update(type, { restoringFile: false });
-        const result = await api?.firmwareChooseFile?.(type);
+        const recent = options?.recentId;
+        const result = recent ? await api?.firmwareChooseRecent?.(recent)
+          : value ? await api?.deskDropFirmware?.(type,value)
+          : await api?.firmwareChooseFile?.(automatic && api?.firmwareRecentFiles ? 'auto' : type);
         if (!alive.current) return;
         if (result?.cancelled) {
           if (!states[type]?.file) delete recentRequest.current[type];
         } else if (result?.fileName || result?.filePath || result?.code) {
-          adoptFile(api, type, result, { feedbackKind: kind, error: '', notice: '' });
+          const actual = isPlatform(result.platform) ? result.platform : type;
+          if (actual !== type) {
+            if (!states[type]?.file) delete recentRequest.current[type];
+            recentRequest.current[actual] = Symbol();
+            setSelection({ platform:actual, requestId:entryDevice?.requestId });
+          }
+          if (value || recent) setAutomatic(true);
+          if (result.ok && (actual !== type || value || recent)) {
+            try { globalThis.localStorage?.setItem(platformKey,actual); } catch { /* Session only. */ }
+          }
+          adoptFile(api, actual, result, { restoringFile:false, feedbackKind:kind, error:'', notice:'' });
         } else {
           update(type, { feedbackKind: kind, notice: '', error: result?.error || tr('固件文件不可访问，请重新选择。') });
         }
@@ -304,7 +329,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
   }
 
   return {
-    platform, changePlatform, busy, confirm, setConfirm, act, supportExpanded, setSupportExpanded,
+    platform, automatic, changePlatform, busy, confirm, setConfirm, act, supportExpanded, setSupportExpanded,
     refresh: async () => {
       if (operation.current) return;
       await refresh(platform, true);

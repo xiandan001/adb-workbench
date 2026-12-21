@@ -76,8 +76,11 @@ function checkVersionAndNotifyChangelog() {
     }
     // 更新存储的版本号
     fs.writeFileSync(versionFile, currentVersion, 'utf-8');
+    // Share this launch's version check without consuming the renderer's changelog.
+    return !lastVersion || compareVersions(currentVersion, lastVersion) > 0;
   } catch (err) {
     console.warn('[Version] 版本检测失败:', err.message);
+    return false;
   }
 }
 

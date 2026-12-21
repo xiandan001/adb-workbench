@@ -618,16 +618,29 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     return snapshot();
   }
 
-  async function protocolSelfCheck(sessionId) {
-    const { compileTaskCommand, waitForSerialEvidence } = require('./task-rs232.cjs');
-    const query = compileTaskCommand('lango-005');
-    if (!query || query.requiresConfirmation || query.receiveOnly || query.rawOnly || !query.finalCheck) {
-      throw new Error(tr('获取电源状态的自检指令不可用。'));
-    }
+  async function protocolSelfCheck(sessionId, {protocol,detached} = {protocol:'xbh'}) {
+    const { waitForSerialEvidence } = require('./task-rs232.cjs');
+    const {probeFor,localLoopback}=require('./serial-self-check.cjs');
+    const query=probeFor(protocol);
     const lease = reserveProtocolTask(sessionId);
     try {
-      const id = await lease.send(query);
-      return await waitForSerialEvidence(lease, id);
+      if (protocol==='loopback') {
+        if (detached!==true) throw new Error(tr('串口自检参数无效。'));
+        const session=active;
+        return await localLoopback(session.port,bytes=>writeBytes(session,bytes,{leased:true,taskRawOnly:true}));
+      }
+      if (!query) return {mode:'passive',rxBytes:active.rawRxBytes};
+      const before=transactions.getRevision();
+      let evidence;
+      try {
+        const id = await lease.send(query);
+        evidence=await waitForSerialEvidence(lease, id);
+      } catch (error) {
+        const last=transactions.reviewEvidence(1,undefined,sessionId)[0];
+        if (before===transactions.getRevision() || last?.transaction.status!=='write-failed') throw error;
+        evidence=last;
+      }
+      return {...evidence,title:query.title,commandId:query.commandId};
     } finally { lease.release(); }
   }
 

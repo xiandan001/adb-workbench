@@ -15,10 +15,15 @@ import SerialSchemeControls from './SerialSchemeControls';
 import { applyAndConnectSerialScheme, readSerialSchemeSelection, resetSerialSchemeSelection, saveSerialSchemeSelection } from '../shared/serialSchemeConnection';
 import { confirmAppMessage } from '../shared/appMessageDialog';
 import { effectiveProtocolMemoryScope } from '../shared/rs232ProtocolMemory.js';
+import './WorkbenchTabs.css';
 import './SerialDesk.css';
 
 const SerialTerminal = lazy(() => import('./SerialTerminal'));
 const IpControlPanel = memo(lazy(() => import('./IpControlPanel.jsx')));
+const ProtocolSimulator = lazy(() => import('./ProtocolSimulator.jsx'));
+// Remain in simulation when revisiting the page. Only an explicit switch
+// exposes real connection actions; no listener is opened by this preference.
+let preferSimulation = false;
 // Keep drafts and scroll state mounted. The parent still collects every
 // delta; hidden panes only need the latest snapshot when activated again.
 const bothHidden = (previous, next) => !previous.active && !next.active;
@@ -57,6 +62,8 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
   const [schemeSelectionError, setSchemeSelectionError] = useState(settings.schemeSelectionError);
   const [terminalStyleError, setTerminalStyleError] = useState(settings.terminalStyleError);
   const [workspace, setWorkspace] = useState(settings.workspace);
+  const [simulatorSelected,setSimulatorSelected] = useState(preferSimulation);
+  const simulated = simulatorSelected && workspace.mode !== 'terminal';
   const [snapshots, setSnapshots] = useState(emptySerialWorkspaces);
   const [rs232Opened, setRs232Opened] = useState(workspace.mode === 'rs232');
   const [terminalOpened, setTerminalOpened] = useState(workspace.mode === 'terminal');
@@ -310,6 +317,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
   };
 
   const send = async message => {
+    if (simulated) return;
     const target = snapshots.rs232;
     if (target.status !== 'connected' || !target.sessionId || target.sending || actionRef.current.rs232) return;
     const result = await act('rs232', 'send', () => window.electronAPI.serialSend({ workspace: 'rs232', ...message, sessionId: target.sessionId }));
@@ -333,12 +341,12 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
     }
     if (aliveRef.current) showToast?.(tr("RS232：已写入串口，不代表设备已执行或回应"));
   };
-  const checkSerial = async () => {
+  const checkSerial = async probe => {
     const { sessionId, status, sending, protocolTaskBusy } = snapshots.rs232;
     if (status !== 'connected' || !sessionId || sending || protocolTaskBusy || actionRef.current.rs232) return;
     setSelfCheck(null);
-    const result = await act('rs232', 'self-check', () => window.electronAPI.serialSelfCheck({ sessionId }));
-    if (aliveRef.current && result?.evidence?.transaction?.sessionId === sessionId) setSelfCheck({ sessionId, evidence: result.evidence });
+    const result = await act('rs232', 'self-check', () => window.electronAPI.serialSelfCheck({ sessionId, ...probe }));
+    if (aliveRef.current && (result?.evidence?.mode || result?.evidence?.transaction?.sessionId === sessionId)) setSelfCheck({ sessionId, evidence: result.evidence });
   };
   const save = async target => {
     const result = await act(target, 'save', () => window.electronAPI.serialSave({ workspace: target }));
@@ -375,18 +383,25 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
 
   return <section aria-label={tr("串口 / RS232")} className={`mb-4 min-w-0 rounded-xl border shadow-sm ${theme.card} ${theme.text}`}>
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 px-4 py-3">
-      <div role="group" aria-label={tr('工作模式')} className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-400/10 p-1">
+      <div role="group" aria-label={tr('工作模式')} className="workbench-tabs serial-tabs max-w-full" data-dark={isDark}>
         {tabs.map(([value, label, icon]) => <button key={value} type="button" data-serial-mode={value} aria-pressed={workspace.mode === value}
-          onClick={() => { if (workspace.mode !== value) updateWorkspace({ mode: value }); }}
-          className={`inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-emerald-500 ${workspace.mode === value
-            ? (isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-800')
-            : `${theme.textMuted} hover:bg-slate-400/10`}`}>{icon}{label}</button>)}
+          onClick={() => { if (workspace.mode !== value) updateWorkspace({ mode: value }); }}>{icon}{label}</button>)}
       </div>
       {!ipControl && otherActive && <p role="status" className={`min-w-0 break-words text-xs ${theme.textMuted}`} aria-label={tr('另一串口连接状态')}
         title={tr('两路独立，可同时连接不同 COM。切换只改变界面，不会断开另一侧连接或停止后台接收。')}>{workspaces[otherMode]}：{STATUS_LABELS()[otherSnapshot.status]}{otherSnapshot.path ? ` · ${otherSnapshot.path}` : ''}{otherSnapshot.unsaved ? tr(' · 有未保存记录') : ''}</p>}
     </div>
-    {ipControlOpened && <div hidden={!ipControl}><Suspense fallback={<p role="status" className={`p-4 text-xs ${theme.textMuted}`}>{tr("正在读取状态…")}</p>}><IpControlPanel active={ipControl} theme={theme} isDark={isDark} showToast={showToast} /></Suspense></div>}
-    <div hidden={ipControl} className="min-w-0 space-y-3 border-t border-slate-400/20 p-4">
+    {workspace.mode !== 'terminal' && window.electronAPI?.protocolSimulation && <div className="flex flex-wrap items-center gap-2 px-4 pb-3 text-xs">
+      <span className={theme.textMuted}>{tr('操作目标')}</span>
+      {[[false,tr('实机')],[true,tr('虚拟设备')]].map(([value,label])=>
+        <button type="button" key={label} aria-pressed={simulated===value} data-simulation-target={String(value)}
+          className="wb-btn wb-compact"
+          onClick={()=>{ preferSimulation=value; setSimulatorSelected(value); }}>{label}</button>)}
+    </div>}
+    {simulated && <Suspense fallback={<p role="status" className="p-4 text-sm">{tr('正在读取状态…')}</p>}>
+      <ProtocolSimulator key={workspace.mode} medium={workspace.mode} theme={theme} />
+    </Suspense>}
+    {ipControlOpened && <div hidden={!ipControl || simulated}><Suspense fallback={<p role="status" className={`p-4 text-xs ${theme.textMuted}`}>{tr("正在读取状态…")}</p>}><IpControlPanel active={ipControl && !simulated} theme={theme} isDark={isDark} showToast={showToast} /></Suspense></div>}
+    <div hidden={ipControl || simulated} className="min-w-0 space-y-3 border-t border-slate-400/20 p-4">
       <SerialConnectionSettings key={`connection-${mode}`} theme={theme} isDark={isDark} ports={ports}
         selectedPath={connected ? snapshot.path : selectedPath} onSelectPath={value => updateWorkspace({ [mode === 'terminal' ? 'terminalSelectedPath' : 'selectedPath']: value })}
         config={connected ? snapshot.config : config} onConfig={value => changePreferences({ [mode === 'terminal' ? 'terminalConfig' : 'config']: value })}
@@ -395,7 +410,8 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
         refreshing={refreshing} onRefresh={() => refreshRef.current?.(true)} onConnect={() => act(mode, 'connect', () => window.electronAPI.serialConnect({ workspace: mode, path: selectedPath, config }))}
         onDisconnect={() => act(mode, 'disconnect', () => window.electronAPI.serialDisconnect({ workspace: mode }))}
         advanced={mode === 'terminal' ? workspace.terminalAdvanced : workspace.advanced} onAdvanced={advanced => updateWorkspace({ [mode === 'terminal' ? 'terminalAdvanced' : 'advanced']: advanced })}
-        schemeControls={schemeControls} connectionActions={mode === 'rs232' && connected && <SerialSelfCheckButton config={snapshot.config}
+        schemeControls={schemeControls} connectionActions={mode === 'rs232' && connected && <SerialSelfCheckButton key={snapshot.sessionId} config={snapshot.config}
+          ports={ports} path={snapshot.path} sessionId={snapshot.sessionId} busy={snapshot.protocolTaskBusy && currentPending !== 'self-check'} rxBytes={snapshot.rxBytes}
           disabled={Boolean(currentPending) || snapshot.sending || snapshot.protocolTaskBusy || !window.electronAPI?.serialSelfCheck}
           running={currentPending === 'self-check'} onCheck={checkSerial} theme={theme} />} />
       {mode === 'rs232' && <SerialSelfCheck running={currentPending === 'self-check'}
@@ -414,7 +430,7 @@ export default function SerialPanel({ theme, showToast, worksetRequest, onWorkse
       {rs232Opened && <section hidden={workspace.mode !== 'rs232'} aria-label={tr('协议应答台')} className="serial-desk border-t border-slate-400/20 pt-4">
         <div className="serial-desk-layout">
           <SendPane desk active={workspace.mode === 'rs232'} memoryScope={protocolMemoryScope} theme={theme} isDark={isDark} preferences={preferences} onPreferences={changePreferences} draft={workspace.draft} onDraft={draft => updateWorkspace({ draft })} commandsOpen={workspace.commandsOpen} onCommandsOpen={commandsOpen => updateWorkspace({ commandsOpen })} connected={snapshots.rs232.status === 'connected'} sending={snapshots.rs232.sending || pending.rs232 === 'send'} busy={Boolean(pending.rs232)} onSend={send} history={history} showToast={showToast} replySamples={workspace.mode === 'rs232' ? recentProtocolReplies(snapshots.rs232) : []} />
-          <RecordPane active={workspace.mode === 'rs232'} theme={theme} isDark={isDark} snapshot={snapshots.rs232} receiveMode={preferences.receiveMode} onMode={receiveMode => changePreferences({ receiveMode })} following={workspace.following} onFollowing={following => updateWorkspace({ following })} onSave={() => save('rs232')} onClear={() => act('rs232', 'clear', () => window.electronAPI.serialClear({ workspace: 'rs232' }))} saving={pending.rs232 === 'save'} busy={Boolean(pending.rs232)} showToast={showToast}
+          <RecordPane active={!simulated && workspace.mode === 'rs232'} theme={theme} isDark={isDark} snapshot={snapshots.rs232} receiveMode={preferences.receiveMode} onMode={receiveMode => changePreferences({ receiveMode })} following={workspace.following} onFollowing={following => updateWorkspace({ following })} onSave={() => save('rs232')} onClear={() => act('rs232', 'clear', () => window.electronAPI.serialClear({ workspace: 'rs232' }))} saving={pending.rs232 === 'save'} busy={Boolean(pending.rs232)} showToast={showToast}
             extraActions={<AiContextButton disabled={!snapshots.rs232.sessionId || !snapshots.rs232.entries?.length} context={{ reference: { kind: 'serial', workspace: 'rs232', sessionId: snapshots.rs232.sessionId || '' } }} />} />
         </div>
       </section>}

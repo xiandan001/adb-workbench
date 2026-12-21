@@ -1,9 +1,11 @@
 import { tr, useLocale } from '../shared/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Command, Keyboard, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { Check, Command, Keyboard, Plus, RotateCcw, Search, Trash2, X, PanelRightOpen } from 'lucide-react';
 import { isDarkTheme } from '../shared/theme';
 import SelectMenu from './SelectMenu';
 import { filterSearchItems, selectedSearchIndex } from '../shared/workbenchSearch';
+import { linkKinds } from '../shared/deskBook.js';
+import { readApplications } from '../shared/applicationPicker.js';
 import {
   COMMAND_ACTIONS,
   DEFAULT_COMMAND_SHORTCUT,
@@ -12,10 +14,12 @@ import {
   formatCommandShortcut
 } from '../data/globalCommands';
 
-function GlobalCommandPalette({ open, commands, theme, onClose, onRun, loading = false, error = '' }) {
+function GlobalCommandPalette({ open, commands, theme, onClose, onRun, device, loading = false, error = '' }) {
   const locale = useLocale();
   const isDark = isDarkTheme(theme);
   const [query, setQuery] = useState('');
+  const [matches, setMatches] = useState({});
+  const deviceId=device?.id,generation=device?.generation,online=device?.status==='device';
   const [activeId, setActiveId] = useState(null);
   const resultsRef = useRef(null);
   const dialogRef = useRef(null);
@@ -23,10 +27,43 @@ function GlobalCommandPalette({ open, commands, theme, onClose, onRun, loading =
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
 
+  useEffect(()=>{
+    const api=window.electronAPI;
+    if(!open||!api||!query.trim())return;
+    let current=true;
+    const receive=(group,rows)=>{
+      if(!current||!Array.isArray(rows))return;
+      setMatches(prev=>({...prev,[group]:{query,rows}}));
+    };
+    const timer=setTimeout(()=>{
+      if(online)readApplications(api,{id:deviceId,generation,status:'device'}).then(items=>{
+        if(!current)return;
+        const terms=query.trim().toLocaleLowerCase().split(/\s+/u);
+        receive('apps',items.filter(item=>{
+          const text=(item.label+' '+item.packageName).toLocaleLowerCase();
+          return terms.every(word=>text.includes(word));
+        }).map(item=>({id:'package:'+deviceId+':'+item.packageName,group:tr('应用'),title:item.label,
+          description:item.packageName+' · '+deviceId,destination:{kind:'application',id:deviceId,name:item.packageName,generation}})));
+      }).catch(()=>{});
+      if(query.trim().length<2)return;
+      api.deskFindTurns?.(query).then(rows=>receive('answers',rows.map(row=>({id:'answer:'+row.id+':'+row.turnId,
+        group:tr('对话')+' · '+row.number,title:row.title,description:row.snippet,
+        destination:{kind:'history',id:row.id,focusTurn:row.turnId}})))).catch(()=>{});
+      api.deskFindLogs?.(query).then(rows=>receive('logs',rows.map(row=>({id:'log:'+row.id+':'+row.line,
+        group:tr('日志会话'),title:row.title+' · L'+row.line,description:row.snippet,
+        destination:{kind:'saved-log',id:row.id,line:row.line}})))).catch(()=>{});
+    },260);
+    return ()=>{current=false;clearTimeout(timer);void api.deskFindTurns?.('').catch(()=>{});void api.deskFindLogs?.('').catch(()=>{});};
+  },[query,open,deviceId,generation,online,locale]);
   const filtered = useMemo(() => {
     void locale;
-    return filterSearchItems(commands, query);
-  }, [commands, query, locale]);
+    const normal=filterSearchItems(commands, query);
+    const group=k=>matches[k]?.query===query?matches[k].rows:[];
+    const apps=group('apps').filter(r=>online&&r.destination.id===deviceId&&r.destination.generation===generation);
+    const deep=[...apps.slice(0,8),...group('answers'),...group('logs'),...apps.slice(8)];
+    const seen=new Set();
+    return [...normal.slice(0,5),...deep,...normal.slice(5)].filter(row=>!seen.has(row.id)&&seen.add(row.id)).slice(0,60);
+  }, [commands, query, locale, matches,deviceId,generation,online]);
   const selectedIndex = selectedSearchIndex(filtered, activeId);
 
   useEffect(() => {
@@ -65,7 +102,11 @@ function GlobalCommandPalette({ open, commands, theme, onClose, onRun, loading =
 
   const onInputKeyDown = (event) => {
     if (event.isComposing) return;
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Enter' && event.altKey && linkKinds.includes(filtered[selectedIndex]?.destination?.kind)) {
+      event.preventDefault();
+      window.dispatchEvent(new CustomEvent('workbench:link',{detail:filtered[selectedIndex]}));
+      onClose();
+    } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       setActiveId(filtered[Math.min(selectedIndex + 1, Math.max(filtered.length - 1, 0))]?.id ?? null);
     } else if (event.key === 'ArrowUp') {
@@ -127,20 +168,31 @@ function GlobalCommandPalette({ open, commands, theme, onClose, onRun, loading =
               tabIndex={-1}
               aria-selected={selectedIndex === index}
               onMouseMove={() => setActiveId(command.id)}
-              onClick={() => runCommand(command)}
+              onClick={event => {
+                if(event.target.closest('[data-detail-action]')){
+                  window.dispatchEvent(new CustomEvent('workbench:link',{detail:command}));onClose();
+                }else runCommand(command);
+              }}
+              onContextMenu={event=>{
+                if(!linkKinds.includes(command.destination?.kind))return;
+                event.preventDefault();
+                window.dispatchEvent(new CustomEvent('workbench:link',{detail:command}));onClose();
+              }}
               className={`w-full text-left rounded-lg px-3 py-3 flex items-center justify-between gap-3 transition-colors ${
                 selectedIndex === index
                   ? isDark ? 'bg-[#3E4145]' : 'bg-emerald-50'
                   : isDark ? 'hover:bg-[#2D2F33]' : 'hover:bg-slate-50'
               }`}
             >
-              <span className="min-w-0">
+              <span className="min-w-0 flex-1">
                 <span className={`block text-sm font-semibold truncate ${text}`}>{command.title}</span>
                 <span className={`block text-xs mt-0.5 truncate ${muted}`}>{command.description || actionLabel(command.action)}</span>
               </span>
               <span className={`shrink-0 text-[11px] px-2 py-1 rounded-full ${isDark ? 'bg-[#202124] text-[#9AA0A6]' : 'bg-white text-slate-500 border border-slate-200'}`}>
                 {tr(command.group) || tr("命令")}
               </span>
+              {linkKinds.includes(command.destination?.kind)&&<span data-detail-action="" title={tr('查看详情')+' · Alt + Enter'}
+                className="shrink-0 p-1.5 hover:text-emerald-500"><PanelRightOpen size={15}/></span>}
             </button>
           ))}
         </div>
@@ -156,7 +208,7 @@ export function GlobalCommandSettings({ settings, theme, onChange }) {
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-700';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-[#9AA0A6]';
-  const field = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-700';
+  const field = 'wb-field';
   const customCommands = Array.isArray(settings.customCommands) ? settings.customCommands : [];
   const shortcutLabel = formatCommandShortcut(settings.shortcut);
 
@@ -230,14 +282,14 @@ export function GlobalCommandSettings({ settings, theme, onChange }) {
             <button
               type="button"
               onClick={() => setRecordingShortcut(true)}
-              className={`min-w-[132px] px-3 py-2 rounded-lg border text-sm font-medium ${recordingShortcut ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' : isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+              className="wb-btn min-w-[132px]" aria-pressed={recordingShortcut}
             >
               {recordingShortcut ? tr("按下组合键...") : shortcutLabel}
             </button>
             <button
               type="button"
               onClick={() => update({ shortcut: { ...DEFAULT_COMMAND_SHORTCUT } })}
-              className={`p-2 rounded-lg border ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+              className="wb-icon-btn"
               title={tr("恢复默认 Ctrl+K")}
             >
               <RotateCcw size={15} />
@@ -245,7 +297,7 @@ export function GlobalCommandSettings({ settings, theme, onChange }) {
             <button
               type="button"
               onClick={() => update({ shortcut: null })}
-              className={`px-3 py-2 rounded-lg border text-sm ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+              className="wb-btn"
             >{tr("清除")}</button>
           </div>
         </div>
@@ -256,13 +308,13 @@ export function GlobalCommandSettings({ settings, theme, onChange }) {
           value={draft.title}
           onChange={(event) => setDraft(prev => ({ ...prev, title: event.target.value }))}
           placeholder={tr("命令名称")}
-          className={`px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${field}`}
+          className={field}
         />
         <input
           value={draft.description}
           onChange={(event) => setDraft(prev => ({ ...prev, description: event.target.value }))}
           placeholder={tr("描述")}
-          className={`px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${field}`}
+          className={field}
         />
         <div><label htmlFor="global-command-action" className="sr-only">{tr("命令操作")}</label><SelectMenu
           id="global-command-action"
@@ -274,7 +326,7 @@ export function GlobalCommandSettings({ settings, theme, onChange }) {
         <button
           type="button"
           onClick={addCommand}
-          className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium flex items-center justify-center gap-1.5"
+          className="wb-btn wb-primary"
         >
           <Plus size={15} />{tr("添加")}</button>
       </div>

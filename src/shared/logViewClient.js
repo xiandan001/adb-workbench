@@ -64,7 +64,9 @@ export function createLogViewController({ createWorker = browserWorker, timeoutM
     acceptedRequest = resultRequest;
     lastGoodRows = rows; hasGood = true; acceptedScope = scope; acceptedQueryKey = queryKey;
     publish({ ...result, ids, omittedRows: Math.max(result.omittedRows || 0, sourceOmittedRows), pending: false, selectionPending: false, error: '', errorCode: '', matchingIds: ids, rows: matched, windowRows: rows,
-      issues: result.issues.map(group => Object.freeze({ ...group, representative: rowMap.get(group.representativeId), context: Object.freeze(group.contextIds.map(id => rowMap.get(id)).filter(Boolean)) })) });
+      issues: result.issues.map(group => Object.freeze({ ...group, representative: rowMap.get(group.representativeId), last: rowMap.get(group.lastId),
+        members: group.memberIds?.map(id => rowMap.get(id)).filter(Boolean),
+        context: Object.freeze(group.contextIds.map(id => rowMap.get(id)).filter(Boolean)) })) });
   }
   function currentPrefix(sent) {
     // A pure append does not invalidate a completed snapshot of the same filter.

@@ -77,6 +77,98 @@ test('material-budget events are numeric-only and cannot overwrite another previ
   finish({ ok: false, cancelled: true }); await pending;
 });
 
+test('editing stays on the same report, cancel restores its inputs, and only submit can reanalyze', async () => {
+  const h = harness({
+    aiWorkspaceCollect: async ({ question }) => ({ ok: true, preview: { ...h.preview, question, id: question } }),
+    aiWorkspaceAnalyze: async ({ previewId }) => ({ ok: true, result: h.turn.result,
+      turn: { ...h.turn, id: previewId, preview: { ...h.preview, id: previewId, question: previewId } } }),
+  });
+  const original = await h.complete();
+  const report = original.current.reportView;
+  assert.equal(report.report.preview.question, 'synthetic question');
+  original.editReport();
+  assert.equal(h.render().current.editBase.reportView, report);
+  assert.equal(h.render().current.text, 'fixture');
+  h.render().edit({ question: 'discard', text: 'different' });
+  assert.equal(h.render().current.reportView, report);
+  h.render().cancelEdit();
+  assert.equal(h.render().current.question, 'synthetic question');
+  assert.equal(h.render().current.text, 'fixture');
+  assert.equal(h.calls.length, 2);
+  h.render().editReport();
+  h.render().edit({ question: 'new question', text: 'new material' });
+  await h.render({ membershipActive: true }).collectAndReview();
+  assert.deepEqual(h.calls.map(c => c.name), ['aiWorkspaceCollect', 'aiWorkspaceAnalyze', 'aiWorkspaceCollect', 'aiWorkspaceAnalyze']);
+  assert.equal(h.calls[2].args.text, 'new material');
+  assert.equal(h.calls[3].args.previewId, 'new question');
+  const final = h.render().current;
+  assert.equal(final.editBase, null);
+  assert.equal(final.reportView.report.conversation[0].question, 'synthetic question');
+  assert.equal(final.reportView.report.preview.question, 'new question');
+});
+
+test('both AI workflows send no default line cap and accept large plan metadata only for their batched preview', async () => {
+  for (const mode of ['analysis', 'diagnose']) {
+    let finish;
+    const batched = { bytes: 42 * 1024 ** 2, parts: 133, lines: 800000 };
+    const provenance = { origin: 'workspace-batches', trust: 'server-snapshot', binding: 'a'.repeat(64) };
+    const h = harness({
+      aiWorkspaceCollect: async () => ({ ok: true, preview: { ...h.preview, entries: [{ ...h.preview.entries[0], provenance }] },
+        materialBudget: { localBytes: 1000, limitBytes: 20971520, complete: true, batched } }),
+      aiWorkspaceAnalyze: () => new Promise(resolve => { finish = resolve; }),
+    });
+    h.render().setMode(mode);
+    h.render().edit({ question: 'Question', text: 'Text', deviceId: 'device' });
+    await h.render().collect();
+    assert.equal(Object.hasOwn(h.calls.at(-1).args.selection, 'maxLines'), false);
+    const pending = h.render().analyze();
+    const plan = { caseId: h.render().current.caseId, previewId: h.preview.id, batched: true, sourceBytes: batched.bytes,
+      requestCount: 133, initialBatchCount: 17, estimated: true, needsSummary: true };
+    h.emitBudget({ ...plan, previewId: 'stale' });
+    assert.equal(h.render().materialBudget.plan, undefined);
+    h.emitBudget(plan);
+    assert.deepEqual(h.render().materialBudget.local.batched, batched);
+    assert.equal(h.render().materialBudget.plan.requestCount, 133);
+    await h.render().cancel();
+    finish({ cancelled: true }); await pending;
+    h.emitBudget(plan); assert.equal(h.render().materialBudget, null);
+  }
+});
+
+test('a Perfetto handoff selects only that record, keeps other basket items, and tracks its large plan by preview', async () => {
+  const provenance = { trust: 'server-snapshot', origin: 'perfetto-batches', binding: 'a'.repeat(64) };
+  const perfetto = { bytes: 42 * 1024 ** 2, parts: 133, total: 800000 };
+  const record = { id: 'trace', origin: 'perfetto', provenance, perfetto, title: 'Trace', question: 'Investigate' };
+  let finish;
+  const h = harness({
+    aiHandoffList: async () => ({ ok: true, basket: { revision: 1, items: [record, { id: 'logs' }] } }),
+    aiWorkspaceCollect: async () => ({ ok: true, preview: { ...h.preview, entries: [{ provenance }] },
+      materialBudget: { localBytes: 1000, limitBytes: 20971520, complete: true, perfetto } }),
+    aiWorkspaceAnalyze: () => new Promise(resolve => { finish = resolve; }),
+  });
+  h.render(); await h.acceptHandoff({ ...record, basketItem: true });
+  const ui = h.render();
+  assert.equal(ui.traceConflict, false);
+  assert.deepEqual(ui.traceBudget, perfetto);
+  ui.toggleBasketItem('logs');
+  assert.equal(h.render().traceConflict, true);
+  h.render().toggleBasketItem('logs');
+  assert.equal(h.render().traceConflict, false);
+  assert.equal(h.render().current.basketItems.length, 2);
+  await h.render().collect();
+  assert.deepEqual(Array.from(h.calls.at(-1).args.basketItemIds), ['trace']);
+  const pending = h.render().analyze();
+  const plan = { caseId: ui.current.caseId, previewId: h.preview.id, perfetto: true, sourceBytes: perfetto.bytes,
+    requestCount: 133, initialBatchCount: 17, estimated: true, needsSummary: true };
+  h.emitBudget(plan);
+  assert.equal(h.render().materialBudget.plan.initialBatchCount, 17);
+  assert.deepEqual(h.render().materialBudget.local.perfetto, perfetto);
+  await h.render().cancel();
+  finish({ ok: false, cancelled: true }); await pending;
+  h.emitBudget(plan);
+  assert.equal(h.render().materialBudget, null);
+});
+
 test('follow-up and task buttons transfer context without collecting, inferring, or executing', async () => {
   const h = harness(); let ui = await h.complete(); const count = h.calls.length;
   ui.useContext('followup'); ui = h.render();
@@ -94,6 +186,50 @@ test('follow-up and task buttons transfer context without collecting, inferring,
   assert.deepEqual(h.opened, []); await h.render().save(); assert.deepEqual(h.opened, []);
   assert.equal(flowHelpers.workspacePhase(h.render().current), 'result', 'Saved-task success remains result-first without reopening the preparation form');
   assert.equal(h.render().current.savedTask.id, 'saved-task'); h.render().openSavedTask(); assert.deepEqual(h.opened, ['saved-task']);
+});
+
+test('chat follow-ups use only the last validated report, never re-read the device or carry stale material', async () => {
+  let serial = 0, preview;
+  const h = harness({
+    aiWorkspaceCollect: async args => {
+      preview = { ...h.preview, id: 'p' + ++serial, question: args.question };
+      return { ok: true, preview };
+    },
+    aiWorkspaceAnalyze: async () => ({ ok: true, turn: { ...h.turn, id: 't' + serial, preview }, result: h.turn.result }),
+  });
+  await h.complete();
+  const render = () => h.render({ membershipActive: true });
+  const first = render().current.reportView;
+  for (let i = 2; i <= 9; i++) {
+    const ui = render();
+    await ui.followUp(' next ' + i, ui.current.reportView);
+    const request = h.calls.at(-2).args;
+    assert.equal(request.contextRef.turnId, 't' + (i - 1));
+    assert.equal(request.question, 'next ' + i);
+    assert.equal(request.deviceId + request.text, '');
+    assert.equal(request.sourceIds.length + request.checks.length, 0);
+    assert.equal(h.calls.at(-1).args.previewId, 'p' + i);
+  }
+  const view = render().current.reportView;
+  assert.equal(view.report.conversation.length, 8);
+  assert.equal(view.report.conversation[0].question, 'synthetic question');
+  assert.equal(view.report.conversation[0].result.findings[0].detail, 'fixture detail');
+  assert.equal(view.report.conversation.at(-1).question, 'next 8');
+  assert.doesNotMatch(JSON.stringify(view.report.conversation), /entries|consent|Frozen evidence/);
+  const before = h.calls.length;
+  await render().followUp('stale', first);
+  await render().followUp('   ', view);
+  assert.equal(h.calls.length, before);
+});
+
+test('a declined follow-up does not remove the last validated answer or append a turn', async () => {
+  const h = harness({ aiWorkspaceAnalyze: async () => ({ cancelled: true }) });
+  await h.render().loadHistory('saved-report');
+  const ui = h.render({ membershipActive: true });
+  await ui.followUp('check this', ui.current.reportView);
+  assert.equal(h.calls.at(-1).name, 'aiWorkspaceAnalyze');
+  assert.equal(h.render().current.reportView, ui.current.reportView);
+  assert.equal(h.render().current.turns.length, 0);
 });
 
 test('only an explicit follow-up filter change reselects prior frozen evidence', async () => {
@@ -360,6 +496,61 @@ test('superseded source or locale refresh cannot start a later stale basket requ
   assert.equal(h.calls.filter(call => call.name === 'aiHandoffList').length, 1); assert.equal(h.render().cases.analysis.basketRevision, 2);
 });
 
+test('a validated read-only check can supplement the same conversation, without fallback to other checks or offline targets', async () => {
+  const devices = [{id:'demo-unit',status:'device'}];
+  const h = harness({aiWorkspaceSources:async()=>({ok:true,entitled:true,sources:[],checks:[{id:'device_info'},{id:'logcat_snapshot',available:false}]})});
+  h.preview.deviceId='demo-unit';
+  h.preview.targetFingerprint='qa';
+  h.turn.result.verificationChecks=[
+    {title:'Check device',checkIds:['device_info'],expectedObservation:'Model'},
+    {title:'No collection',checkIds:['bad'],expectedObservation:'None'},
+    {title:'Unavailable',checkIds:['logcat_snapshot'],expectedObservation:'None'},
+  ];
+  await h.render({devices}).refresh();
+  await h.complete();
+  const before=h.calls.length;
+  assert.equal(h.render().verificationTarget(0),null);
+  assert.equal(h.render({devices}).verificationTarget(1),null);
+  assert.equal(h.render({devices}).verificationTarget(2),null);
+  await h.render({devices}).supplement(1);
+  assert.equal(h.calls.length,before);
+  await h.render({devices}).supplement(0);
+  const [collect,analyze]=h.calls.slice(before);
+  assert.equal(collect.name,'aiWorkspaceCollect');
+  assert.equal(collect.args.contextRef.turnId,h.turn.id);
+  assert.equal(collect.args.deviceId,'demo-unit');
+  assert.deepEqual([...collect.args.checks],['device_info']);
+  assert.equal(analyze.name,'aiWorkspaceAnalyze');
+});
+
+test('reopening a checkpoint uses its original strategy, not the currently selected scope', async () => {
+  const h = harness({aiWorkspaceResumeLoad:async()=>({ok:true,strategy:'focus',preview:h.preview})});
+  await h.render().refresh();
+  h.render().setMode('analysis');
+  h.render().setStrategy('quick');
+  const before=h.calls.length;
+  await h.render().resumeAnalysis('saved');
+  assert.deepEqual(h.calls.slice(before).map(item=>item.name),['aiWorkspaceResumeLoad','aiWorkspaceAnalyze']);
+  assert.equal(h.calls.at(-1).args.strategy,'focus');
+});
+
+test('comparison from the composer prepares both inputs and opens the same final outbound review',async()=>{
+  const h=harness();
+  await h.render().refresh();
+  await h.complete();
+  h.render().setBaseline('history:saved-report');
+  h.render().setStrategy('comparison');
+  const before=h.calls.length;
+  await h.render().compareAndReview('What changed?');
+  const calls=h.calls.slice(before);
+  assert.deepEqual(calls.map(item=>item.name),['aiWorkspaceComparisonPreview','aiWorkspaceAnalyze']);
+  assert.equal(calls[0].args.question,'What changed?');
+  assert.equal(calls[0].args.beforeRef.historyId,'saved-report');
+  assert.equal(calls[0].args.afterRef.turnId,h.turn.id);
+  assert.equal(calls[1].args.previewId,'compare-preview');
+  assert.equal(calls[1].args.strategy,'full');
+});
+
 test('collect-and-review opens the existing final outbound gate only after local collection succeeds', async () => {
   let finishCollection;
   const h = harness({ aiWorkspaceCollect: () => new Promise(resolve => { finishCollection = resolve; }),
@@ -412,7 +603,11 @@ for (const change of ['switch-mode', 'cancel', 'no-entitlement', 'expired']) tes
   await h.render().refresh(); h.render().setMode('analysis'); h.render().edit({ question: 'Current problem', text: 'local evidence' });
   const pending = h.render().collectAndReview();
   if (change === 'switch-mode') h.render().setMode('task');
-  if (change === 'cancel') await h.render().cancel();
+  if (change === 'cancel') {
+    await h.render().cancel();
+    assert.equal(h.render().current.busy,'cancelling','cannot start another preview until the worker returns');
+  }
   finish({ ok: true, preview: { ...h.preview, ...(change === 'expired' ? { expiresAt: new Date(0).toISOString() } : {}) } }); await pending;
+  if (change === 'cancel') assert.equal(h.render().current.busy,'');
   assert.equal(h.calls.filter(call => call.name === 'aiWorkspaceAnalyze').length, 0); assert.deepEqual(h.opened, []);
 });

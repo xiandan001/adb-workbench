@@ -1,8 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { FileSpreadsheet, GitCompare, Sparkles } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
 import SelectMenu from './SelectMenu';
+import { baselineSelection, baselineAudit } from '../shared/taskRunComparison.js';
+import TaskBaselineHint from './TaskBaselineHint.jsx';
+import TaskQualityTrends from './TaskQualityTrends.jsx';
 
 function StressComparison({ result }) {
   const { before, after, delta, issues } = result;
@@ -32,11 +35,20 @@ function StressComparison({ result }) {
   </div>;
 }
 
-export default function TaskStressTools({ record, history = [], theme, fixedBase }) {
+export default function TaskStressTools({ record, history = [], theme, fixedBase, fixedFirmwareOnly=false }) {
   const locale = useLocale();
   const candidates = history.filter(h => h.mode === 'stress' && h.id !== record.id && h.stressSummary);
   const [open,setOpen] = useState(Boolean(fixedBase));
-  const [base,setBase] = useState(() => fixedBase || candidates.find(h=>h.scriptHash && h.scriptHash === record.scriptHash)?.id || candidates[0]?.id || '');
+  const [trends,setTrends] = useState(false);
+  const [manual,setManual] = useState(null);
+  const [allowFirmware,setAllowFirmware] = useState(false);
+  const firmwareOnly=fixedBase ? fixedFirmwareOnly : allowFirmware;
+  const selection=useMemo(()=>{
+    void locale;
+    return baselineSelection([record,...history.filter(row=>row.id!==record.id)],record.id,{tr,firmwareOnly});
+  },[record,history,locale,firmwareOnly]);
+  const base=fixedBase || (manual?.recordId===record.id && candidates.some(row=>row.id===manual.id) ? manual.id : selection.beforeId);
+  const audit=baselineAudit(record,tr);
   const [busy,setBusy] = useState('');
   const [message,setMessage] = useState(null);
   const [result,setResult] = useState(null);
@@ -54,11 +66,11 @@ export default function TaskStressTools({ record, history = [], theme, fixedBase
         setMessage({warning:!value.complete,text:(value.complete?'':tr('逐轮证据不完整')+' · ')+tr('已导出 {0}/{1} 轮', {0:value.rows,1:value.total})+' · '+value.path});
       } else if (kind === 'compare') {
         setResult(null);
-        const value=await api.taskStressCompare(base,record.id);
+        const value=await api.taskStressCompare(base,record.id,firmwareOnly);
         if (!value?.ok) throw Error(value?.error || tr('无法核对压测记录，请重新选择。'));
         setResult(value.result);
       } else {
-        const value=await api.aiHandoffCreate({reference:{kind:'stress-comparison',beforeId:base,afterId:record.id}});
+        const value=await api.aiHandoffCreate({reference:{kind:'stress-comparison',beforeId:base,afterId:record.id,...(firmwareOnly && {firmwareOnly:true})}});
         if (!value?.ok) throw Error(value?.error || tr('运行结果交接失败。'));
       }
     } catch (e) { setMessage({warning:true,text:e.message}); }
@@ -68,19 +80,25 @@ export default function TaskStressTools({ record, history = [], theme, fixedBase
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={button} disabled={!!busy} onClick={()=>action('excel')}><FileSpreadsheet size={15}/>{busy==='excel'?tr('正在导出…'):tr('导出 Excel')}</button>
       {!fixedBase && <button type="button" className={button} aria-expanded={open} onClick={()=>setOpen(!open)}><GitCompare size={15}/>{tr('压测对比')}</button>}
+      {!fixedBase && <button type="button" className={button} aria-expanded={trends} onClick={()=>setTrends(value=>!value)}>{tr('质量趋势')}</button>}
       <span className="text-xs opacity-75">{tr('表格含原始报文，请谨慎分享。')}</span>
     </div>
     {message && <p role="status" className={'break-all text-xs '+(message.warning?'text-amber-600':'text-emerald-500')}>{message.text}</p>}
+    {!audit.eligible && <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">{tr('基准资格')} · {audit.issues.join(' · ')}</p>}
+    {trends && <TaskQualityTrends key={record.id} record={record} history={history} theme={theme}/>}
     {open && <div className="space-y-3 border-t border-current/10 pt-3">
+      {!fixedBase && <TaskBaselineHint selection={selection} selected={base} firmwareOnly={firmwareOnly} disabled={!!busy}
+        onChange={value=>{setAllowFirmware(value);setManual(null);setResult(null);setMessage(null);}}/>}
       {!fixedBase && !candidates.length && <p className="text-sm">{tr('需要另一条已保存的压测记录。')}</p>}
       {(fixedBase || candidates.length>0) && <div className="flex flex-wrap items-end gap-2">
         {!fixedBase && <div className="min-w-0 flex-1"><label htmlFor="stress-base" className="mb-2 block text-xs">{tr('基准运行')}</label>
-          <SelectMenu id="stress-base" isDark={dark} disabled={!!busy} value={base} onChange={id=>{setBase(id);setResult(null);setMessage(null);}}
+          <SelectMenu id="stress-base" isDark={dark} disabled={!!busy} value={base} placeholder={tr('选择基准运行')}
+            onChange={id=>{setManual({recordId:record.id,id});setResult(null);setMessage(null);}}
             options={candidates.map(h=>({value:h.id,label:[h.scriptName,new Date(h.startedAt||h.createdAt).toLocaleString(locale,{hour12:false}),h.stressSummary.totalRounds].join(' · ')}))}/></div>}
         <button type="button" disabled={!!busy || !base || base===record.id} className={button} onClick={()=>action('compare')}>{busy==='compare'?tr('读取中…'):tr('对比两次压测')}</button>
-        {result && <button type="button" disabled={!!busy} className={button} onClick={()=>action('ai')}><Sparkles size={14}/>{tr('带到 AI 中心')}</button>}
+        {result?.before.id===base && result.after.id===record.id && <button type="button" disabled={!!busy} className={button} onClick={()=>action('ai')}><Sparkles size={14}/>{tr('带到 AI 中心')}</button>}
       </div>}
-      {result && <StressComparison result={result}/>}
+      {result?.before.id===base && result.after.id===record.id && <StressComparison result={result}/>}
     </div>}
   </section>;
 }

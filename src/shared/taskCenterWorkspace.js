@@ -78,3 +78,8 @@ export function qualityErrorMessage(message) {
   if (String(message).startsWith('device_offline:')) return tr("目标设备已离线，请重新连接后重试");
   return messages[message] || message || tr("操作失败，请重试");
 }
+
+export function targetNames(ids, devices) {
+  if (!ids.length) return tr('未指定');
+  return ids.map(id => { const device = devices.find(item => item.id === id); return device?.model || device?.name || id; }).join(' · ');
+}

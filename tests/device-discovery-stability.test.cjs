@@ -125,13 +125,12 @@ test('a lost renderer IPC retries once with a new ID and drops the expired liste
   assert.equal(ipcRenderer.listenerCount('adb:devicesProgress'),0);
 });
 
-test('main-process progress is sent only to its original top-level owner and legacy results stay arrays', async () => {
+function deviceListHandler(rows, probe, { discover, models } = {}) {
   const { parse } = require('@babel/parser');
   const file = require.resolve('../electron/lib/adb.cjs');
   const source = readFileSync(file, 'utf8');
   const register = parse(source).program.body.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'register');
   const callback = register.body.body.find(node => node.expression?.arguments?.[0]?.value === 'adb:getDevices').expression.arguments[1];
-  const rows = [{ id: 'USB_A', status: 'device' }];
   const channels = { adb: 'ready', hdc: 'unconfirmed' };
   const sent = [];
   const ownerFrame = { send: (...args) => sent.push(args) };
@@ -139,15 +138,23 @@ test('main-process progress is sent only to its original top-level owner and leg
   const execute = runInNewContext('(' + source.slice(callback.start, callback.end) + ')', {
     require: name => ({
       './app-context.cjs': { getMainWindow: () => ({ webContents: ownerContents }) },
-      './device-discovery.cjs': { discoverDevices: async (_options, progress) => {
+      './device-channel-link.cjs': { channelProbe: () => probe },
+      './device-discovery.cjs': { discoverDevices: discover || (async (_options, progress) => {
         const snapshot = { available: true, devices: rows, channels };
         progress?.(snapshot);
         return snapshot;
-      } },
+      }) },
       './performance-monitor.cjs': { syncDeviceConnections: () => {} }
     }[name]),
-    fillMissingDeviceModels: async devices => devices
+    fillMissingDeviceModels: models || (async devices => devices),
+    setTimeout, clearTimeout
   });
+  return { execute, ownerContents, ownerFrame, sent, channels };
+}
+
+test('main-process progress is sent only to its original top-level owner and legacy results stay arrays', async () => {
+  const rows = [{ id: 'USB_A', status: 'device' }];
+  const { execute, ownerContents, ownerFrame, sent, channels } = deviceListHandler(rows);
   const normalize = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual(normalize(await execute({ sender: ownerContents, senderFrame: ownerFrame }, 42)), { devices: rows, channels });
   assert.deepEqual(normalize(sent), [['adb:devicesProgress', 42, { devices: rows, channels }]]);
@@ -156,4 +163,70 @@ test('main-process progress is sent only to its original top-level owner and leg
   assert.deepEqual(await execute({ sender: ownerContents, senderFrame: otherFrame }, 44), rows);
   assert.deepEqual(await execute({ sender: ownerContents, senderFrame: ownerFrame }), rows);
   assert.equal(sent.length, 1);
+});
+
+test('Windows USB confirmed after the 350 ms cold-start budget updates the same request before identity', async t => {
+  const { createChannelProbe } = require('../electron/lib/device-channel-link.cjs');
+  const rows = registerDiscoveredDevices('adb', [{
+    id: 'USB_WIN', status: 'device', connectionType: 'unknown', serverSession: 1, transportId: '8'
+  }]);
+  const route = Promise.withResolvers(), identity = Promise.withResolvers();
+  const probe = createChannelProbe({ adb: () => identity.promise, resolveTarget: () => route.promise });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { execute, ownerContents, ownerFrame, sent } = deviceListHandler(rows, probe);
+  const request = execute({ sender: ownerContents, senderFrame: ownerFrame }, 45);
+  await new Promise(setImmediate);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][2].devices[0].displayConnectionType, undefined);
+
+  t.mock.timers.tick(350);
+  await new Promise(setImmediate);
+  route.resolve({ ...rows[0], canWrite: true });
+  const result = await request;
+  assert.deepEqual(sent.map(([name, id, snapshot]) => [name, id, snapshot.devices[0].displayConnectionType]), [
+    ['adb:devicesProgress', 45, undefined], ['adb:devicesProgress', 45, 'usb']
+  ]);
+  assert.equal(result.devices[0].displayConnectionType, 'usb');
+  assert.equal(result.devices[0].proof, undefined);
+  identity.resolve(ok(''));
+});
+
+test('USB and Wi-Fi identity starts on ADB progress and publishes before pending HDC and model reads', async () => {
+  const { createChannelProbe } = require('../electron/lib/device-channel-link.cjs');
+  const rows = registerDiscoveredDevices('adb', [
+    { id:'USB_PAIR', status:'device', connectionType:'usb', serverSession:2, transportId:'12' },
+    { id:'192.0.2.9:5555', status:'device', connectionType:'tcp', serverSession:2, transportId:'13' },
+  ]);
+  const identity = Promise.withResolvers(), hdc = Promise.withResolvers(), models = Promise.withResolvers();
+  const calls = [];
+  const probe = createChannelProbe({ adb: args => { calls.push(args.slice(0,3)); return identity.promise; } });
+  const { execute, ownerContents, ownerFrame, sent } = deviceListHandler(rows, probe, {
+    discover: async (_options, progress) => {
+      progress({ available:true, devices:rows, channels:{adb:'ready',hdc:'pending'} });
+      await hdc.promise;
+      const latest = { available:true, devices:[...rows,{id:'hdc:later'}], channels:{adb:'ready',hdc:'ready'} };
+      progress(latest);
+      return latest;
+    },
+    models: async devices => { await models.promise; return devices.map(row=>({...row,model:'Updated'})); },
+  });
+  const request = execute({sender:ownerContents,senderFrame:ownerFrame},46);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [['-t','12','shell'],['-t','13','shell']]);
+  identity.resolve(ok('boot=ca1d147b-1f6d-4049-b847-6ef97dc7d956\nandroid=7f64a93dec0871ac\nserial=USB_PAIR'));
+  await new Promise(setImmediate);
+  const [channel,id,snapshot] = sent.at(-1);
+  assert.equal(channel,'adb:devicesProgress');
+  assert.equal(id,46);
+  assert.equal(snapshot.channels.hdc,'pending');
+  assert.ok(snapshot.devices[0].proof?.assetKey);
+  assert.equal(snapshot.devices[0].proof.assetKey,snapshot.devices[1].proof.assetKey);
+  hdc.resolve();
+  await new Promise(setImmediate);
+  assert.equal(sent.at(-1)[2].devices.at(-1).id,'hdc:later');
+  models.resolve();
+  const result = await request;
+  assert.equal(result.devices.at(-1).model,'Updated');
+  assert.equal(result.devices[0].proof.assetKey,snapshot.devices[0].proof.assetKey);
+  assert.equal(calls.length,2);
 });

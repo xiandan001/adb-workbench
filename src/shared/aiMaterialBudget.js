@@ -9,14 +9,13 @@ function quotedBytes(text) {
     let end = Math.min(start + CHUNK, text.length);
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
     bytes += encoder.encode(JSON.stringify(text.slice(start, end))).length - 2;
-    if (bytes > MATERIAL_LIMIT) return bytes;
     start = end;
   }
   return bytes;
 }
 export function measureDraftBudget(value) {
   const identity = { requestId: value?.requestId, caseId: value?.caseId, revision: value?.revision };
-  const hasText = typeof value?.text === 'string', hasKnown = Number.isSafeInteger(value?.knownTextBytes) && value.knownTextBytes >= 0 && value.knownTextBytes <= MATERIAL_LIMIT * 8;
+  const hasText = typeof value?.text === 'string', hasKnown = Number.isSafeInteger(value?.knownTextBytes) && value.knownTextBytes >= 0;
   if (!Number.isSafeInteger(identity.requestId) || identity.requestId < 1 || !boundedId(identity.caseId)
     || !Number.isSafeInteger(identity.revision) || identity.revision < 0 || hasText === hasKnown
     || typeof value.question !== 'string' || value.question.length > 4000 || !Number.isSafeInteger(value.unknownSources)
@@ -26,15 +25,49 @@ export function measureDraftBudget(value) {
   const textBytes = hasKnown ? value.knownTextBytes : value.text ? encoder.encode('[{"kind":"text","text":').length + quotedBytes(value.text) + 2 : 0;
   const questionBytes = encoder.encode('{"question":').length + quotedBytes(value.question) + 1;
   const minimumBytes = Math.max(textBytes, questionBytes);
-  return { ...identity, status: minimumBytes > MATERIAL_LIMIT ? 'over-limit' : 'ready', minimumBytes, textBytes,
+  return { ...identity, status: 'ready', minimumBytes, textBytes,
     limitBytes: MATERIAL_LIMIT, unknownSources: value.unknownSources, complete: false };
 }
+function serverBatch(source, origin) {
+  const meta = source?.provenance;
+  return meta?.trust === 'server-snapshot' && meta.origin === origin && /^[0-9a-f]{64}$/.test(meta.binding);
+}
+export const perfettoSource = source => serverBatch(source, 'perfetto-batches');
+export const batchedSource = source => serverBatch(source, 'workspace-batches');
+
+export function perfettoBudget(value) {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 3
+    || ![value.bytes, value.parts, value.total].every(n => Number.isSafeInteger(n) && n > 0)
+    || value.parts > value.total || value.parts > value.bytes) return null;
+  return { bytes: value.bytes, parts: value.parts, total: value.total };
+}
+
+export function validateLocalMaterialBudget(value, preview) {
+  const trace = preview?.entries?.some(perfettoSource) === true;
+  const batched = preview?.entries?.some(batchedSource) === true;
+  if ((trace && batched) || value?.complete !== true || Object.keys(value).length !== (trace || batched ? 4 : 3) || value.limitBytes !== MATERIAL_LIMIT
+    || !Number.isSafeInteger(value.localBytes) || value.localBytes < 0 || value.localBytes > MATERIAL_LIMIT) return null;
+  const local = { localBytes: value.localBytes, limitBytes: MATERIAL_LIMIT, complete: true };
+  if (batched) {
+    const data = value.batched;
+    if (!data || Object.keys(data).length !== 3 || ![data.bytes, data.parts, data.lines].every(n => Number.isSafeInteger(n) && n > 0)
+      || data.parts > data.bytes) return null;
+    return { ...local, batched: { bytes: data.bytes, parts: data.parts, lines: data.lines } };
+  }
+  if (!trace) return local;
+  const perfetto = perfettoBudget(value.perfetto);
+  return perfetto ? { ...local, perfetto } : null;
+}
+
 export function validateMaterialPlan(value) {
   const fields = ['caseId', 'previewId', 'sourceBytes', 'requestCount', 'initialBatchCount', 'needsSummary', 'estimated'];
+  const batched = value?.perfetto === true || value?.batched === true;
+  if (batched) fields.push(value.perfetto === true ? 'perfetto' : 'batched');
   if (!value || typeof value !== 'object' || Object.keys(value).length !== fields.length || Object.keys(value).some(key => !fields.includes(key))
-    || !boundedId(value.caseId) || !boundedId(value.previewId) || !Number.isSafeInteger(value.sourceBytes) || value.sourceBytes < 0 || value.sourceBytes > MATERIAL_LIMIT
-    || !Number.isSafeInteger(value.requestCount) || value.requestCount < 1 || value.requestCount > 64
-    || value.initialBatchCount !== Math.ceil(value.requestCount / 16) || typeof value.needsSummary !== 'boolean' || value.estimated !== true) return null;
+    || !boundedId(value.caseId) || !boundedId(value.previewId) || !Number.isSafeInteger(value.sourceBytes) || value.sourceBytes < 0
+    || !Number.isSafeInteger(value.requestCount) || value.requestCount < 1
+    || (!batched && (value.sourceBytes > MATERIAL_LIMIT || value.requestCount > 64))
+    || value.initialBatchCount !== Math.ceil(value.requestCount / (batched ? 8 : 16)) || typeof value.needsSummary !== 'boolean' || value.estimated !== true) return null;
   return { ...value };
 }
 export function createMaterialBudgetQueue({ createWorker, onSummary, setTimer = setTimeout, clearTimer = clearTimeout,
@@ -59,8 +92,8 @@ export function createMaterialBudgetQueue({ createWorker, onSummary, setTimer = 
           if (disposed || active?.input !== input) return;
           const result = event.data;
           if (result?.requestId !== input.requestId || result.caseId !== input.caseId || result.revision !== input.revision
-            || !['ready', 'over-limit', 'invalid'].includes(result.status)
-            || result.status !== 'invalid' && (!Number.isSafeInteger(result.minimumBytes) || result.minimumBytes < 0 || result.minimumBytes > MATERIAL_LIMIT * 8
+            || !['ready', 'invalid'].includes(result.status)
+            || result.status !== 'invalid' && (!Number.isSafeInteger(result.minimumBytes) || result.minimumBytes < 0
               || !Number.isSafeInteger(result.textBytes) || result.textBytes < 0 || result.textBytes > result.minimumBytes
               || sameText && result.textBytes !== input.knownTextBytes
               || result.limitBytes !== MATERIAL_LIMIT || result.unknownSources !== input.unknownSources || result.complete !== false)) { fail(); return; }

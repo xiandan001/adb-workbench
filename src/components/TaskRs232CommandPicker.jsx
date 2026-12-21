@@ -128,10 +128,11 @@ export default function TaskRs232CommandPicker({ currentId, onlyId, mode, isDark
     node.showModal(); search.current?.focus({ preventScroll: true });
     return () => { alive.current = false; node.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
+  const visibleActiveId = active?.id;
   useEffect(() => {
-    if (!active || editor || dialog.current?.ownerDocument.activeElement !== search.current) return;
-    dialog.current.querySelector(`[data-task-protocol-option="${active.id}"]`)?.scrollIntoView?.({ block: 'nearest' });
-  }, [active?.id, editor]);
+    if (visibleActiveId == null || editor || dialog.current?.ownerDocument.activeElement !== search.current) return;
+    dialog.current.querySelector(`[data-task-protocol-option="${visibleActiveId}"]`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [visibleActiveId, editor]);
 
   async function leave(action) {
     if (saving.current || gate.current || !alive.current) return;

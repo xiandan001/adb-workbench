@@ -16,6 +16,7 @@ let settingsWriteQueue = Promise.resolve();
 const PATH_KEYS = new Set(['screenshotPath', 'screenRecordPath', 'inspectionPath', 'performancePath', 'taskCenterPath', 'qualityCenterPath']);
 
 const SETTING_KEYS = {
+  mcpServiceEnabled: { fallback: null, sanitize: value => value === true },
   locale: { fallback: defaultLocale, sanitize: value => {
     if (!supportedLocales.includes(value)) throw new Error(tr('不支持的界面语言'));
     return value;
@@ -65,6 +66,7 @@ function register(ipcMain, getOwner) {
   ipcMain.handle('settings:savePatch', async (event, patch) => {
     try {
       if (patch && Object.hasOwn(patch, 'mainTitleBarColor')) return { success: false, error: 'MAIN_TITLEBAR_SETTING' };
+      if (patch && Object.hasOwn(patch, 'mcpServiceEnabled')) return { success: false, error: 'MCP_SERVICE_SETTING' };
       if (patch && (Object.hasOwn(patch, 'locale') || Object.hasOwn(patch, 'languageSelectionPending'))) throw new Error(tr('请通过语言设置修改界面语言'));
       await writeSettingsPatch(patch || {});
       return { success: true };

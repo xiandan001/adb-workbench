@@ -47,13 +47,14 @@ function createMirrorDiagnostics({ transport, mirrorNumber, attemptNumber, phase
     try { record(row); } catch { /* Optional diagnostics cannot change playback. */ }
     return row;
   }
+  let deviceUnavailable = false;
   function classify(text) {
     const version = /^scrcpy\s+(\d{1,5}(?:\.\d{1,5}){1,3})(?:\s|$)/m.exec(text)?.[1];
     if (version && version !== metadata.toolVersion) emit('tool-version', { toolVersion: version });
-    if (/INFO:\s+(?:Texture|New texture|Initial texture):/i.test(text)) {
+    const size = /INFO:\s+(?:(?:New|Initial)\s+)?Texture(?:\s+\(D3D11VA\))?:\s*(\d{1,5})x(\d{1,5})\b/i.exec(text);
+    if (size && Number(size[1]) > 0 && Number(size[2]) > 0 && Number(size[1]) <= 16384 && Number(size[2]) <= 16384) {
       videoReady = true;
-      const size = /(?:Texture|New texture|Initial texture):\s*(\d{1,5})x(\d{1,5})/i.exec(text);
-      if (size && Number(size[1]) <= 16384 && Number(size[2]) <= 16384) { metadata.width = Number(size[1]); metadata.height = Number(size[2]); }
+      metadata.width = Number(size[1]); metadata.height = Number(size[2]);
     }
     audioMention ||= /audio/i.test(text); demuxFailure ||= text.includes('Demuxer error');
     const audio = text.includes('Cannot create AudioRecord') || text.includes("Demuxer 'audio': stream configuration error") || demuxFailure && audioMention;
@@ -64,10 +65,11 @@ function createMirrorDiagnostics({ transport, mirrorNumber, attemptNumber, phase
         : problem && /video encoder|MediaCodec|encoder/i.test(text) ? 'VIDEO_ENCODER'
           : problem && /decoder|decoding/i.test(text) ? 'VIDEO_DECODER'
             : problem && /connection|broken pipe|socket|demuxer/i.test(text) ? 'TRANSPORT' : problem ? 'UNKNOWN' : null;
+    if (reason === 'DEVICE_DISCONNECTED' || reason === 'AUTHORIZATION') deviceUnavailable = true;
     if (reason && !reasons.includes(reason)) { reasons.push(reason); if (reasons.length > 3) reasons.shift(); }
   }
   function output(data, name = 'stdout') {
-    if (disposed || ended) return { videoReady, audioStartupFailure };
+    if (disposed || ended) return { videoReady, audioStartupFailure, deviceUnavailable };
     let channel = channels.get(name);
     if (!channel) { if (!['stdout', 'stderr'].includes(name)) return { videoReady, audioStartupFailure }; channel = { buffer: Buffer.alloc(0), skipping: false }; channels.set(name, channel); }
     if (typeof data === 'string' && data.length > 4096) partial = true;
@@ -83,7 +85,7 @@ function createMirrorDiagnostics({ transport, mirrorNumber, attemptNumber, phase
       if (newline < 0) break;
       channel.buffer = Buffer.alloc(0); channel.skipping = false; offset = newline + 1;
     }
-    return { videoReady, audioStartupFailure };
+    return { videoReady, audioStartupFailure, deviceUnavailable };
   }
   function clear() { for (const channel of channels.values()) channel.buffer = Buffer.alloc(0); channels.clear(); }
   return { output, event: emit,

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { transformSync } from 'rolldown/utils';
-import { canUseMembershipFeature } from '../src/shared/membershipEntitlements.js';
+import { canUseMembershipFeature, membershipReadState } from '../src/shared/membershipEntitlements.js';
 
 const source = fs.readFileSync(new URL('../src/components/MemberCenter.jsx', import.meta.url), 'utf8')
   .replace(/^import .+;\r?\n/gm, '')
@@ -14,6 +14,27 @@ const visible = node => !node || typeof node !== 'object' || node.props.hidden
 const label = node => typeof node === 'string' ? node : node && typeof node === 'object'
   ? node.props.children.flat(Infinity).map(label).join('') : '';
 const free = { activated: false, reason: 'no_token', machineId: 'test-machine' };
+
+test('device and history limits never present pending or unavailable membership as free', async () => {
+  const widget = fs.readFileSync(new URL('../src/components/MembershipLimitNotice.jsx', import.meta.url), 'utf8')
+    .replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
+  const compiled = transformSync('MembershipLimitNotice.jsx', widget, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
+  const notice = vm.runInNewContext(compiled + '\nMembershipLimitNotice', {
+    useState: value => [value, () => {}], useLocale() {}, Lock: 'lock', RefreshCw: 'retry', tr: text => text,
+    jsx: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  });
+  let retries = 0;
+  const render = status => notice({ state: membershipReadState(status), children: '基础版', onRetry: () => retries++ });
+  assert.equal(render({ ...free, reason: 'loading' }), null);
+  for (const reason of ['vip_status_failed', 'not_ready', 'machine_id_failed', 'status_unavailable']) {
+    const row = render({ ...free, reason });
+    assert.match(label(row), /会员状态暂不可用/);
+    assert.doesNotMatch(label(row), /基础版|查看会员权益/);
+    await visible(row).find(node => node.type === 'button').props.onClick();
+  }
+  assert.equal(retries, 4);
+  assert.match(label(render(free)), /基础版.*查看会员权益/);
+});
 
 function mount(api = {}, vipStatus = free, onReturn) {
   const hooks = [];

@@ -1,7 +1,10 @@
 import { memo, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Clock3, Copy, History, Loader2, Lock, Search, SearchX, Smartphone, Trash2, Wifi, X } from 'lucide-react';
+import { ArrowLeft, Clock3, Copy, History, Loader2, Search, SearchX, Smartphone, Trash2, Wifi, X } from 'lucide-react';
+import { membershipReadState } from '../shared/membershipEntitlements.js';
+import MembershipLimitNotice from './MembershipLimitNotice.jsx';
 import { tr, useLocale } from '../shared/i18n.js';
 import { connectionHistoryView } from '../shared/connectionHistoryView.js';
+import { assetNumber, historyGroups } from '../shared/deviceChannels.js';
 import limits from '../../electron/lib/membership-limits.json' with { type: 'json' };
 
 const ConnectionCard = memo(function ConnectionCard({ item, address, identifier, platform, title, result, theme: t, timeFormat, changing, onRemove, onConnect, showToast }) {
@@ -55,14 +58,21 @@ const ConnectionCard = memo(function ConnectionCard({ item, address, identifier,
   );
 });
 
-export default function ConnectionHistoryPage({ entries, membership, names, results, theme: t, changing, onBack, onClear, onRemove, onConnect, onMembership, showToast }) {
+export default function ConnectionHistoryPage({ entries, membership, names, results, theme: t, changing, onBack, onClear, onRemove, onConnect, onMembership, onRetryMembership, showToast, unlinked }) {
   const locale = useLocale();
   const [query, setQuery] = useState('');
+  const [grouped, setGrouped] = useState(true);
   const search = useRef(null);
   const { matches, visibleCount, lockedCount, filtering } = connectionHistoryView(entries, membership, names, query);
+  const membershipState = membershipReadState(membership);
+  const countsReady = !lockedCount || membershipState === 'ready';
+  const groups = historyGroups(matches,unlinked);
   const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}), [locale]);
   const hint = tr('搜索设备名称、IP、端口或序列号');
   const clear = () => { setQuery(''); search.current?.focus(); };
+  const card = row => <ConnectionCard key={JSON.stringify([row.item.id,row.item.deviceId])} {...row}
+    theme={t} timeFormat={timeFormat} result={results[row.item.deviceId || row.address]} changing={changing}
+    onRemove={onRemove} onConnect={onConnect} showToast={showToast} />;
   return (
     <section aria-label={tr('连接历史')} className={`workbench-history space-y-4 ${t.text}`}>
       <div className={`flex flex-wrap items-center gap-3 rounded-xl border p-4 ${t.card}`}>
@@ -71,7 +81,7 @@ export default function ConnectionHistoryPage({ entries, membership, names, resu
           <ArrowLeft size={16} aria-hidden="true" />{tr('返回设备列表')}
         </button>
         <span role="status" aria-live="polite" className={`rounded-md bg-current/5 px-2 py-1 text-xs font-medium tabular-nums ${t.textMuted}`}>
-          {filtering ? `${matches.length} / ${visibleCount}` : visibleCount}{!filtering && tr(' 条')}
+          {!countsReady ? '—' : filtering ? `${matches.length} / ${visibleCount}` : visibleCount}{countsReady && !filtering && tr(' 条')}
         </span>
         {visibleCount > 0 && <>
           <div className="workbench-history-search relative min-w-0 flex-1">
@@ -82,28 +92,36 @@ export default function ConnectionHistoryPage({ entries, membership, names, resu
             {query && <button type="button" aria-label={tr('清空搜索')} onClick={clear}
               className={`absolute right-1 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-md hover:bg-current/10 ${t.textMuted}`}><X size={16} /></button>}
           </div>
+          {groups.length<matches.length && <button type="button" aria-pressed={grouped}
+            onClick={()=>setGrouped(value=>!value)} className={`rounded-lg px-3 py-2 text-sm ${t.button.secondary}`}>
+            {grouped ? tr('查看 {0} 条连接',{0:matches.length}) : tr('按设备查看')}
+          </button>}
           <button type="button" disabled={changing || filtering} onClick={onClear}
             className={`ml-auto inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm transition-colors enabled:hover:bg-red-500/10 enabled:hover:text-red-500 disabled:opacity-40 ${filtering ? 'invisible' : ''} ${t.textMuted}`}>
             <Trash2 size={14} aria-hidden="true" />{tr('清除历史')}
           </button>
         </>}
       </div>
-      {!matches.length && <div className={`flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed px-4 py-14 text-center ${t.card}`}>
+      {countsReady && !matches.length && <div className={`flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed px-4 py-14 text-center ${t.card}`}>
         {filtering ? <SearchX size={30} className={t.textMuted} /> : <History size={30} className={t.textMuted} />}
         <p className="font-medium">{filtering ? tr('没有匹配的连接记录') : tr('暂无连接历史')}</p>
         {filtering ? <button type="button" onClick={clear} className={`rounded-lg px-3 py-2 text-sm ${t.button.secondary}`}>{tr('清空搜索')}</button>
           : <p className={`text-sm ${t.textMuted}`}>{tr('通过 Wi-Fi 连接设备后会显示在这里')}</p>}
       </div>}
       <div className="workbench-history-grid">
-        {matches.map(row => <ConnectionCard key={JSON.stringify([row.item.id,row.item.deviceId])} {...row}
-          theme={t} timeFormat={timeFormat} result={results[row.item.deviceId || row.address]} changing={changing}
-          onRemove={onRemove} onConnect={onConnect} showToast={showToast} />)}
+        {!grouped ? matches.map(card) : groups.map(group=>group.length===1 ? card(group[0]) :
+          <details key={group[0].item.assetKey} className={`min-w-0 self-start rounded-xl border p-4 ${t.card}`}>
+            <summary className="cursor-pointer break-words text-sm font-medium">
+              {group[0].title || tr('资产号 {0}',{0:assetNumber(group[0].item.assetKey)})}
+              <span className={`ml-2 text-xs ${t.textMuted}`}>{tr('查看 {0} 条连接',{0:group.length})}</span>
+            </summary>
+            <div className="mt-3 space-y-2">{group.map(card)}</div>
+          </details>)}
       </div>
-      {lockedCount > 0 && membership?.reason !== 'loading' && <div className={`flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed p-4 text-sm ${t.card} ${t.textMuted}`}>
-        <Lock size={15} className="text-amber-500" />
-        <span>{tr('基础版可查看最近 {0} 条连接记录。本机还保存了 {1} 条。', {0:limits.freeConnectionHistoryLimit,1:lockedCount})}</span>
-        <button type="button" onClick={onMembership} className="text-amber-500 hover:underline">{tr('查看会员权益')}</button>
-      </div>}
+      {lockedCount > 0 && <MembershipLimitNotice state={membershipState} onRetry={onRetryMembership} onMembership={onMembership}
+        className={`flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed p-4 text-sm ${t.card} ${t.textMuted}`}>
+        {tr('基础版可查看最近 {0} 条连接记录。本机还保存了 {1} 条。', {0:limits.freeConnectionHistoryLimit,1:lockedCount})}
+      </MembershipLimitNotice>}
     </section>
   );
 }

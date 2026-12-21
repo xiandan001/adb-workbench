@@ -1,3 +1,4 @@
+import { conditionDifferences, evidenceIssues } from './comparable-baseline.mjs';
 const STRONG_IDENTITY_KEYS = ['androidId', 'wifiMac', 'roBootSerialno', 'roSerialno'];
 const TERMINAL_STEP_STATES = new Set(['success', 'failed']);
 
@@ -73,7 +74,15 @@ export function compareTaskRuns(before, after, tr = source => source) {
     return reject(tr("步骤身份缺失、重复或不一致，无法安全比较。"));
   }
   const parentComparison = after.parentTaskId === before.id;
-  const pairs = matchDevices(before.deviceRuns || [], after.deviceRuns || [], parentComparison);
+  if (before.inputHash!==after.inputHash || before.inputHash===null) return reject(tr('输入文件不同或缺少摘要'));
+  const protocolOnly=before.comparisonContext?.protocolOnly || after.comparisonContext?.protocolOnly;
+  if (protocolOnly || before.comparisonContext?.stationId || after.comparisonContext?.stationId) {
+    const issues=conditionDifferences(before,after,{tr});
+    if (issues.length) return reject(issues.join(' · '));
+  }
+  const pairs = protocolOnly && before.deviceRuns?.length===1 && after.deviceRuns?.length===1
+    ? [{ before:before.deviceRuns[0],after:after.deviceRuns[0] }]
+    : matchDevices(before.deviceRuns || [], after.deviceRuns || [], parentComparison);
   if (!pairs) return reject(tr("设备不一致或无法唯一确认设备身份。仅连接地址相同不足以证明是同一台设备，请在原设备上重新运行。"));
   if (pairs.some(pair => !validStepRecords(pair.before, definitions) || !validStepRecords(pair.after, definitions))) {
     return reject(tr("运行中的步骤与脚本版本不一致，无法安全比较。"));
@@ -94,14 +103,58 @@ export function compareTaskRuns(before, after, tr = source => source) {
   };
 }
 
-export function recommendTaskComparison(history, selectedAfterId = '') {
+export function stressDifferences(before,after,options={}) {
+  const {tr=s=>s,firmwareOnly=false}=options;
+  const issues=[...conditionDifferences(before,after,options),...evidenceIssues(before,tr),...evidenceIssues(after,tr)];
+  const protocolOnly=before.comparisonContext?.protocolOnly && after.comparisonContext?.protocolOnly;
+  if (!protocolOnly || [before,after].some(record=>record.deviceRuns?.some(device=>
+      STRONG_IDENTITY_KEYS.some(key=>device.comparisonIdentity?.[key])))) {
+    const pairs=matchDevices(before.deviceRuns||[],after.deviceRuns||[],false);
+    if (!pairs) issues.push(tr('设备身份不同或无法确认'));
+    else if (!protocolOnly && pairs.some(({before:a,after:b})=>!a.firmwareBuild || !b.firmwareBuild || !firmwareOnly && a.firmwareBuild!==b.firmwareBuild)) {
+      issues.push(tr('固件不同或未记录'));
+    }
+  }
+  if (protocolOnly && (before.deviceRuns?.length!==1 || after.deviceRuns?.length!==1)) issues.push(tr('设备身份不同或无法确认'));
+  return [...new Set(issues)];
+}
+
+export function baselineAudit(record,tr=s=>s) {
+  const issues=stressDifferences(record,record,{tr});
+  return {eligible:!issues.length,issues};
+}
+
+function replayComplete(record) {
+  if (record.historySummary) return record.replayComplete===true;
+  return record.deviceRuns?.length && record.deviceRuns.every(run=>run.steps?.length===record.scriptSteps?.length &&
+    run.steps?.every(step=>TERMINAL_STEP_STATES.has(step.status)));
+}
+
+export function baselineSelection(history, selectedAfterId = '',options={}) {
+  const {tr=s=>s}=options;
   const after = selectedAfterId ? history.find(run => run.id === selectedAfterId) : history[0];
-  if (!after) return { beforeId: '', afterId: selectedAfterId };
-  const parent = after.parentTaskId && history.find(run => run.id === after.parentTaskId);
-  const before = after.mode === 'stress'
-    ? history.find(run => run.id !== after.id && run.mode === 'stress' && after.scriptHash && run.scriptHash === after.scriptHash)
-    : parent || history.find(run => run.id !== after.id && compareTaskRuns(run, after).comparable);
-  return { beforeId: before?.id || '', afterId: after.id };
+  if (!after) return {beforeId:'',afterId:selectedAfterId,candidates:[],issues:[tr('没有更早且可比的完整运行')]};
+  const start=Date.parse(after.startedAt);
+  const candidates=history.filter(run=>run.id!==after.id && run.mode===after.mode).map(run=>{
+    const issues=[];
+    const at=Date.parse(run.startedAt), end=Date.parse(run.endedAt);
+    if (!(at<start && end>=at && end<=start)) issues.push(tr('基准必须先于本次开始并已结束'));
+    if (run.mode==='stress') issues.push(...stressDifferences(run,after,options));
+    else {
+      if (!replayComplete(run) || run.interrupted || !TERMINAL_STEP_STATES.has(run.status)) issues.push(tr('任务中断或提前结束'));
+      const result=compareTaskRuns(run,after,tr);
+      if (!result.comparable) issues.push(result.reason);
+    }
+    return {id:run.id,at,issues,parent:run.id===after.parentTaskId};
+  }).sort((a,b)=>Number(!!a.issues.length)-Number(!!b.issues.length) || Number(b.parent)-Number(a.parent) || b.at-a.at || a.id.localeCompare(b.id));
+  const chosen=candidates.find(row=>!row.issues.length);
+  return {beforeId:chosen?.id || '',afterId:after.id,candidates,parent:!!chosen?.parent,
+    issues:chosen ? [] : [tr('没有更早且可比的完整运行'),...(candidates.find(row=>row.at<start)?.issues || [])]};
+}
+
+export function recommendTaskComparison(history, selectedAfterId = '',options={}) {
+  const {beforeId,afterId}=baselineSelection(history,selectedAfterId,options);
+  return {beforeId,afterId};
 }
 
 export function taskComparisonSummary(before, after, comparison, tr = source => source) {

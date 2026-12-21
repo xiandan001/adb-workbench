@@ -5,6 +5,51 @@ import { runInNewContext } from 'node:vm';
 import { parse } from '@babel/parser';
 import { mergeSshSnapshot, createSshDisplayReceiver, createSshSnapshotFeed, orderedTerminals, moveTerminal, terminalShortcut, workspacePanes, splitPosition } from '../src/shared/sshWorkspaceView.js';
 import { emptySshView, sshWorkspaceReducer, normalizeSshLayout, DEFAULT_SSH_LAYOUT } from '../src/shared/sshWorkspace.js';
+import { sshIdentity } from '../src/shared/deskRecovery.js';
+
+test('SSH recovery targets the matching file and session, revealing the editor without a remote write',()=>{
+  const source=readFileSync(new URL('../src/components/ssh/SshWorkspace.jsx',import.meta.url),'utf8');
+  const component=parse(source,{sourceType:'module',plugins:['jsx']}).program.body.find(n=>n.type==='FunctionDeclaration'&&n.id.name==='SshWorkspace');
+  const hook=component.body.body.find(n=>n.expression?.callee?.name==='useEffect'&&source.slice(n.start,n.end).includes('desk:restore-ssh'));
+  const handler=hook.expression.arguments[0];
+  const sessions=['A','B'].map(id=>({id,name:id,host:id,username:'qa',profileId:id,port:22,status:'connected'}));
+  const action=(sessionId,type,extra={})=>({type,sessionId,...extra});
+  let view=emptySshView();
+  for(const {id} of sessions){
+    for(const path of ['/first','/other'])view=sshWorkspaceReducer(view,action(id,'open-document',{document:{sessionId:id,documentId:id+path,path,kind:'text',text:'base'}}));
+  }
+  view=sshWorkspaceReducer(view,action('A','toggle-editor'));
+  view=sshWorkspaceReducer(view,action('B','select-session'));
+  const viewRef={current:view},targetRevision={current:1};
+  let restore,focus='A',overlay='B';
+  const mount=runInNewContext('('+source.slice(handler.start,handler.end)+')',{
+    sessions,viewRef,sshIdentity,targetRevision,
+    window:{addEventListener:(_,fn)=>{restore=fn;}},
+    onAction:a=>viewRef.current=sshWorkspaceReducer(viewRef.current,a),
+    setFocusId:id=>{focus=id;},dismissFiles:()=>{overlay='';}
+  });
+  mount();
+  const detail={identity:sshIdentity(sessions[0]),path:'/first',text:'local only'};
+  const fire=payload=>{let consumed=false;restore({detail:payload,preventDefault:()=>{consumed=true;}});return consumed;};
+  sessions[1].host='A';sessions[1].profileId='A';
+  assert.equal(fire(detail),false);
+  assert.equal(detail.choices.length,2);
+  assert.equal(viewRef.current,view);
+  assert(fire({...detail,sessionId:'A'}));
+  const result=viewRef.current;
+  assert.equal(result.selectedSessionId,'A');assert.equal(result.sessions.A.activeDocumentId,'A/first');
+  assert.equal(result.sessions.A.documents[0].draft,'local only');assert.equal(result.sessions.A.documents[0].dirty,true);
+  assert.equal(result.sessions.B,view.sessions.B);
+  assert.equal(focus,'');assert.equal(overlay,'');
+  assert.equal(workspacePanes(result.sessions.A,!!focus,false).editor,true);
+  assert.equal(fire({...detail,sessionId:'A',text:'do not overwrite'}),false);
+  assert.equal(result,viewRef.current);
+  for(const flag of ['saving','readOnly','remoteMissing']){
+    const doc={...view.sessions.A.documents[0],[flag]:true};
+    const held={...view,sessions:{A:{...view.sessions.A,documents:[doc]}}};
+    assert.equal(sshWorkspaceReducer(held,action('A','restore-draft',{path:'/first',documentId:doc.documentId,text:'skip'})),held);
+  }
+});
 
 const terminal = id => ({ id, title:id, status:'ready', shellIntegration:{ status:'ready', phase:'prompt' } });
 const sample = () => ({ revision:1, profiles:[{id:'profile'}], transfers:[], fileRevisions:{}, historyRevisions:{},

@@ -1,5 +1,4 @@
 const { tr } = require('./localization.cjs');
-const { recentLines } = require('./ai-workspace-limits.cjs');
 const invalid = () => Object.assign(new Error(tr('证据选段条件无效，请检查关键词、时间范围和行数。')), { code: 'AI_SELECTION', safe: true });
 
 function dateValue(value) {
@@ -17,15 +16,15 @@ function dateValue(value) {
 function normalizeSelection(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some(key => !['keywords', 'from', 'to', 'contextLines', 'maxLines'].includes(key))) throw invalid();
-  const { keywords = '', from = '', to = '', contextLines = 3, maxLines = recentLines } = value;
+  const { keywords = '', from = '', to = '', contextLines = 3, maxLines } = value;
   if (typeof keywords !== 'string' || keywords.length > 512 || typeof from !== 'string' || typeof to !== 'string'
     || from.length > 40 || to.length > 40 || !Number.isInteger(contextLines) || contextLines < 0 || contextLines > 20
-    || !Number.isInteger(maxLines) || maxLines < 1 || maxLines > recentLines) throw invalid();
+    || (maxLines !== undefined && (!Number.isSafeInteger(maxLines) || maxLines < 1))) throw invalid();
   const terms = keywords.split(/[,，\n]/).map(term => term.trim()).filter(Boolean);
   if (terms.length > 12 || terms.some(term => term.length > 80)) throw invalid();
   const start = dateValue(from), end = dateValue(to);
   if (start && end && (Boolean(start.zone) !== Boolean(end.zone) || (start.zone ? start.epoch > end.epoch : start.wall > end.wall))) throw invalid();
-  return { keywords: keywords.trim(), from, to, contextLines, maxLines };
+  return { keywords: keywords.trim(), from, to, contextLines, ...(maxLines !== undefined && { maxLines }) };
 }
 
 function eventTime(line, kind) {
@@ -47,14 +46,11 @@ function eventTime(line, kind) {
   return null;
 }
 
-function selectLines(text, kind, selection) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-  if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+function lineFilter(selection) {
   const start = dateValue(selection.from), end = dateValue(selection.to);
   const terms = selection.keywords.split(/[,，\n]/).map(term => term.trim().toLocaleLowerCase()).filter(Boolean);
-  const observations = lines.map(line => eventTime(line, kind));
   let unknown = 0;
-  const inTime = observations.map(event => {
+  const inTime = event => {
     if (!start && !end) return true;
     if (!event) { unknown++; return false; }
     if (event.clockBasis === 'device-local-year-unknown') {
@@ -66,18 +62,28 @@ function selectLines(text, kind, selection) {
       return (!start || event.epoch >= start.epoch) && (!end || event.epoch <= end.epoch);
     }
     return (!start || event.wall >= start.wall) && (!end || event.wall <= end.wall);
-  });
+  };
+  return { inTime, matches: line => !terms.length || terms.some(term => line.toLocaleLowerCase().includes(term)),
+    context: terms.length ? selection.contextLines : 0, unknown: () => unknown };
+}
+
+function selectLines(text, kind, selection) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+  const filter = lineFilter(selection);
+  const observations = lines.map(line => eventTime(line, kind));
+  const inTime = observations.map(filter.inTime);
   const selected = new Set();
   for (let i = 0; i < lines.length; i++) {
-    if (!inTime[i] || (terms.length && !terms.some(term => lines[i].toLocaleLowerCase().includes(term)))) continue;
-    for (let j = Math.max(0, i - (terms.length ? selection.contextLines : 0)); j <= Math.min(lines.length - 1, i + (terms.length ? selection.contextLines : 0)); j++) {
+    if (!inTime[i] || !filter.matches(lines[i])) continue;
+    for (let j = Math.max(0, i - filter.context); j <= Math.min(lines.length - 1, i + filter.context); j++) {
       // Context can include untimed continuation lines; never include a known out-of-range event.
       if (inTime[j] || !observations[j]) selected.add(j);
     }
   }
   const indexes = [...selected].sort((a, b) => a - b);
-  return { lines, observations, indexes: indexes.slice(-selection.maxLines), originalLineCount: lines.length,
-    selectedLineCount: indexes.length, omittedUnknownTimeLines: unknown };
+  return { lines, observations, indexes: selection.maxLines ? indexes.slice(-selection.maxLines) : indexes, originalLineCount: lines.length,
+    selectedLineCount: indexes.length, omittedUnknownTimeLines: filter.unknown() };
 }
 
-module.exports = { normalizeSelection, eventTime, selectLines };
+module.exports = { normalizeSelection, eventTime, selectLines, lineFilter };

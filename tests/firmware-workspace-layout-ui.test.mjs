@@ -5,18 +5,19 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'rolldown/utils';
 import { button, nodes, text } from './helpers/firmware-direct-ui-harness.mjs';
 
-const source = readFileSync(new URL('../src/components/FirmwareWorkspace.jsx', import.meta.url), 'utf8')
+const source = ['FirmwareSelection','FirmwareWorkspace'].map(name=>readFileSync(new URL(`../src/components/${name}.jsx`, import.meta.url), 'utf8')).join('\n').replace(/export function /g,'function ')
   .replace(/^import .+;\n/gm, '').replace('export default function', 'function');
 const code = transformSync('FirmwareWorkspace.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
 const jsx = (type, props, ...children) => typeof type === 'function'
   ? type({ ...props, children }) : { type, props: { ...props, children } };
 const theme = { input: '', card: '', text: '', textMuted: '', button: { primary: '', secondary: '' } };
-const icons = Object.fromEntries('CheckCircle2 ChevronDown Copy Download ExternalLink FileSearch Loader2 Plug RefreshCw Usb'.split(' ').map(name => [name, 'icon']));
+const icons = Object.fromEntries('History WandSparkles Check FileBox FolderOpen UploadCloud TriangleAlert CheckCircle2 ChevronDown Copy Download ExternalLink FileSearch Loader2 Plug RefreshCw Usb'.split(' ').map(name => [name, 'icon']));
 
 function renderWorkspace(view, direct) {
   const render = runInNewContext(`(function(){${code};return FirmwareWorkspace;})()`, {
-    ...icons, jsx, createElement: jsx, memo: component => component, tr: label => label, useLocale() {}, isDarkTheme: () => false, formatBytes: String,
+    ...icons, jsx, chipLabel:value=>value, useState:initial=>[initial,()=>{}], React:{Fragment:'fragment'}, RecentFirmware:'recent', FlashHistory:'history', createElement: jsx, memo: component => component, tr: label => label, useLocale() {}, isDarkTheme: () => false, formatBytes: String,
     useFirmwareWorkspace: () => ({ platform: 'rk', status: { state: 'installed' }, ...view }),
+    useRef: value=>({current:value}), useEffect() {},
     useFirmwareDirect: () => direct,
     firmwareDriverAction: () => view.driverAction ?? null,
     FirmwareDirectPanel: 'direct-panel',
@@ -47,7 +48,7 @@ test('restored firmware is ready to replace and vendor fallback is expanded if d
   const order = nodes(tree);
   assert.equal(order.find(node => node.type === 'direct-panel').props.file.firmwareId, 'fresh-receipt');
   assert.ok(button(tree, '更换固件'));
-  assert.equal(order.find(node => node.type === 'details').props.open, true);
+  assert.equal(order.find(node => node.type === 'details' && /工具、驱动/.test(text(node))).props.open, true);
   assert.ok(button(tree, '打开厂商工具'));
 });
 

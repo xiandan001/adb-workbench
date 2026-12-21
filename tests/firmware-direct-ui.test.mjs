@@ -182,12 +182,12 @@ test('MTK quick check permits an explicit one-step arm without a separate approv
   }, { targetHint: null, onReviewFirmware: (mode, options) => calls.push(['check', mode, copy(options)]) });
   await flush();
   assert.equal(app.render().direct.mtkFastReview, true);
-  assert.equal(button(app.render().tree, '检查固件').props.disabled, false);
-  assert.equal(button(app.render().tree, '准备上电自动刷机').props.disabled, true);
+  assert.equal(button(app.render().tree, '检查固件'), undefined);
+  assert.equal(button(app.render().tree, '准备上电自动刷机').props.disabled, false);
   const checking = app.render({ ...readyFile, verification: { phase: 'checking' } }).tree;
   assert.match(text(checking), /正在检查固件及依赖文件/);
   assert.doesNotMatch(text(checking), /重新校验整包固件/);
-  assert.equal(button(checking, '准备上电自动刷机').props.disabled, true);
+  assert.equal(button(checking, '准备上电自动刷机').props.disabled, false);
 
   const file = { ...readyFile, verification: { phase: 'review-required', quickReview: true,
     modes: ['download-only', 'format-all-download'], board: 'IFPD-G520' } };
@@ -208,13 +208,27 @@ test('MTK quick check permits an explicit one-step arm without a separate approv
   assert.deepEqual(calls, [['arm', 'mtk', { firmwareId: file.firmwareId, mode: 'format-all-download', coldStart: true }]]);
 
   const stale = app.render(file).tree;
-  assert.equal(button(stale, '准备上电自动刷机').props.disabled, true);
-  assert.match(text(stale), /固件检查已失效/);
-  button(stale, '重新检查固件').props.onClick();
+  assert.equal(button(stale, '准备上电自动刷机').props.disabled, false);
+  assert.match(text(stale), /自动重新检查当前固件/);
+  assert.equal(button(stale, '重新检查固件'), undefined);
+  await button(stale, '准备上电自动刷机').props.onClick();
   assert.deepEqual(calls[1], ['check', 'format-all-download', { refresh: true, jobId: 'stale-quick', checkOnly: true }]);
   const fresh = app.render({ ...file, verification: { ...file.verification, reviewedJobId: 'stale-quick' } }).tree;
   assert.equal(button(fresh, '准备上电自动刷机').props.disabled, false);
   assert.deepEqual(calls.map(call => call[0]), ['arm', 'check']);
+});
+
+test('the local power-on button labels the active board and file even while structural checks are pending', async()=>{
+  const app=mount({firmwareDirectState:async()=>({ok:true,enabled:true,powerOnOnly:true,powerBoard:'DemoBoard',modes:['upgrade'],rkFastReview:true,job:null})},{platform:'rk'});
+  await flush();
+  const tree=app.render({...readyFile,fileName:'image.img',verification:{phase:'checking'}}).tree;
+  const action=button(tree,'准备上电自动刷机');
+  assert.equal(action.props['data-firmware-board'],'DemoBoard');
+  assert.equal(action.props['data-firmware-file'],'image.img');
+  assert.equal(action.props['data-firmware-id'],readyFile.firmwareId);
+  assert.equal(action.props['data-firmware-mode'],'upgrade');
+  assert.match(text(tree),/DemoBoard.*image.img/);
+  assert.match(text(tree),/点击即授权本次刷机/);
 });
 
 test('RK quickly checks the new selection, verifies bytes after explicit start, and can recover an invalidated selection', async () => {
@@ -230,10 +244,10 @@ test('RK quickly checks the new selection, verifies bytes after explicit start, 
   }, { platform: 'rk', onReviewFirmware: (mode, options) => calls.push(['check', mode, copy(options)]) });
   await flush();
   assert.equal(app.render().direct.rkFastReview, true);
-  assert.equal(button(app.render().tree, '准备上电自动刷机').props.disabled, true);
+  assert.equal(button(app.render().tree, '准备上电自动刷机').props.disabled, false);
   const checking = app.render({ ...readyFile, verification: { phase: 'checking' } }).tree;
   assert.match(text(checking), /正在检查固件结构/);
-  assert.equal(button(checking, '准备上电自动刷机').props.disabled, true);
+  assert.equal(button(checking, '准备上电自动刷机').props.disabled, false);
   const file = { ...readyFile, verification: { phase: 'review-required', modes: ['upgrade'], quickReview: true, board: 'RK3576' } };
   const checked = app.render(file).tree;
   assert.match(text(checked), /复制时校验一次整包/);
@@ -247,18 +261,46 @@ test('RK quickly checks the new selection, verifies bytes after explicit start, 
   assert.deepEqual(calls, [['arm', 'rk', { firmwareId: file.firmwareId, mode: 'upgrade', coldStart: true }]]);
   const staging = app.render(file).tree;
   assert.match(text(staging), /正在复制固件并计算 SHA-256，尚未写入设备/);
-  assert.equal(nodes(staging).find(node => node.type === 'progress').props.value, 37);
+  assert.equal(nodes(staging).find(node => node.props.role === 'progressbar').props['aria-valuenow'], 37);
   await flush();
   job = { ...job, phase: 'failed', code: 'flash-firmware-changed' };
   app.tick();
   await flush();
   const expired = app.render(file).tree;
-  assert.equal(button(expired, '准备上电自动刷机').props.disabled, true);
-  button(expired, '重新检查固件').props.onClick();
+  assert.equal(button(expired, '准备上电自动刷机').props.disabled, false);
+  assert.equal(button(expired, '重新检查固件'), undefined);
+  await button(expired, '准备上电自动刷机').props.onClick();
   assert.deepEqual(calls[1], ['check', 'upgrade', { refresh: true, jobId: job.id, checkOnly: true }]);
   const next = app.render({ ...file, firmwareId: 'different-image' }).tree;
   assert.equal(button(next, '准备上电自动刷机').props.disabled, false);
   assert.doesNotMatch(text(next), /固件检查已失效/);
+});
+
+test('a pending power-on click is scoped to the visible platform, file and mode, and cannot retry writes', async () => {
+  for (const change of ['page', 'platform', 'file', 'mode', 'failed', 'cancelled', 'ok']) {
+    let finish;
+    const calls = [];
+    const app = mount({
+      firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, mtkFastReview: true }),
+      firmwareDirectArm: async (platform, request) => {
+        calls.push([platform, copy(request)]);
+        return { ok: false, code: 'flash-firmware-review-required' };
+      },
+    }, { onReviewFirmware: () => new Promise(resolve => { finish = resolve; }) });
+    await flush();
+    const tree = app.render().tree;
+    const pending = button(tree, '准备上电自动刷机').props.onClick();
+    assert.equal(typeof finish, 'function');
+    if (change === 'page') { app.active(false); app.render(); app.active(true); }
+    if (change === 'platform') { app.platform('rk'); app.render(); app.platform('mtk'); }
+    if (change === 'file') app.render({ ...readyFile, firmwareId: 'another-file' });
+    if (change === 'mode') nodes(tree).find(node => node.props.ariaLabel === '刷机模式').props.onChange('format-all-download');
+    app.render();
+    finish(change === 'failed' ? false : change === 'cancelled' ? undefined : true);
+    await pending;
+    await flush();
+    assert.equal(calls.length, change === 'ok' ? 1 : 0, change);
+  }
 });
 
 test('MTK cold automation needs neither a port nor a device after the waiting job is armed', async () => {
@@ -314,7 +356,7 @@ test('MTK cold automation needs neither a port nor a device after the waiting jo
   await flush();
   const writing = app.render(reviewed).tree;
   assert.doesNotMatch(text(writing), /现在给设备上电/);
-  assert.equal(nodes(writing).find(node => node.type === 'progress').props.value, 23);
+  assert.equal(nodes(writing).find(node => node.props.role === 'progressbar').props['aria-valuenow'], 23);
 });
 
 test('MTK rejects already connected flash targets before claiming it is ready to power on', async () => {
@@ -551,21 +593,21 @@ test('environment checks and firmware staging are distinct from device write pro
   await flush();
   const checking = app.render().tree;
   assert.match(text(checking), /正在检查工具、USB 和磁盘空间/);
-  assert.equal(nodes(checking).find(node => node.type === 'progress'), undefined);
+  assert.equal(nodes(checking).find(node => node.props.role === 'progressbar'), undefined);
   job = { ...job, preparation: 'staging-firmware', preparationPercent: 48.7 };
   app.tick();
   await flush();
   const staging = app.render().tree;
-  const progress = nodes(staging).find(node => node.type === 'progress');
+  const progress = nodes(staging).find(node => node.props.role === 'progressbar');
   assert.equal(progress.props['aria-label'], '固件准备进度');
-  assert.equal(progress.props.value, 48);
+  assert.equal(progress.props['aria-valuenow'], 48);
   assert.match(text(staging), /正在准备文件，尚未写入设备/);
   assert.match(text(staging), /请保持目标设备断电.*工具提示就绪后再上电/);
   job = { ...job, phase: 'writing', percent: 10 };
   app.tick();
   await flush();
   const writing = app.render().tree;
-  assert.equal(nodes(writing).find(node => node.type === 'progress').props['aria-label'], '刷机进度');
+  assert.equal(nodes(writing).find(node => node.props.role === 'progressbar').props['aria-label'], '刷机进度');
   assert.doesNotMatch(text(writing), /尚未写入设备|48%/);
 });
 
@@ -583,7 +625,7 @@ test('a cross-platform rejection shows one no-write alert and no write progress'
   const notices = nodes(failed).filter(node => node.props.role === 'alert');
   assert.equal(notices.length, 1);
   assert.match(text(notices[0]), /固件或设备的刷机平台不匹配，未启动写入/);
-  assert.equal(nodes(failed).find(node => node.type === 'progress'), undefined);
+  assert.equal(nodes(failed).find(node => node.props.role === 'progressbar'), undefined);
 });
 
 test('an unexpected legacy choice state can be cancelled but cannot start a manual flash', async () => {
@@ -640,7 +682,7 @@ test('writing has progress, no cancel action, and no reads while the workspace i
   });
   await flush();
   const { tree } = app.render();
-  assert.equal(nodes(tree).find(node => node.type === 'progress').props.value, 35);
+  assert.equal(nodes(tree).find(node => node.props.role === 'progressbar').props['aria-valuenow'], 35);
   assert.equal(button(tree, '取消'), undefined);
   app.active(false);
   app.render();
@@ -655,8 +697,8 @@ test('writing has progress, no cancel action, and no reads while the workspace i
 test('MTK formatting without a reported percentage keeps the spinner but omits the progress bar', async () => {
   let job = { id: 'job', phase: 'writing', progressStage: 'formatting' };
   const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job }) });
-  const meter = tree => nodes(tree).find(node => node.props.className === 'firmware-write-meter');
-  const progress = tree => nodes(tree).find(node => node.type === 'progress');
+  const meter = tree => nodes(tree).find(node => node.props.className === 'wb-progress');
+  const progress = tree => nodes(tree).find(node => node.props.role === 'progressbar');
   await flush();
 
   const formatting = app.render().tree;
@@ -672,8 +714,8 @@ test('MTK formatting without a reported percentage keeps the spinner but omits t
   app.tick();
   await flush();
   const reportedZero = app.render().tree;
-  assert.equal(progress(reportedZero).props.value, 0);
-  assert.equal(meter(reportedZero).props['data-indeterminate'], undefined);
+  assert.equal(progress(reportedZero).props['aria-valuenow'], 0);
+  assert.equal(meter(reportedZero).type, 'div');
   assert.match(text(reportedZero), /当前阶段 0%/);
   assert.match(text(reportedZero), /格式化期间请保持 USB 连接和供电。/);
   assert.doesNotMatch(text(reportedZero), /工具暂未报告格式化进度/);
@@ -682,8 +724,8 @@ test('MTK formatting without a reported percentage keeps the spinner but omits t
   app.tick();
   await flush();
   const writing = app.render().tree;
-  assert.equal(progress(writing).props.value, undefined);
-  assert.equal(meter(writing).props['data-indeterminate'], true);
+  assert.equal(progress(writing).props['aria-valuenow'], undefined);
+  assert.equal(meter(writing).type, 'div');
   assert.match(text(writing), /工具未报告准确总进度，正在写入/);
   assert.match(text(writing), /写入期间请保持 USB 连接和供电。/);
 });
@@ -691,7 +733,7 @@ test('MTK formatting without a reported percentage keeps the spinner but omits t
 test('MTK reports local progress honestly and keeps a full write bar while verifying', async () => {
   let job = { id: 'job', phase: 'writing', progressStage: 'formatting', stagePercent: 62.7 };
   const app = mount({ firmwareDirectState: async () => ({ ok: true, enabled: true, powerOnOnly: true, modes: modeOptions, job }) });
-  const progress = tree => nodes(tree).find(node => node.type === 'progress').props.value;
+  const progress = tree => nodes(tree).find(node => node.props.role === 'progressbar').props['aria-valuenow'];
   await flush();
   const formatting = app.render().tree;
   assert.equal(progress(formatting), 62);
@@ -701,8 +743,8 @@ test('MTK reports local progress honestly and keeps a full write bar while verif
   job = { ...job, progressStage: 'writing', part: 2, total: 7, partPercent: 48 };
   app.tick();
   await flush();
-  const partition = nodes(app.render().tree).find(node => node.type === 'progress');
-  assert.equal(partition.props.value, 48);
+  const partition = nodes(app.render().tree).find(node => node.props.role === 'progressbar');
+  assert.equal(partition.props['aria-valuenow'], 48);
   assert.equal(partition.props['aria-label'], '当前分区 2/7 · 48%');
 
   job = { ...job, progressStage: 'writing', part: 2, total: 7, partPercent: 48, percent: 35 };

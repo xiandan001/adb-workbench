@@ -26,7 +26,8 @@ function harness(mode = 'analysis', overrides = {}) {
   }
   let forwarded;
   const runtime = { ...stateHelpers, ...flowHelpers, tr, useLocale() {}, formatNumber: String, formatDateTime: () => 'fixture time',
-    useEffect() {}, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useRef: current => ({ current }),
+    AiWorkspaceChat: ({children,...props}) => ({type:'AiWorkspaceChat',props:{...props,children:[children[0](null)]}}),
+    useEffect() {}, useMemo: read => read(), TextEncoder, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useRef: current => ({ current }),
     isDarkTheme: () => false, useAiMaterialBudget: () => ({ summary: { status: 'ready' } }), useAiWorkspace: props => { forwarded = props; return state; },
     requestAnimationFrame() {}, setTimeout, clearTimeout, Fragment: 'fragment',
     jsx: (type, props, ...children) => typeof type === 'function' ? type({ ...props, children }) : ({ type, props: { ...props, children } }),
@@ -48,6 +49,24 @@ function harness(mode = 'analysis', overrides = {}) {
 }
 
 const preview = () => ({ id: 'preview-fixture', question: 'Frozen fixture question', entries: [{ id: 'E1', source: 'text', text: 'Frozen evidence' }], bytes: 16, expiresAt: new Date(Date.now() + 60000).toISOString() });
+
+test('history is an anchored popover in all three modes and new conversation is not a refresh icon', () => {
+  for (const mode of ['analysis', 'diagnose', 'task']) {
+    const h = harness(mode);
+    const tree = h.render();
+    const trigger = action(tree, '历史记录');
+    const panel = walk(tree).find(node => node.props.id === 'ai-workspace-tools');
+    assert.equal(trigger.props.popoverTarget, panel.props.id);
+    assert.equal(trigger.props['aria-controls'], panel.props.id);
+    assert.equal(panel.props.popover, 'auto');
+    assert.equal(panel.props.role, 'dialog');
+    assert.equal(trigger.props['aria-expanded'], false);
+    const create = action(tree, '新建');
+    assert.ok(walk(create).some(node => node.type === 'MessageSquarePlus'));
+    create.props.onClick();
+    assert.equal(h.calls.at(-1).method, 'reset');
+  }
+});
 
 test('material analysis renders one compact action, no nested tabs, and no device or application selector', () => {
   const h = harness(), modeRequest = { mode: 'analysis', requestId: 'fixture' }, onModeChange = () => {};
@@ -109,6 +128,24 @@ test('selected material summary excludes unselected saved items and preserves ex
   const checkboxes = walk(tree).filter(node => node.type === 'input' && node.props.type === 'checkbox');
   assert.deepEqual(checkboxes.map(node => node.props.checked), [false, true]);
   checkboxes[0].props.onChange(); assert.deepEqual(h.calls.at(-1), { method: 'toggleBasketItem', value: 'one' });
+});
+
+test('adjusting materials in chat exposes the inputs directly without a second disclosure', () => {
+  const reportView = { report: { id: 'turn', preview: preview(), result: {} }, reportRef: { turnId: 'turn' } };
+  const h = harness('analysis', { reportView, editBase: { reportView },
+    basketItems: [{ id: 'one', title: 'One', origin: 'log' }], basketItemIds: ['one'] });
+  const chat = walk(h.render()).find(node => node.type === 'AiWorkspaceChat');
+  assert.equal(chat.props.editing, true);
+  const options = chat.props.renderOptions();
+  assert.doesNotMatch(content(options), /查看与调整/);
+  assert.ok(!walk(options).some(node => node.props['data-ai-material-details'] !== undefined));
+  const input = walk(options).find(node => node.type === 'AiContextTextInput');
+  assert.equal(input.props.value, 'Synthetic material');
+  assert.equal(input.props.disabled, false);
+  const checkbox = walk(options).find(node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(checkbox.props.checked, true);
+  checkbox.props.onChange();
+  assert.deepEqual(h.calls, [{ method: 'toggleBasketItem', value: 'one' }]);
 });
 
 test('opening a historical report is not overridden by a newer preview, and no send action is exposed', () => {

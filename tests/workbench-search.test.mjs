@@ -39,7 +39,7 @@ test('an unavailable compact endpoint keeps other results without retrying a lar
 test('settings search leads to the existing field and tool tab without an executable command', () => {
   const items = searchDestinations();
   assert.deepEqual(filterSearchItems(items, '截图路径')[0].destination, { kind: 'settings', id: 'settings-paths', field: 'screenshotPath' });
-  assert.deepEqual(filterSearchItems(items, 'MCP')[0].destination, { kind: 'ai-tool', tab: 'mcp' });
+  assert.deepEqual(filterSearchItems(items, 'MCP')[0].destination, { kind: 'settings', id: 'settings-agent' });
   assert.ok(items.every(item => !item.action));
 });
 
@@ -51,8 +51,14 @@ test('reports and tasks keep exact IDs even when their titles are identical', ()
 });
 
 test('metadata search is bounded, searches all terms and prioritizes a matching title', () => {
+  const terminal=[{id:'c',title:'getprop',queryOnly:true}];
+  assert.deepEqual(filterSearchItems(terminal,' '),[]);
+  assert.deepEqual(filterSearchItems(terminal,'getprop'),terminal);
   const records = searchRecords({ artifacts: Array.from({ length: 500 }, (_, id) => ({ id: String(id), title: `报告 ${id}`, deviceId: 'device-A' })) });
-  assert.equal(records.length, 200);
+  assert.equal(records.length, 500);
+  assert.equal(filterSearchItems(records,'499')[0].destination.id,'499');
+  const library=searchRecords({rk:[{build:'abc',sha256:'def',hardware:'RK3588'}]});
+  assert.deepEqual(filterSearchItems(library,'RK3588')[0].destination,{kind:'build',platform:'rk',id:'def'});
   assert.ok(filterSearchItems(records, '报告 device-a').length <= 60);
   assert.equal(filterSearchItems(records, '不存在').length, 0);
   assert.deepEqual(filterSearchItems([{ id: 'a', title: '其他', description: '报告' }, { id: 'b', title: '报告' }], '报告').map(item => item.id), ['b', 'a']);

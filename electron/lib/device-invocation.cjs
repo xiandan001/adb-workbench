@@ -54,4 +54,11 @@ function deviceIdFromAdbArgs(args) {
   return index >= 0 ? args[index + 1] || '' : '';
 }
 function isHdcInvocation(args) { return isHarmonyDevice(deviceIdFromAdbArgs(args)); }
-module.exports = { HARMONY_KEYS, harmonyShellCommand, compileHdcOperation, deviceIdFromAdbArgs, isHdcInvocation };
+
+// A serial or host:port may already refer to a different transport by execution time.
+// Never silently fall back to -s after a bound transport disappears.
+function targetAdbArgs(args, ref) {
+  if (!ref?.transportId || args[0] !== '-s' || args[1] !== ref.id) return args;
+  return ['-t', ref.transportId, ...args.slice(2)];
+}
+module.exports = { HARMONY_KEYS, harmonyShellCommand, compileHdcOperation, deviceIdFromAdbArgs, isHdcInvocation, targetAdbArgs };

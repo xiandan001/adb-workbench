@@ -37,17 +37,40 @@ test('quick case form keeps action/evidence in primary area and never guesses hu
   assert.equal(saved.review.solution, 'Actual action'); assert.equal(saved.review.verification, 'Measured after the action');
 });
 test('budget presentation distinguishes unknown/lower-bound data from exact collection and plan estimates', () => {
-  let adjusted = 0; const budget = component('AiMaterialBudget', 'AiMaterialBudget', {});
-  const draft = { status: 'over-limit', minimumBytes: 20971547, limitBytes: 20971520, unknownSources: 2, complete: false };
-  let tree = budget({ draft, onAdjust: () => adjusted++, theme }); assert.match(text(tree), /至少/); assert.match(text(tree), /2 项来源尚未采集/);
-  assert.match(text(tree), /原文没有替换或截断/); nodes(tree).find(node => node.type === 'button').props.onClick(); assert.equal(adjusted, 1);
+  const budget = component('AiMaterialBudget', 'AiMaterialBudget', {});
+  const draft = { status: 'ready', minimumBytes: 25165824, textBytes: 25165824, unknownSources: 2, complete: false };
+  let tree = budget({ draft, theme }); assert.match(text(tree), /至少 24 MiB/); assert.match(text(tree), /2 项来源尚未采集/);
+  assert.match(text(tree), /确认一次后，自动分批分析并汇总/); assert.doesNotMatch(text(tree), /20 MiB|超过|上限/);
+  assert.equal(nodes(tree).filter(node => node.type === 'button').length, 0);
+  const device = budget({ draft: { ...draft, textBytes: 0, minimumBytes: 15 }, theme });
+  assert.doesNotMatch(text(device), /至少|0 MiB/); assert.match(text(device), /2 项来源尚未采集/);
   tree = budget({ draft, collected: { local: { localBytes: 1000, limitBytes: 20971520, complete: true },
     plan: { requestCount: 33, initialBatchCount: 3, needsSummary: true, estimated: true } }, theme });
   assert.match(text(tree), /完整本地证据/); assert.doesNotMatch(text(tree), /超过 20 MiB/); assert.match(text(tree), /33 个请求/); assert.match(text(tree), /3 批/); assert.match(text(tree), /不是费用保证/);
+  tree = budget({ collected: { local: { localBytes: 3200, batched: { bytes: 42 * 1024 ** 2, lines: 800000, parts: 133 } },
+    plan: { batched: true, requestCount: 133, initialBatchCount: 17, needsSummary: true } }, theme });
+  assert.match(text(tree), /800000 行.*42 MiB.*133 个分片/); assert.match(text(tree), /133 个请求.*17 批/);
+  assert.match(text(tree), /确认一次后.*可随时取消.*额外用量/);
+  assert.doesNotMatch(text(tree), /20 MiB|超过|上限|每批核对|额外请求及确认/);
+});
+
+test('Perfetto shows actual anomaly counts and send batches without applying the inline material cap', () => {
+  const budget = component('AiMaterialBudget', 'AiMaterialBudget', {});
+  const perfetto = { bytes: 42 * 1024 ** 2, parts: 133, total: 800000 };
+  const collected = { local: { perfetto, localBytes: 16384, limitBytes: 20971520 },
+    plan: { perfetto: true, requestCount: 133, initialBatchCount: 17, needsSummary: true } };
+  const before = budget({ traceBudget: perfetto, theme });
+  assert.match(text(before), /800000 条异常.*42 MiB.*133 个分片/);
+  assert.match(text(before), /确认一次后，自动分批分析并汇总/);
+  const live = budget({ collected, theme });
+  assert.match(text(live), /133 个请求.*17 批/);
+  assert.doesNotMatch(text(live), /20 MiB|无法核算|每批核对/);
+  assert.equal(nodes(live).filter(node => node.type === 'button').length, 0);
+  assert.match(text(budget({ traceBudget: perfetto, traceConflict: true, theme })), /请单独分析/);
 });
 
 test('a budget-worker failure has an explicit local retry without changing retained material or invoking collect', () => {
   let retries = 0; const budget = component('AiMaterialBudget', 'AiMaterialBudget', {});
-  const tree = budget({ draft: { status: 'unavailable' }, onRetry: () => retries++, onAdjust() {}, theme });
+  const tree = budget({ draft: { status: 'unavailable' }, onRetry: () => retries++, theme });
   const retry = nodes(tree).find(node => node.type === 'button' && text(node) === '重试预算核算'); assert.ok(retry); retry.props.onClick(); assert.equal(retries, 1);
 });

@@ -5,7 +5,7 @@ const { redactWorkspaceText } = require('./ai-workspace-redaction.cjs');
 const idSchema = { type: 'string', maxLength: 64 };
 const tools = [
   { name: 'evidence_timeline',
-    inputSchema: { type: 'object', additionalProperties: false, properties: { packageRef: idSchema, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } } } },
+    inputSchema: { type: 'object', additionalProperties: false, properties: { packageRef: idSchema, round:{type:'integer',minimum:1}, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } } } },
   { name: 'evidence_event_context',
     inputSchema: { type: 'object', additionalProperties: false, required: ['packageRef','eventRef'], properties: {packageRef:idSchema,eventRef:idSchema} } },
 ].map(t => ({ ...t, annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false} }));
@@ -19,6 +19,7 @@ function valid(name, args) {
   if (Object.hasOwn(args,'packageRef') && !(typeof args.packageRef === 'string' && uuid.test(args.packageRef))) return false;
   if (Object.hasOwn(args,'eventRef') && !(typeof args.eventRef === 'string' && args.eventRef.startsWith('ep-') && uuid.test(args.eventRef.slice(3)))) return false;
   if (Object.hasOwn(args,'limit') && !(Number.isSafeInteger(args.limit) && args.limit >= 1 && args.limit <= 50)) return false;
+  if (Object.hasOwn(args,'round') && !(Number.isSafeInteger(args.round) && args.round >= 1)) return false;
   return !Object.hasOwn(args,'offset') || Number.isSafeInteger(args.offset) && args.offset >= 0 && (!args.offset || !!args.packageRef);
 }
 
@@ -31,12 +32,23 @@ function safe(value, metadata, size=384, targetId) {
   if (targetId && metadata.deviceId !== targetId) text = text.split(targetId).join('[device]');
   return text.length <= size ? text : text.slice(0,size-1)+'…';
 }
+function flightFields(event,metadata) {
+  if(metadata.type!=='flight'||!['round','action','protocol'].includes(event.flightKind)||!/^[a-f0-9]{24}$/.test(event.roundRef))return {};
+  const link={flightKind:event.flightKind,roundRef:event.roundRef,stepRef:/^[a-f0-9]{24}$/.test(event.stepRef)?event.stepRef:null};
+  const tx=event.protocol;
+  if(!tx||event.flightKind!=='protocol'||!['rs232','ip-control'].includes(tx.medium)||
+    typeof tx.commandId!=='string'||!/^(?:lango|tcl)-\d{3}$/.test(tx.commandId))return link;
+  const hex=value=>typeof value==='string'&&/^(?:[A-F0-9]{2}){1,256}$/.test(value)?value:null;
+  return {...link,simulated:event.simulated===true,protocol:{commandId:tx.commandId,medium:tx.medium,tx:hex(tx.tx),ack:hex(tx.ack),rx:hex(tx.rx)}};
+}
 function project(event, metadata) {
   const aligned = Number.isFinite(event.offsetMs);
+  const flight = flightFields(event,metadata);
   return {eventRef:event.eventRef, kind:event.kind, source:event.source, status:event.status ?? null, anomaly:event.anomaly === true,
     round:event.round ?? null, offsetMs:aligned ? event.offsetMs : null, timing:aligned ? event.timing : 'unknown',
-    label:safe(event.label,metadata,160,event.deviceId), observation:safe(event.detail,metadata,384,event.deviceId), metrics:event.metrics ?? null,
-    linkedSources:event.references.length};
+    label:safe(event.label,metadata,160,event.deviceId), observation:flight.protocol?null:safe(event.detail,metadata,384,event.deviceId), metrics:event.metrics ?? null,
+    ...flight,
+    ...(event.proofRef && {proofRef:event.proofRef,segment:event.segment}),linkedSources:event.references.length};
 }
 function journalLine(line) {
   // The JSONL envelope may contain identifiers, device metadata and arbitrary extra properties.
@@ -70,11 +82,12 @@ async function call(name, args={}) {
     const timeline = metadata.timeline, events = timeline?.events || [];
     if (name === 'evidence_timeline') {
       const start=args.offset ?? 0, end=start+(args.limit ?? 15);
-      const first = events.find(row=>row.id === timeline?.firstAnomalyId);
+      const filtered = args.round ? events.filter(row=>row.round===args.round) : events;
+      const first = args.round ? filtered.find(row=>row.anomaly) : events.find(row=>row.id === timeline?.firstAnomalyId);
       return {ok:true,packageRef,packageType:metadata.type,title:safe(metadata.title,metadata,140),exportedAt:new Date(metadata.exportedAt).toISOString(),
-        fileCount:metadata.files.length,totalEvents:events.length,firstAnomalyRef:first?.eventRef || null,
+        fileCount:metadata.files.length,totalEvents:filtered.length,firstAnomalyRef:first?.eventRef || null,
         timelineAvailable:!!timeline, partial:timeline?.partial === true, unalignedSourceCount:timeline?.unaligned?.length || 0,
-        events:events.slice(start,end).map(row=>project(row,metadata)),nextOffset:end < events.length ? end : null};
+        events:filtered.slice(start,end).map(row=>project(row,metadata)),nextOffset:end < filtered.length ? end : null};
     }
     const event = events.find(row=>row.eventRef === args.eventRef);
     if (!event) return fail('EVIDENCE_REFERENCE_EXPIRED');

@@ -12,6 +12,7 @@
   max-width: none;
   max-height: calc(100dvh - 28px);
   margin: auto;
+  container-type: inline-size;
   padding: 0;
   border-width: 1px;
   border-radius: 18px;
@@ -90,7 +91,7 @@
 .wifi-detail-header .wifi-icon-button { width: 28px; height: 28px; }
 .wifi-detail-refresh { min-height: 28px !important; }
 .wifi-addresses { display: grid; gap: 4px; padding: 4px 8px; border: 1px solid var(--wifi-edge); border-radius: 8px; background: var(--wifi-surface); }
-.wifi-detail-address { display: grid; grid-template-columns: 37px minmax(0, 1fr); align-items: start; gap: 6px; }
+.wifi-detail-address { display: grid; grid-template-columns: minmax(5.2em, max-content) minmax(0, 1fr); align-items: start; gap: 6px; }
 .wifi-detail-address dt { padding-block: 7px; }
 .wifi-detail-address dd { min-width: 0; }
 .wifi-address-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 30px; }
@@ -175,7 +176,12 @@
 @media (prefers-reduced-motion: reduce) {
   .wifi-switch span { transition: none; }
 }
-@media (max-width: 490px) {
+@container (max-width: 490px) {
   .wifi-dialog-header, .wifi-dialog-body, .wifi-dialog-footer { padding-inline: 13px; }
   .wifi-link-card { gap: 8px; padding-inline: 8px; }
+}
+@container (max-width: 365px) {
+  .wifi-address-row, .wifi-link-card { flex-wrap: wrap; }
+  .wifi-link-summary { min-width: 100%; }
+  .wifi-hero-icon { display: none; }
 }

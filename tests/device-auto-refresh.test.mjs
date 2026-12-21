@@ -166,7 +166,7 @@ test('selection feedback is brief, once per unavailable selection change, never 
 
 test('free device card follows the current selection while remaining limited to one device', () => {
   const devices = [{ id: 'wifi', status: 'offline' }, { id: 'usb', status: 'device' }];
-  const evaluate = isVipOrLoading => runInNewContext(eligibleExpression, { deviceCards: devices, activeDevice: devices[1], isVipOrLoading });
+  const evaluate = allowChannelGroups => runInNewContext(eligibleExpression, { deviceCards: devices, activeDevice: devices[1], allowChannelGroups });
   assert.deepEqual(Array.from(evaluate(false)), [devices[1]]);
   assert.equal(evaluate(true), devices);
 });

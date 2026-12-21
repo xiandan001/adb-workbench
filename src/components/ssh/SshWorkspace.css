@@ -11,32 +11,44 @@
 .ssh-workspace .ssh-host-picker { min-width: min(100%, 14rem); }
 .ssh-workspace .ssh-session-content { min-height: 14rem; }
 .ssh-workspace .ssh-session-content[data-editor-open="true"] { min-height: 22rem; }
-.ssh-workspace .ssh-session-tabs { scrollbar-width: thin; }
-.ssh-workspace .ssh-session-tabs > div { max-width: 100%; }
-.ssh-workspace .ssh-session-tabs [role="tab"] { min-width: 0; }
+.ssh-workspace :is(.ssh-terminal-strip,.ssh-file-editor) .workbench-tabs {
+  padding: 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.ssh-workspace .workbench-tabs > .workbench-tab-item { gap: 2px; padding: 0 5px 0 0; }
+.ssh-workspace .ssh-file-editor .workbench-tab-item { max-width: min(15rem,100%); }
+.ssh-workspace .workbench-tab-item > [role="tab"] {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  min-width: 0;
+  gap: 7px;
+  padding-inline: 12px 5px;
+  border-radius: 8px;
+}
+.ssh-workspace .workbench-tab-item > button:not([role="tab"]) { flex: none; }
+.ssh-workspace .workbench-tab-item > button:focus-visible,
+.ssh-workspace .workbench-tab-item[data-drop-target="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ssh-workspace .ssh-session-tabs [role="tab"] > span { flex-shrink: 0; }
 .ssh-workspace .ssh-session-tabs [role="tab"] > span:nth-child(2) { flex-shrink: 1; }
-.ssh-session-tab:has([aria-selected="true"]) { box-shadow: inset 0 -2px 0 #10b981; }
 .ssh-session-close, .ssh-rename-terminal, .ssh-close-terminal { opacity: .65; }
 .ssh-session-tab:not(:hover,:focus-within):has([aria-selected="false"]) .ssh-session-close,
 [data-ssh-terminal-tab]:not(:hover,:focus-within) .ssh-rename-terminal,
 [data-ssh-terminal-tab]:not(:hover,:focus-within):has([aria-selected="false"]) .ssh-close-terminal { opacity: 0; }
 .ssh-session-close:hover, .ssh-rename-terminal:hover, .ssh-close-terminal:hover { opacity: 1; }
 .ssh-terminal-strip { container: ssh-strip / inline-size; }
-.ssh-terminal-strip [role="tablist"] { scrollbar-width: thin; }
+.ssh-terminal-strip [role="tablist"]:empty { display: none; }
 .ssh-terminal-strip [data-ssh-toolbar-slot] { display: flex; align-items: center; justify-content: flex-end; margin-left: auto; max-width: 65%; padding-right: .5rem; flex-shrink: 0; }
 .ssh-terminal-strip [data-ssh-toolbar-slot]:empty { display: none; }
 .ssh-terminal-strip [data-ssh-toolbar-slot] > * { min-width: 0; }
 @container ssh-strip (max-width: 520px) {
   .ssh-terminal-strip [data-ssh-toolbar-slot] { max-width: 58%; padding-right: .25rem; }
-  [data-ssh-terminal-tab] [role="tab"] { padding-inline: .25rem; }
+  .ssh-workspace [data-ssh-terminal-tab] [role="tab"] { padding-inline: .25rem; }
   [data-ssh-terminal-tab] [role="tab"] > svg { display: none; }
   [data-ssh-terminal-tab] [role="tab"] > span { max-width: 6rem; }
 }
-.ssh-workspace[data-dark="true"] button[aria-pressed="true"][data-ssh-focus],
-.ssh-workspace[data-dark="true"] button[aria-pressed="true"][data-ssh-toggle-files],
-.ssh-workspace[data-dark="true"] button[aria-pressed="true"][data-ssh-toggle-terminal],
-.ssh-workspace[data-dark="true"] button[aria-pressed="true"][data-ssh-toggle-editor] { color: #6ee7b7; }
 .ssh-split-handle { display: grid; place-items: center; touch-action: none; outline: none; user-select: none; transition: none; }
 .ssh-split-handle::after { content: ''; border-radius: 8px; background: color-mix(in srgb, currentColor 22%, transparent); }
 .ssh-split-handle[aria-orientation="vertical"]::after { width: 3px; height: 2rem; }
@@ -48,11 +60,12 @@
 .ssh-split-handle[data-dragging][aria-orientation="horizontal"]::after { width: 100%; }
 @container ssh-workspace (max-width: 790px) {
   .ssh-session-status, .ssh-action-label { display: none; }
+  .ssh-workspace .wb-btn:has(> .ssh-action-label) { padding-inline: 0; width: var(--control-height); }
 }
 @container ssh-workspace (max-width: 495px) {
   .ssh-workspace .ssh-host-picker { flex: 1 0 100%; }
 }
 @container ssh-workspace (max-width: 445px) {
   .ssh-host-bar { gap: .25rem; }
-  .ssh-host-bar > button { padding-inline: .5rem; }
+  .ssh-host-bar > .wb-btn { padding-inline: .5rem; }
 }

@@ -28,6 +28,6 @@ module.exports = function captureHarness(overrides = {}) {
       if (name === './auto-diagnose.cjs') return { autoDiagnoseOnLine() {}, resetAutoDiagnoseLastFire() {}, autoDiagnoseScanFile: async () => {} };
       return realRequire(name);
     } }, { filename });
-  module.exports.register({ handle: (channel, handler) => handlers.set(channel, handler) });
+  module.exports.register({ handle: (channel, handler) => handlers.set(channel, handler) }, overrides.activities);
   return { api: module.exports, handlers, events, mainEvents, children, calls, owner, context, timers, event: { sender: owner, senderFrame: owner.mainFrame } };
 };

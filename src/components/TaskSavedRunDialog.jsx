@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flowSummary } from '../shared/taskFlowSummary.js';
 import { Play, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
 import { taskPlatformMismatch, adaptPristineBuiltin } from '../shared/taskPlatform';
 import { isSerialOnlyTask } from '../shared/taskQuickRun.js';
-import { trapAppMessageFocus } from '../shared/appMessageDialog';
 import TaskRunPreflight from './TaskRunPreflight.jsx';
 import TaskRs232WriteReview from './TaskRs232WriteReview.jsx';
 import TaskSerialConnection from './TaskSerialConnection.jsx';
 import TaskStationSelector from './TaskStationSelector.jsx';
 import { listProtocolCommands } from '../shared/rs232Protocol.js';
+import { boardLabel } from '../shared/stationBoard.js';
 
 const protocolCommands = new Map(listProtocolCommands().map(command => [command.id, command]));
 
@@ -22,9 +23,9 @@ function stressLoopSummary(loop) {
   return tr('运行 {0} 轮 · 间隔 {1} ms', { 0: rounds || 1, 1: interval });
 }
 
-function useRunPreflight(script, targets, needsSerial, stationId, stationSerialConfirmation) {
+function useRunPreflight(script, targets, needsSerial, stationId, stationSerialConfirmation, targetKey) {
   const [revision, setRevision] = useState(0), [loaded, setLoaded] = useState(null);
-  const key = useMemo(() => ({ script, targets, revision, stationId, stationSerialConfirmation }), [script, targets, revision, stationId, stationSerialConfirmation]);
+  const key = useMemo(() => ({ script, targets, revision, stationId, stationSerialConfirmation, targetKey }), [script, targets, revision, stationId, stationSerialConfirmation, targetKey]);
   useEffect(() => {
     let current = true;
     const api = window.electronAPI;
@@ -46,21 +47,25 @@ function useRunPreflight(script, targets, needsSerial, stationId, stationSerialC
   return { check: loaded?.key === key ? loaded : { pending: true }, recheck: () => setRevision(value => value + 1) };
 }
 
-export default function TaskSavedRunDialog({ request, devices, busy, error, theme, onTargetsChange, onConfirm, onCancel, onFix, onRecheck }) {
+export default function TaskSavedRunDialog({ request, devices, busy, error, theme, onTargetsChange, onConfirm, onCancel, onFix, onRecheck, stationRef, targetKey, targetChanged = false }) {
   const locale = useLocale();
   const dialog = useRef(null);
   const scrollArea = useRef(null), resumeTop = useRef(request.returnView?.scrollTop || 0);
   useEffect(() => {
-    const node = dialog.current, previous = document.activeElement;
-    node.showModal();
-    return () => { node.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
+    const node = dialog.current;
+    node.show();
+    node.scrollIntoView({ block:'nearest' });
+    return () => { if (node.open) node.close(); };
   }, []);
   const dark = isDarkTheme(theme), source = request.script;
   const targets = request.deviceIds;
   const script = useMemo(() => targets.length && targets.every(id => id.startsWith('hdc:')) ? adaptPristineBuiltin(source, targets[0]) || source : source, [source, targets]);
   const needsSerial = script.steps?.some(step => step.type === 'rs232Query');
   const serialOnly = isSerialOnlyTask(script);
-  const [stationId, setStationId] = useState(request.returnView?.stationId || ''), [stationSerialConfirmation, setStationSerialConfirmation] = useState('');
+  const [stationId, setStationId] = useState(request.returnView?.stationId || stationRef?.id || ''), [stationSerialConfirmation, setStationSerialConfirmation] = useState('');
+  const [parallel, setParallel] = useState(false);
+  const allowParallel = targets.length > 1 && !stationId && !request.queueTaskId && request.kind !== 'recording' &&
+    source.steps?.every(step => ['tap','swipe','waitText','assertText','delay','waitLog','screenshot','imageCompare','perfSnapshot'].includes(step.type));
   const [stationData, setStationData] = useState({ items: [], loading: true, error: '' });
   const [stationRefresh, setStationRefresh] = useState(0);
   useEffect(() => {
@@ -77,19 +82,27 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
     void load();
     return () => { current = false; };
   }, [stationRefresh]);
-  const { check, recheck } = useRunPreflight(script, targets, needsSerial, stationId, stationSerialConfirmation);
+  const { check, recheck } = useRunPreflight(script, targets, needsSerial, stationId, stationSerialConfirmation, targetKey);
   useEffect(() => {
-    if (resumeTop.current > 0 && !stationData.loading && !check.pending && scrollArea.current) {
-      scrollArea.current.scrollTop = resumeTop.current;
-      resumeTop.current = 0;
-    }
-  }, [check.pending, stationData.loading]);
+    if (!request.returnView?.section || resumeTop.current === null || stationData.loading || check.pending || !scrollArea.current) return;
+    const area = scrollArea.current;
+    area.scrollTop = resumeTop.current;
+    resumeTop.current = null;
+    const { section, stepIndex } = request.returnView;
+    const issue = [...area.querySelectorAll('[data-preflight-step]')].find(node =>
+      node.dataset.preflightSection === section && node.dataset.preflightStep === String(stepIndex ?? ''));
+    const target = area.querySelector('[data-review-changed]') || issue || area.querySelector('[data-task-preflight]');
+    if (!dialog.current?.contains(document.activeElement)) return;
+    target?.focus({ preventScroll:true });
+    target?.scrollIntoView({ block:'nearest' });
+  }, [check.pending, stationData.loading, request.returnView]);
   const [serialChanging, setSerialChanging] = useState(false);
   const controlsLocked = busy || serialChanging;
   const rows = [...devices, ...targets.filter(id => !devices.some(item => item.id === id)).map(id => ({ id, status: 'offline' }))];
   const offline = !serialOnly && targets.some(id => !devices.some(item => item.id === id && item.status === 'device'));
   const mismatch = !serialOnly && taskPlatformMismatch(script, targets);
-  const reviewed = check.result?.ok && /^[a-f0-9]{64}$/i.test(check.result.fingerprint || '');
+  const staleStation=stationId && stationRef?.id===stationId && check.result?.station?.revision!==stationRef.revision;
+  const reviewed = !staleStation && check.result?.ok && /^[a-f0-9]{64}$/i.test(check.result.fingerprint || '');
   const runtimeCommands = check.result?.rs232Commands || [];
   const writeCommands = runtimeCommands.filter(command => command.requiresConfirmation);
   const reviewId = check.result?.rs232ReviewId || '';
@@ -100,11 +113,25 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
     return { id: reviewId, steps: checked ? [...new Set([...current, stepId])] : current.filter(id => id !== stepId) };
   });
   const unconfirmed = writeCommands.length > 0 && (!reviewId || writeCommands.some(command => !confirmed.includes(command.stepId)));
-  const disabled = controlsLocked || (!serialOnly && !targets.length) || offline || mismatch || !script.steps?.length || !reviewed || unconfirmed || Boolean(request.preflightChanged);
+  const board = check.result?.station?.board;
+  const [proof,setProof]=useState(null);
+  const [firmware,setFirmware]=useState('');
+  useEffect(() => {
+    setProof(null); setFirmware(''); setApproval(null); setStationSerialConfirmation('');
+  }, [targetKey]);
+  const verified = board && proof?.fingerprint===check.result.fingerprint && proof?.digest===board.digest;
+  const ip = check.result?.ipTarget;
+  const ipEndpoint = ip ? JSON.stringify([ip.mode, ip.host, ip.port, ip.peerHost, ip.peerPort, ip.localPort]) : '';
+  const changedPort = request.returnView?.serialPath && check.serial?.path && request.returnView.serialPath !== check.serial.path;
+  const changedPeer = request.returnView?.ipEndpoint && ipEndpoint && request.returnView.ipEndpoint !== ipEndpoint;
+  const targetReviewRequired = targetChanged || changedPort || changedPeer;
+  const disabled = controlsLocked || targetReviewRequired || (!serialOnly && !targets.length) || offline || mismatch || !script.steps?.length || !reviewed || unconfirmed || Boolean(request.preflightChanged) ||
+    Boolean(board && (!verified || !firmware.trim()));
   const commandName = command => protocolCommands.get(command.commandId)?.labels?.[locale] || command.title || command.commandId;
   const retry = () => { recheck(); onRecheck?.(); };
   const retryAll = () => { setStationRefresh(value => value + 1); retry(); };
-  const openRepair = issue => onFix?.(issue, { stationId, scrollTop: scrollArea.current?.scrollTop || 0 });
+  const openRepair = issue => onFix?.(issue, { stationId, scrollTop: scrollArea.current?.scrollTop || 0,
+    section:issue.section, stepIndex:issue.stepIndex, serialPath:check.serial?.path, ipEndpoint });
   const fix = issue => {
     const selector = { station: '[data-task-station]', serial: '[data-task-serial-connection]' }[issue.section];
     if (!selector) { openRepair(issue); return; }
@@ -112,23 +139,52 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
     target?.scrollIntoView({ block: 'nearest' });
     target?.focus({ preventScroll: true });
   };
-  return <dialog ref={dialog} aria-labelledby="saved-task-run-title" onKeyDown={trapAppMessageFocus}
+  return <dialog ref={dialog} aria-labelledby="saved-task-run-title" data-task-review
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+      event.preventDefault(); event.stopPropagation();
+      if (!controlsLocked) onCancel();
+    }}
     onCancel={event => { event.preventDefault(); if (!controlsLocked) onCancel(); }}
-    className={`m-auto max-h-[90vh] w-[min(44rem,calc(100vw-2rem))] rounded-2xl border p-0 shadow-2xl backdrop:bg-black/55 ${dark ? 'bg-[#202124] border-[#3E4145] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-800'}`}>
+    className={`static mx-auto my-0 w-full max-w-4xl rounded-2xl border p-0 ${dark ? 'bg-[#202124] border-[#3E4145] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-800'}`}>
     <header className="flex items-center justify-between gap-3 border-b border-current/10 px-5 py-4">
       <div className="min-w-0"><h3 id="saved-task-run-title" className="font-semibold">{request.kind ? tr('运行前检查') : tr('运行已保存测试')}</h3><p className="mt-1 break-words text-sm">{script.name}</p></div>
       <button type="button" autoFocus disabled={controlsLocked} onClick={onCancel} aria-label={tr('关闭')} className="rounded-lg p-2 hover:bg-slate-500/10 disabled:opacity-40"><X size={18} /></button>
     </header>
-    <div ref={scrollArea} className="max-h-[65vh] space-y-4 overflow-y-auto p-5">
+    <div ref={scrollArea} className="max-h-[max(16rem,calc(100dvh-24rem))] space-y-4 overflow-y-auto p-3 sm:p-5">
+      {targetReviewRequired && <div tabIndex={-1} role="alert" data-review-changed className="space-y-2 rounded-xl border border-amber-500/30 p-3 text-sm">
+        <p>{tr('目标或连接已变更，原确认已失效。请重新选择目标，或核对后使用以下连接。')}</p>
+        <p className="break-all">{[...targets, check.serial?.path, ip && `${ip.peerHost || ip.host}:${ip.peerPort || ip.port}`].filter(Boolean).join(' · ')}</p>
+        <button type="button" disabled={controlsLocked || offline || check.pending} className={`rounded-lg px-3 py-2 ${theme.button.secondary}`}
+          onClick={() => {
+            setProof(null); setFirmware(''); setApproval(null); setStationSerialConfirmation('');
+            onTargetsChange([...targets], { confirmConnection:true, stationId });
+          }}>{tr('重新选择以上目标')}</button>
+      </div>}
+      {staleStation && !check.pending && <p role="alert" className="text-amber-500">{tr('测试工位已变更，请刷新后重试。')}</p>}
       <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('核对目标和已保存参数后运行；当前编辑草稿保持不变。')}</p>
       {(stationId || stationData.items.length > 0 || stationData.error) && <TaskStationSelector items={stationData.items} value={stationId} theme={theme}
         disabled={controlsLocked} loading={stationData.loading} error={stationData.error} review={check.result} deviceIds={targets} serial={check.serial}
         requiresDevice={!serialOnly} requiresSerial={needsSerial} canUseStationDevice={request.kind !== 'recording'}
         onUseStationDevice={deviceId => onTargetsChange([deviceId], { fromStation: true })}
-        onSelect={value => { setStationSerialConfirmation(''); setStationId(value); onRecheck?.(); }}
+        onSelect={value => { setStationSerialConfirmation(''); setStationId(value); setProof(null); setFirmware(''); onRecheck?.(); }}
         confirmSerial={Boolean(check.result?.issues?.some(issue => issue.code === 'TASK_STATION_SERIAL_CONFIRM') || stationSerialConfirmation)}
         serialConfirmed={Boolean(check.serial?.sessionId && stationSerialConfirmation === check.serial.sessionId)}
         onConfirmSerial={value => { setStationSerialConfirmation(value ? check.serial?.sessionId || '' : ''); onRecheck?.(); }} />}
+      {board && reviewed && <fieldset key={check.result.fingerprint} disabled={controlsLocked} className="grid gap-2 rounded-xl border border-current/15 p-3 text-xs sm:grid-cols-2">
+        <label>{tr('核对实物板号')} · ••••{board.suffix}
+          <input type="password" autoComplete="new-password" maxLength={80}
+            className={`mt-1 w-full rounded-lg border px-3 py-2 ${theme.input}`} onChange={async event=>{
+              const input=event.currentTarget, value=input.value;
+              setProof(null);
+              const entered=await boardLabel(value);
+              if (input.isConnected && input.value===value) setProof({digest:entered?.digest,fingerprint:check.result.fingerprint});
+            }} />
+        </label>
+        <label>{tr('实物固件版本')}<input maxLength={128} autoComplete="off" value={firmware} onChange={event=>setFirmware(event.target.value)}
+          className={`mt-1 w-full rounded-lg border px-3 py-2 ${theme.input}`} /></label>
+        <p role="status" className={verified?'text-emerald-500':theme.textMuted}>{verified ? tr('板号已核对') : tr('请重新核对实物板号和固件版本。')}</p>
+      </fieldset>}
       {!serialOnly && <fieldset disabled={controlsLocked || request.kind === 'recording'} className="space-y-2"><legend className="mb-2 text-sm font-medium">{tr('目标设备')}</legend>
         {!rows.length && <p className={`text-xs ${theme.textMuted}`}>{tr('请至少选择一台在线设备')}</p>}
         {rows.map(device => <label key={device.id} className="flex items-start gap-2 break-words text-xs"><input type="checkbox" checked={targets.includes(device.id)} disabled={busy || device.status !== 'device' && !targets.includes(device.id)} onChange={event => onTargetsChange(event.target.checked ? [...targets, device.id] : targets.filter(id => id !== device.id))} className="mt-0.5 accent-emerald-500" /><span>{device.model || device.id} · {device.id}{device.status !== 'device' ? ` · ${tr('已离线')}` : ''}</span></label>)}
@@ -138,6 +194,16 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
         stationSerial={stationData.items.find(item => item.id === stationId)?.serial}
         onOpenSerial={onFix ? () => openRepair({ section: 'serial' }) : undefined} />}
       <TaskRunPreflight check={request.preflightChanged && request.latestPreflight ? { result: request.latestPreflight } : check} serial={check.serial} theme={theme} busy={controlsLocked} onRetry={retryAll} onFix={fix} />
+      {script.steps?.some(step=>step.flow)&&<details className="rounded-xl border border-current/10 p-3 text-xs">
+        <summary className="cursor-pointer font-medium">{tr('本次流程规则')}</summary>
+        <ol className="mt-2 max-h-40 list-decimal space-y-1 overflow-auto pl-5">
+          {script.steps.map(step=><li key={step.id}>{step.label||step.type} · {flowSummary(step,script.steps)||tr('无条件执行')}</li>)}
+        </ol>
+      </details>}
+      {allowParallel && <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" className="accent-emerald-500" disabled={controlsLocked} checked={parallel} onChange={event => setParallel(event.target.checked)}/>
+        {tr('两台设备并行执行，每台按步骤顺序运行')}
+      </label>}
       {(script.mode === 'stress' || script.type === 'stress') && <p className={`text-xs ${theme.textMuted}`}>{stressLoopSummary(script.loop || script.stress)}</p>}
       {check.result?.ipTarget && <section className={`space-y-1 rounded-xl border p-3 text-xs ${theme.input}`}><strong>{tr('IP Control 只读查询')}</strong>
         <p>{[check.result.ipTarget.mode, `${check.result.ipTarget.host}:${check.result.ipTarget.port}`, check.result.ipTarget.peerHost && `→ ${check.result.ipTarget.peerHost}:${check.result.ipTarget.peerPort}`,
@@ -165,7 +231,9 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
       {writeCommands.length > 0 && <span className={`mr-auto self-center text-xs ${theme.textMuted}`} role="status">{tr('待确认写入：{0} / {1}', { 0: writeCommands.filter(row => !confirmed.includes(row.stepId)).length, 1: writeCommands.length })}</span>}
       <button type="button" disabled={controlsLocked} onClick={onCancel} className={`rounded-lg px-4 py-2 text-sm disabled:opacity-40 ${theme.button.secondary}`}>{tr('取消')}</button>
       <button type="button" disabled={disabled} onClick={() => { if (!disabled) onConfirm({ fingerprint: check.result.fingerprint, serialSessionId: check.serial?.sessionId || '',
+        ...(allowParallel && parallel ? { parallel:true } : {}),
         ...(stationId ? { stationId, stationSerialConfirmation } : {}),
+        ...(verified && {boardProof:{digest:proof.digest,firmware:firmware.trim()}}),
         ...(reviewId ? { rs232ReviewId: reviewId, confirmedRs232StepIds: confirmed } : {}) }); }} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}><Play size={15} />{busy ? tr('正在准备') : tr('确认目标并运行')}</button>
     </footer>
   </dialog>;

@@ -13,10 +13,10 @@ export function connectionHistoryView(entries, membership, names = {}, query = '
     const address = historyConnectionAddress(item);
     const identifier = address || item.deviceId.replace(/^hdc:/, '');
     const platform = platformLabel(item.deviceId);
-    const name = String(names[item.deviceId] || item.deviceName || '').trim();
+    const name = String(item.assetKey && names[item.assetKey] || names[item.deviceId] || item.deviceName || '').trim();
     const title = name && name !== item.deviceId && name !== identifier ? name : '';
     if (terms.length) {
-      const keywords = [name, item.deviceName, item.deviceId, identifier, platform,
+      const keywords = [name, item.deviceName, item.deviceId, identifier, platform, item.assetKey,
         isHarmonyDevice(item.deviceId) ? 'hdc' : 'adb', item.type, item.type === 'wifi' ? 'wi-fi' : ''].join(' ').toLowerCase();
       if (!terms.every(term => keywords.includes(term))) continue;
     }

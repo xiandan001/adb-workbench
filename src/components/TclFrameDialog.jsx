@@ -20,7 +20,6 @@ export default function TclFrameDialog({ theme, isDark, initialValue = '', onClo
   const line = 'border-slate-400/20';
   const accent = isDark ? 'text-emerald-300' : 'text-emerald-700';
   const warning = isDark ? 'text-amber-300' : 'text-amber-700';
-  const button = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50';
 
   useEffect(() => {
     alive.current = true;
@@ -66,7 +65,7 @@ export default function TclFrameDialog({ theme, isDark, initialValue = '', onClo
           {tr('输入一条以 AA 开头的 TCL 短帧，可省略 CRC 或使用 CRC1 CRC2 占位。')}
         </p>
       </div>
-      <button type="button" disabled={using} onClick={close} aria-label={tr('关闭')} className="rounded-lg p-2 disabled:opacity-50">
+      <button type="button" disabled={using} onClick={close} aria-label={tr('关闭')} className="wb-icon-btn wb-ghost">
         <X size={18} aria-hidden="true" />
       </button>
     </header>
@@ -77,7 +76,7 @@ export default function TclFrameDialog({ theme, isDark, initialValue = '', onClo
           <textarea ref={input} id={`${id}-hex`} value={content} rows={4} maxLength={maxInput} spellCheck={false} autoCapitalize="off" disabled={using}
             aria-label={tr('输入 HEX 数据')} aria-describedby={`${id}-example`} aria-invalid={invalid}
             onChange={event => { if (!submitting.current && event.target.value.length <= maxInput) { setContent(event.target.value); setError(''); } }}
-            placeholder={example} className={`w-full resize-y rounded-lg border px-3 py-2 font-mono text-sm leading-6 outline-none focus:ring-2 focus:ring-emerald-500 ${theme.input}`} />
+            placeholder={example} className="wb-field w-full resize-y font-mono leading-6" />
           <p id={`${id}-example`} className={`flex flex-wrap items-center gap-2 text-xs ${theme.textMuted}`}>
             <span>{tr('输入示例')}</span><code>{example}</code>
           </p>
@@ -105,8 +104,8 @@ export default function TclFrameDialog({ theme, isDark, initialValue = '', onClo
     </div>
     <footer className={`flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3 ${line}`}>
       <p className={`mr-auto text-xs leading-5 ${theme.textMuted}`}>{tr('仅填入发送区，不会自动发送。')}</p>
-      <button type="button" disabled={using} onClick={close} className={`${button} ${theme.button.secondary}`}>{tr('关闭')}</button>
-      <button type="button" disabled={!frame || using} onClick={fill} className={`${button} ${theme.button.primary}`}>
+      <button type="button" disabled={using} onClick={close} className="wb-btn">{tr('关闭')}</button>
+      <button type="button" disabled={!frame || using} onClick={fill} className="wb-btn wb-primary">
         <ArrowDownToLine size={15} aria-hidden="true" />{using ? tr('正在填入…') : tr('填入发送区')}
       </button>
     </footer>

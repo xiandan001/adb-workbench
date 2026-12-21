@@ -24,6 +24,39 @@ async function fixture(t, overrides = {}) {
 }
 const args = selection => ({ title: 'Fixture reproduction', deviceId: 'fixture-A', durationMs: 60000, selection });
 
+test('first sample runs behind the live log; a marker and the core CPU time survive slow frame queries',async t=>{
+  const core=Promise.withResolvers(), frames=Promise.withResolvers();
+  const h=await fixture(t,{backgroundFirstSample:true,
+    samplePerformance:async (_id,_target,captureId)=>{
+      core.resolve(captureId);
+      return frames.promise;
+    }});
+  const {session}=await h.service.start(args({logs:true,performance:true}));
+  assert.equal(session.status,'recording');
+  assert.equal(await core.promise,session.id);
+  h.advance(400);
+  const marker=await h.service.mark({id:session.id,note:'before frames'});
+  assert.equal(marker.marker.offsetMs,400);
+  h.advance(1100);
+  frames.resolve({timestamp:10240,cpu:{usage:null}});
+  const result=await h.service.stop({id:session.id});
+  assert.equal(result.session.status,'completed');
+  const row=JSON.parse((await h.service.store.readTail(session.id,'performance.jsonl')).text);
+  assert.equal(row.at,10240);
+  assert.equal(row.offsetMs,240);
+});
+
+test('a CPU delta is local to a capture and connection, even when consecutive captures use one IP',()=>{
+  const script=require('node:fs').readFileSync(require.resolve('../electron/lib/performance-worker.cjs'),'utf8');
+  const cpu=require('node:vm').runInNewContext(script.slice(script.indexOf('function parseCpu('),script.indexOf('function parseMeminfo('))+';parseCpu',{cpuTicksByDevice:new Map()});
+  const read=(generation,id,active,idle)=>cpu('board','cpu '+active+' 0 0 '+idle,generation,id).usage;
+  assert.equal(read(0,'A',20,80),null);
+  assert.equal(read(0,'A',30,120),20);
+  assert.equal(read(0,'B',130,120),null);
+  assert.equal(read(0,'B',150,150),40);
+  assert.equal(read(1,'B',160,150),null);
+});
+
 test('empty/forged source selections never start device or model work', async t => {
   const h = await fixture(t);
   assert.equal((await h.service.start(args({}))).ok, false); assert.deepEqual(h.calls, []);

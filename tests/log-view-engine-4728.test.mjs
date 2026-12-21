@@ -7,6 +7,36 @@ import { createLogViewController } from '../src/shared/logViewClient.js';
 import { appendLogWindow, boundLogWindow } from '../src/shared/logStream.js';
 
 const row = (id, raw = 'test', extra = {}) => ({ id, raw, message: raw, level: 'I', ...extra });
+test('recent ranges use deltas only while covered, retaining undated context, warning order and time boundaries', () => {
+  const index=createLogViewIndex({limit:5});
+  const make=(id,ts,clockBasis='device-local-year-unknown')=>row(id,'error',{level:'E',ts,receivedAt:ts,clockBasis});
+  const range={kind:'recent',durationMs:100,basis:'source'};
+  let window=[],ids=[],request=0;
+  function check(batch,delta,timeRange=range){
+    index.sync({upsertRows:batch});
+    window=window.concat(batch).slice(-5);
+    const actual=index.query({timeRange},{base:request,request:++request});
+    assert.equal(Boolean(actual.addedIds),delta);
+    ids=actual.ids||ids.slice(actual.droppedMatches).concat(actual.addedIds);
+    const query=createLogQuery(window,{timeRange});window.forEach(query.visit);
+    const expected=query.finish();
+    assert.deepEqual(ids,expected.ids);
+    for(const key of ['total','counts','issues','timeWarnings','unknownTimeCount','ungroupedIssueCount'])
+      assert.deepEqual(actual[key],expected[key],key);
+  }
+  check([make('u',4,'received'),make('a',10),make('b',110,'explicit-offset')],false);
+  check([make('c',64,'source-local')],true);
+  check([make('d',68,'unknown'),make('e',10)],true);
+  check([make('f',111)],false);
+  check([make('g',42)],false);
+  check([make('h',12)],false);
+  check([make('i',92)],false);
+  check([make('j',50)],false); // 10 ms has finally left the ring; rebuild the covered projection once.
+  check([make('j2',51)],true);
+  check([make('k',51)],false,{...range,basis:'received'});
+  check([make('l',52)],true,{...range,basis:'received'});
+  assert.throws(()=>index.query({timeRange:{...range,durationMs:-1}},{request:++request}),/LOG_TIME_RANGE_INVALID/);
+});
 test('append/evict projection, issue cap, context and level counts always equal the full query', () => {
   let ids = [], request = 0;
   const index = createLogViewIndex({ limit: 150 }), options = { filter: { text: 'code' },

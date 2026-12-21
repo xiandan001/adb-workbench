@@ -5,6 +5,7 @@ const { atomicWriteAsync } = require('./ai-workspace-store-async.cjs');
 const { normalizeConfig } = require('./serial-policy.cjs');
 const { normalizeEndpoint } = require('./ip-control-history.cjs');
 const { tr } = require('./localization.cjs');
+const { parseTemplate, mappingIssues } = require('../station-template.js');
 
 const MAX_BYTES = 64 * 1024, MAX_STATIONS = 20;
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -23,7 +24,7 @@ function portIdentity(port) {
 
 function normalizeTargets(value, saved) {
   const { name, deviceId } = value;
-  if (!string(name, 80) || !name.trim() || !string(deviceId, 300) || /\s/u.test(deviceId) || deviceId.startsWith('hdc:')) throw invalid();
+  if (!string(name, 80) || !name.trim() || !string(deviceId, 300) || /\s/u.test(deviceId) || deviceId==='hdc:') throw invalid();
   let serial = null, ip = null;
   if (value.serial !== null) {
     const fields = saved ? ['path', 'config', 'identity'] : ['path', 'config'];
@@ -36,11 +37,25 @@ function normalizeTargets(value, saved) {
   }
   if (value.ip !== null && !(ip = normalizeEndpoint(value.ip))) throw invalid();
   if (!deviceId && !serial && !ip) throw invalid();
-  return { name: name.trim(), deviceId, serial, ip };
+  const result={ name: name.trim(), deviceId, serial, ip };
+  if (value.captureId) {
+    if (typeof value.captureId!=='string' || !/^[\p{L}\p{N}_.-]{1,64}$/u.test(value.captureId)) throw invalid();
+    result.captureId=value.captureId;
+  }
+  if (value.board) {
+    if (!exact(value.board,['digest','suffix']) || !string(value.board.digest,64) || !/^[a-f0-9]{64}$/.test(value.board.digest) ||
+        !string(value.board.suffix,3) || !/^[A-Z0-9._-]{3}$/.test(value.board.suffix) || !value.template) throw invalid();
+    result.board={digest:value.board.digest,suffix:value.board.suffix};
+  }
+  if (Object.hasOwn(value,'template')) {
+    try { result.template=parseTemplate(JSON.stringify(value.template)); } catch { throw invalid(); }
+    if (mappingIssues(result.template,result).length) throw invalid();
+  }
+  return result;
 }
 
 function normalizeSaved(value) {
-  if (!exact(value, ['id', 'revision', 'name', 'deviceId', 'serial', 'ip']) || typeof value.id !== 'string' || !ID.test(value.id) ||
+  if (!exact(value, ['id', 'revision', 'name', 'deviceId', 'serial', 'ip', ...(value?.captureId ? ['captureId'] : []), ...(value?.template ? ['template'] : []), ...(value?.board ? ['board'] : [])]) || typeof value.id !== 'string' || !ID.test(value.id) ||
       !Number.isSafeInteger(value.revision) || value.revision < 1) throw invalid();
   return { id: value.id, revision: value.revision, ...normalizeTargets(value, true) };
 }
@@ -60,7 +75,7 @@ function createStationStore({ directory, io = fs, persist = atomicWriteAsync, uu
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       if (bytesRead !== stat.size || (await handle.stat()).mtimeMs !== stat.mtimeMs) throw invalid();
       const value = JSON.parse(buffer.toString('utf8'));
-      if (!exact(value, ['version', 'items']) || value.version !== 1 || !Array.isArray(value.items) || value.items.length > MAX_STATIONS) throw invalid();
+      if (!exact(value, ['version', 'items']) || ![1,2].includes(value.version) || !Array.isArray(value.items) || value.items.length > MAX_STATIONS) throw invalid();
       const items = value.items.map(normalizeSaved);
       if (new Set(items.map(item => item.id)).size !== items.length) throw invalid();
       return items;
@@ -70,10 +85,17 @@ function createStationStore({ directory, io = fs, persist = atomicWriteAsync, uu
   function change(update) {
     const result = queue.catch(() => {}).then(async () => {
       const items = await update(await read());
-      const body = JSON.stringify({ version: 1, items }) + '\n';
+      const version = items.some(item=>item.template) ? 2 : 1;
+      const body = JSON.stringify({ version, items }) + '\n';
       if (items.length > MAX_STATIONS || Buffer.byteLength(body) > MAX_BYTES) throw invalid();
       await io.mkdir(root, { recursive: true });
       if (path.resolve(await io.realpath(root)) !== root) throw invalid();
+      if (version===2) {
+        try {
+          const prior=await io.readFile(file,'utf8');
+          if (JSON.parse(prior).version===1) await io.writeFile(file+'.v1.bak',prior,{flag:'wx',mode:0o600});
+        } catch(error) { if(!['ENOENT','EEXIST'].includes(error.code)) throw error; }
+      }
       await persist(file, body, { io });
       return items;
     });
@@ -84,7 +106,7 @@ function createStationStore({ directory, io = fs, persist = atomicWriteAsync, uu
     return change(async items => {
       const editing = value && Object.hasOwn(value, 'id');
       const rebinding = value && Object.hasOwn(value, 'rebindSerial');
-      if (!exact(value, ['name', 'deviceId', 'serial', 'ip', ...(editing ? ['id', 'revision'] : []), ...(rebinding ? ['rebindSerial'] : [])]) ||
+      if (!exact(value, ['name', 'deviceId', 'serial', 'ip', ...(value?.captureId ? ['captureId']:[]), ...(value?.template ? ['template']:[]), ...(value?.board ? ['board']:[]), ...(editing ? ['id', 'revision'] : []), ...(rebinding ? ['rebindSerial'] : [])]) ||
         editing && (typeof value.id !== 'string' || !ID.test(value.id)) || rebinding && value.rebindSerial !== true) throw invalid();
       const previous = editing ? items.find(item => item.id === value.id && item.revision === value.revision) : null;
       if (editing && !previous) throw new Error(tr('测试工位已变更，请刷新后重试。'));

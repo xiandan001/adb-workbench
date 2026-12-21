@@ -1,7 +1,7 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
 // H5: 导入 memo 用于 LogRow 性能优化
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useDeferredValue, useRef, memo } from 'react';
-import { Terminal, Radio, X, Sparkles, Loader2, Maximize2, Minimize2, FileDown, Brain, ChevronDown, BookmarkPlus, Pause } from "lucide-react";
+import { Terminal, X, Sparkles, Loader2, Maximize2, Minimize2, FileDown, Brain, ChevronDown, BookmarkPlus, Pause } from "lucide-react";
 import { isDarkTheme } from '../shared/theme';
 import { fingerprintLogLines, logEvidenceScopeKey, nearbyHiddenLogEvidence, normalizeLogBuffers, normalizeLogFilter, resolveLogEvidenceRow, restoreLogEvidenceFromSession, sameLogEvidenceRow } from '../shared/logWorkspace';
 import LogSessionManager from './LogSessionManager';
@@ -16,6 +16,7 @@ import DiagnosticRuleLibrary from './DiagnosticRuleLibrary';
 import LogWorkbenchToolbar from './LogWorkbenchToolbar.jsx';
 import LogClosePrompt from './LogClosePrompt.jsx';
 import LogIssueInbox from './LogIssueInbox.jsx';
+import SharedAiReviews from './SharedAiReviews.jsx';
 import LogEntryDetail from './LogEntryDetail.jsx';
 import LogInlineAnalysisResult from './LogInlineAnalysisResult.jsx';
 import LogInlineAnalysisScope from './LogInlineAnalysisScope.jsx';
@@ -36,7 +37,6 @@ import { isLogAnalysisAnswer, isLogAnalysisTerminal, logAnalysisAttemptMatches, 
 import LogAnalysisStatus from './LogAnalysisStatus.jsx';
 import LogAnalysisComposer from './LogAnalysisComposer.jsx';
 import LogDisplayInfo from './LogDisplayInfo.jsx';
-import LogMcpGuidance from './LogMcpGuidance.jsx';
 import LogFocusToolbar from './LogFocusToolbar.jsx';
 import { shouldExitLogFocus } from '../shared/logFocus.js';
 import LanguageLoadNotice from './LanguageLoadNotice.jsx';
@@ -105,8 +105,8 @@ export default function LogAnalyzer({ theme }) {
   const isDark = isDarkTheme(t);
   const logTheme = useMemo(() => ({ primary: isDark ? 'tech' : 'default', text: isDark ? 'text-slate-100' : 'text-slate-800',
     textMuted: isDark ? 'text-slate-400' : 'text-slate-500', card: isDark ? 'border-slate-600 bg-[#202124] text-slate-100' : 'border-slate-200 bg-white text-slate-800',
-    input: isDark ? 'border-slate-600 bg-[#2D2F33] text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-700',
-    button: { primary: 'bg-emerald-600 text-white hover:bg-emerald-500', secondary: isDark ? 'border-slate-600 bg-[#202124] text-slate-200 hover:bg-[#3E4145]' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50' } }), [isDark]);
+    input: 'wb-field ' + (isDark ? 'border-slate-600 bg-[#2D2F33] text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-700'),
+    button: { primary: 'wb-btn wb-primary', secondary: 'wb-btn' } }), [isDark]);
   const { status: vipStatus, refresh: refreshVipStatus, acceptVerifiedStatus } = useMembershipStatus();
   const [aiSource, setAiSource] = useState(null);
   const externalAi = aiSource?.external === true;
@@ -164,6 +164,8 @@ export default function LogAnalyzer({ theme }) {
   const captureSessionRef = useRef({ captureId: '', deviceId: '', source: 'realtime' });
   const [source, setSource] = useState('realtime');
   const [entries, setEntries] = useState([]);
+  const sourceLines = useRef(0);
+  const [incidentMode, setIncidentMode] = useState(true), [incidentView, setIncidentView] = useState({});
   const logBatchBufferRef = useRef(null);
   const awaitingLogPaint = useRef(null);
   const markerContextRef = useRef({ entries: [], deviceId: '', count: 0 });
@@ -213,20 +215,6 @@ export default function LogAnalyzer({ theme }) {
   const [pendingLogContext, setPendingLogContext] = useState(null);
   const [note, setNote] = useState(undefined);
   const [noteType, setNoteType] = useState('info');
-  const [mcpRunning, setMcpRunning] = useState(false);
-  const [mcpPort, setMcpPort] = useState(49321);
-  const [mcpHelpVisible, setMcpHelpVisible] = useState(false);
-  const [mcpConfigTab, setMcpConfigTab] = useState('trae');
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const info = await window.electronAPI?.mcpGetInfo?.();
-        if (active && info) { setMcpRunning(info.running); setMcpPort(info.port); }
-      } catch { /* Optional MCP metadata. */ }
-    })();
-    return () => { active = false; };
-  }, [vipStatus, mcpHelpVisible]);
   // AI 分析状态
   const [usageTarget, setUsageTarget] = useState(null);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
@@ -301,6 +289,7 @@ export default function LogAnalyzer({ theme }) {
     if (!isCurrentAnalysisAttempt(attempt)) return;
     const turns = [...aiTurnsRef.current], turn = turns[attempt.turnIndex];
     if (turn) { turns[attempt.turnIndex] = { ...turn, content: aiContentRef.current, reasoning: aiReasoningRef.current,
+      ...(attempt.streamEnded && isLogAnalysisAnswer(aiContentRef.current) ? { reviewStatus: 'completed', modelRef: attempt.reviewModel } : {}),
       ...(attempt.streamEnded && aiReasoningRef.current ? { reasoningExpanded: false } : {}) }; setAiTurns(turns); }
   }, [isCurrentAnalysisAttempt, setAiTurns]);
   const finishAnalysisAttempt = useCallback((attempt, status, error = '') => {
@@ -478,6 +467,7 @@ export default function LogAnalyzer({ theme }) {
     setCaptureDeviceId(session.deviceId);
     if (session.deviceId) setDeviceId(session.deviceId);
     const restoredWindow = boundLogWindow(session.entries);
+    sourceLines.current = session.truncated ? null : session.entries.length;
     setEntries(restoredWindow.entries); loadedWindowRef.current = restoredWindow.entries;
     setTruncated(session.truncated || restoredWindow.omittedRows > 0);
     clearTimeout(filterDebounceRef.current); setFilter(normalizeLogFilter(session.filter)); setFilterTextInput(session.filter?.text || '');
@@ -587,7 +577,13 @@ export default function LogAnalyzer({ theme }) {
 
   const viewSource = smartSearching ? smartSearchIncremental : smartSearchResult ? smartSearchResult.matchedEntries : entries;
   const queryScopeKey = documentId + (smartSearching || smartSearchResult ? ':search:' + searchViewId : ':loaded');
-  const viewEngine = useLogViewEngine({ entries: viewSource, filter: deferredFilter, timeRange, paused, scopeKey: queryScopeKey,
+  // Corrections and page keys can contain raw message text: keep them out of
+  // persisted filters, saved sessions, and the outbound AI filter context.
+  const currentIncidentView = incidentView.scope === queryScopeKey ? incidentView : null;
+  const viewFilter = useMemo(() => ({ ...deferredFilter, disableIncidents: !incidentMode,
+    splitIncidents: incidentMode ? currentIncidentView?.split : undefined, incidentPage: currentIncidentView?.page }),
+  [deferredFilter, incidentMode, currentIncidentView]);
+  const viewEngine = useLogViewEngine({ entries: viewSource, filter: viewFilter, timeRange, paused, scopeKey: queryScopeKey,
     rules: autoDiagnoseEnabled ? enabledRules : [] });
   const deferLogDisplay = useRef(false);
   useLayoutEffect(() => {
@@ -619,6 +615,7 @@ export default function LogAnalyzer({ theme }) {
     [documentId, markers, filter, scopeBuffers, aiTurns.length, timeRange]);
   useLayoutEffect(() => {
     latestDocument.current = { name: restoredSessionName || tr('日志分析 {0}', { 0: new Date().toLocaleString(getLocale()) }), documentId, documentKey, hasUnsaved, aiRevision,
+      incidents: incidentMode ? viewEngine.issues : undefined, overflow: viewEngine.ungroupedIssueCount,
       entries, windowRows: viewEngine.windowRows, filtered, source, sourceIdentity, sourceLabel, deviceId: captureDeviceId, filter: { ...filter, text: filterTextInput || undefined },
       buffers: scopeBuffers, aiTurns: aiTurnsRef.current, evidence, markers, timeRange, truncated: snapshotTruncated, paused, selectedIssue, queryBlocked, clearTargetId };
   });
@@ -697,11 +694,12 @@ export default function LogAnalyzer({ theme }) {
     return true;
   }
 
-  const syncLogViewport = useCallback((scrollTop, height) => {
+  const syncLogViewport = useCallback((scrollTop, height, followTail = false) => {
     // Let native scrolling move within the overscan. Only advance the virtual
     // window in small batches, keeping half the margin for the next frame.
     const step = LOG_ROW_HEIGHT * (LOG_ROW_OVERSCAN / 2);
-    const windowTop = Math.floor(scrollTop / step) * step;
+    // A pinned viewport depends on the row count, not the previous packet's offset.
+    const windowTop = followTail ? null : Math.floor(scrollTop / step) * step;
     const pending = pendingLogViewportRef.current;
     if (pending?.scrollTop === windowTop && pending.height === height) return;
     pendingLogViewportRef.current = { scrollTop:windowTop, height };
@@ -723,6 +721,10 @@ export default function LogAnalyzer({ theme }) {
       return { entries: [], start: 0, topOffset: 0, totalHeight: 0 };
     }
     const viewportHeight = logViewport.height || 600;
+    if (logViewport.scrollTop === null) {
+      const start = Math.max(0, total - Math.ceil(viewportHeight / LOG_ROW_HEIGHT) - LOG_ROW_OVERSCAN / 2);
+      return { entries: filtered.slice(start), start, topOffset: start * LOG_ROW_HEIGHT, totalHeight: total * LOG_ROW_HEIGHT };
+    }
     const rawStart = Math.floor(logViewport.scrollTop / LOG_ROW_HEIGHT) - LOG_ROW_OVERSCAN;
     const start = Math.min(Math.max(0, rawStart), Math.max(0, total - 1));
     const visibleCount = Math.ceil(viewportHeight / LOG_ROW_HEIGHT) + LOG_ROW_OVERSCAN * 2;
@@ -744,17 +746,18 @@ export default function LogAnalyzer({ theme }) {
     logAutoScrollRafRef.current = requestAnimationFrame(() => {
       logAutoScrollRafRef.current = null;
       const el = logScrollRef.current;
-      if (!el) return;
-      programmaticScroll.current = true; el.scrollTop = el.scrollHeight;
-      syncLogViewport(el.scrollTop, el.clientHeight);
+      if (!el || !autoScrollRef.current) return;
+      programmaticScroll.current = true;
+      el.scrollTop = virtualLogRows.totalHeight;
+      syncLogViewport(0, logViewport.height || el.clientHeight, true);
       requestAnimationFrame(() => { programmaticScroll.current = false; });
     });
-  }, [filtered, paused, logViewport.height, syncLogViewport]);
+  }, [virtualLogRows.totalHeight, paused, logViewport.height, syncLogViewport]);
 
   useEffect(() => {
     const el = logScrollRef.current;
     if (!el) return;
-    const updateViewport = () => syncLogViewport(el.scrollTop, el.clientHeight);
+    const updateViewport = () => syncLogViewport(el.scrollTop, el.clientHeight, autoScrollRef.current);
     updateViewport();
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -816,6 +819,7 @@ export default function LogAnalyzer({ theme }) {
         setSmartSearchResult(null); setSmartSearchIncremental([]); setSmartSearchMatchedIds(new Set());
       } else { resetAnalysis(); setDeviceClearable(false); }
       const bounded = boundLogWindow(payload.entries || []), rows = bounded.entries, identity = typeof payload.sourceIdentity === 'string' ? payload.sourceIdentity : '';
+      sourceLines.current = payload.sourceLines ?? payload.import?.lineCount ?? (payload.truncated ? null : rows.length);
       captureSessionRef.current = { source: payload.source, deviceId: payload.deviceId || '', captureId: payload.captureId || '', sourceIdentity: identity, buffers: payload.buffers || [] };
       const requested = startingSettings.current?.deviceId === payload.deviceId ? startingSettings.current : null;
       if (payload.reason === 'capture-started') {
@@ -861,12 +865,14 @@ export default function LogAnalyzer({ theme }) {
         if (state.deviceId) setDeviceId(state.deviceId);
         awaitingLogPaint.current = null;
         const bounded = boundLogWindow(state.entries || []), rows = bounded.entries;
+        sourceLines.current = state.sourceLines ?? (state.truncated ? null : rows.length);
         setEntries(rows); loadedWindowRef.current = rows; setTruncated(state.truncated === true || bounded.omittedRows > 0);
         setSourceLabel(state.sourceLabel || (state.source === 'file' ? state.import?.fileName || tr('日志文件') : state.deviceId ? tr('设备 {0}', { 0: state.deviceId }) : ''));
         setArchiveState(state.archive || null); setImportState(state.import || null);
         if (state.import?.status === 'reading') { importRequestRef.current = state.import.requestId; importFlightRef.current = true; }
         const packetKey = JSON.stringify([state.source, state.captureId || '', state.deviceId || '', identity]);
         if (hydratingPackets.key === packetKey) {
+          if (hydratingPackets.sourceLines != null) sourceLines.current = Math.max(sourceLines.current ?? 0, hydratingPackets.sourceLines);
           const ids = new Set(rows.map(row => row.id)); batchBuffer.push({ entries: hydratingPackets.rows.filter(row => !ids.has(row.id)), truncated: hydratingPackets.truncated });
         }
         hydratingPackets = { key: '', rows: [], truncated: false }; hydratedRef.current = true; setInitialLogStateLoaded(true); setHydrateError('');
@@ -881,6 +887,7 @@ export default function LogAnalyzer({ theme }) {
         if (value.source !== 'realtime' || current.source !== 'realtime' || value.captureId !== current.captureId || value.deviceId !== current.deviceId
           || value.sourceIdentity && current.sourceIdentity && value.sourceIdentity !== current.sourceIdentity) return;
         if (typeof value.canClearBoth === 'boolean') setDeviceClearable(value.canClearBoth);
+        if (value.sourceLines != null) sourceLines.current = value.sourceLines;
         runningRef.current = value.running === true; setRunning(value.running === true);
         if (value.omittedLines) { setTruncated(true); setNote(tr('已跳过 {0} 条超长日志，当前显示与归档可能不完整。', { 0: value.omittedLines })); }
         if (!value.running) { setNote(value.error || tr('日志采集已结束。')); setNoteType(value.error ? 'error' : 'info'); }
@@ -891,13 +898,14 @@ export default function LogAnalyzer({ theme }) {
         if (!hydratedRef.current) {
           const key = JSON.stringify([payload.source, payload.captureId || '', payload.deviceId || '', payload.sourceIdentity || '']);
           const previous = hydratingPackets.key === key ? hydratingPackets.rows : [], incoming = payload.entries || [], rows = appendLogWindow(previous, incoming);
-          hydratingPackets = { key, rows, truncated: payload.truncated === true || hydratingPackets.truncated || rows.length < previous.length + incoming.length };
+          hydratingPackets = { key, rows, sourceLines: payload.sourceLines, truncated: payload.truncated === true || hydratingPackets.truncated || rows.length < previous.length + incoming.length };
           return;
         }
         const current = captureSessionRef.current;
         if (current.source !== payload.source || current.captureId !== payload.captureId || current.deviceId !== payload.deviceId
           || payload.sourceIdentity && current.sourceIdentity && payload.sourceIdentity !== current.sourceIdentity) return;
         const firstPacket = !loadedWindowRef.current.length && payload.entries?.length > 0;
+        sourceLines.current = payload.sourceLines ?? null;
         batchBuffer.push(payload);
         if (firstPacket && !batchBuffer.isCapture) batchBuffer.flush();
       });
@@ -989,6 +997,7 @@ export default function LogAnalyzer({ theme }) {
           if (!acceptTerminal(payload)) return;
           const attempt = analysisAttemptRef.current;
           if (['cancelled', 'stopped', 'stopping', 'failed'].includes(attempt.status)) return;
+          attempt.reviewModel = payload.reviewModel;
           attempt.streamEnded = true; finishAnalysisAttempt(attempt, 'completed');
           refreshContextUsage();
         });
@@ -1227,11 +1236,18 @@ export default function LogAnalyzer({ theme }) {
       setDetailEntry({ entry: group.representative, context: group.context, label: sourceLabel, documentId: doc.documentId, sourceIdentity: doc.sourceIdentity, temporary: true });
     } else { setNoteType('error'); setNote(tr('原始日志已不在当前保留范围内。')); }
   }
+  function openSharedRow(reference, recheck = false) {
+    const doc = latestDocument.current;
+    const row = reference.sourceIdentity === doc.sourceIdentity && doc.windowRows.find(item => item.id === reference.rowId);
+    if (!row) { setNoteType('error'); setNote(tr('原始日志已不在当前保留范围内。')); return; }
+    if (recheck) void onAiAnalyze(tr('请核对所选上下文中的日志事实与待验证线索。'), [row], doc.documentId);
+    else locateIssue({ representative:row, context:[row] }, doc.documentId);
+  }
   function latest() {
     setPaused(false); autoScrollRef.current = true; scrollIntentUntil.current = 0; scrollPointerActive.current = false;
     requestAnimationFrame(() => {
       const element = logScrollRef.current; if (!element) return;
-      programmaticScroll.current = true; element.scrollTop = element.scrollHeight; syncLogViewport(element.scrollTop, element.clientHeight);
+      programmaticScroll.current = true; element.scrollTop = element.scrollHeight; syncLogViewport(0, element.clientHeight, true);
       requestAnimationFrame(() => { programmaticScroll.current = false; });
     });
   }
@@ -1357,20 +1373,10 @@ export default function LogAnalyzer({ theme }) {
   }
 
   async function onToggleMcp() {
-    if (!mcpRunning && !canUseMcp) {
-      showVipBlock(tr('MCP 服务集成'), 'mcp');
-      return;
-    }
-    if (window.electronAPI && window.electronAPI.mcpStop && window.electronAPI.mcpStart) {
-      if (mcpRunning) {
-        await window.electronAPI.mcpStop();
-        setMcpRunning(false);
-      } else {
-        const res = await window.electronAPI.mcpStart();
-        setMcpRunning(res.running);
-        if (!res.ok) setNote(res.error || tr('未知错误'));
-      }
-    }
+    const result = await window.electronAPI?.mcpOpenSettings?.();
+    if (result?.ok) return;
+    if (!canUseMcp) showVipBlock(tr('MCP 服务集成'), 'mcp');
+    else { setNoteType('error'); setNote(tr('无法打开偏好设置，请重试。')); }
   }
 
   async function resetBackendConversation() {
@@ -1397,6 +1403,8 @@ export default function LogAnalyzer({ theme }) {
     let prepared;
     try {
       prepared = prepareInlineLogAnalysis(rows, { deviceId: captureDeviceId, previousEvidence: evidence, sourceTruncated: priorScope?.partial ?? snapshotTruncated,
+        incidents: Array.isArray(selectedRows) ? undefined : latestDocument.current?.incidents,
+        overflow: latestDocument.current?.overflow, frozenScope: priorScope,
         evidenceScopeKey: latestDocument.current?.sourceIdentity === captureSessionRef.current.sourceIdentity ? evidenceScopeKey : '',
         scopeLabel: sourceLabel || tr('当前显示范围') });
       if (!prepared.selectedEntries.length) throw new Error(tr('所选记录均超过单次分析范围，请查看原文或改用导出。'));
@@ -1413,6 +1421,8 @@ export default function LogAnalyzer({ theme }) {
     aiContentRef.current = ''; aiReasoningRef.current = '';
     const evidenceRefs = [...new Set([...aiTurnsRef.current.flatMap(turn => turn.evidenceRefs || []), ...prepared.evidenceRefs])];
     const currentTurn = { header: '[' + new Date().toLocaleTimeString(getLocale()) + '] ' + (customPrompt ? tr('追问') + '：' + customPrompt : tr('分析')),
+      analysisId: crypto.randomUUID(), reviewStatus: 'incomplete', analysisRefs: prepared.evidenceRefs,
+      reviewRange: { total: prepared.scope.totalEntries, bytes: prepared.scope.bytes, partial: prepared.scope.partial },
       reasoning: '', content: '', reasoningExpanded: true, evidenceRefs };
     setEvidence(prepared.evidence); setAiTurns([...aiTurnsRef.current, currentTurn]); updateAnalysisAttempt(attempt, { status: 'preparing' });
     aiAnalyzingRef.current = true; setAiAnalyzing(true); setAiError(''); setMapReduceProgress(null);
@@ -1429,6 +1439,8 @@ export default function LogAnalyzer({ theme }) {
     const epoch = aiStreamEpochRef.current;
     try {
       const response = await window.electronAPI.aiAnalyzeLog({ lines: [...prepared.lines], filterContext: { ...requestFilter },
+        review: { id: currentTurn.analysisId, name: sourceLabel, sourceIdentity: attempt.sourceIdentity, ...currentTurn.reviewRange,
+          refs: prepared.selectedEntries.map(row => ({ id: row.id, ref: prepared.references.get(row.id) })) },
         customPrompt: customPrompt || undefined, logChanged: aiLastLogHashRef.current !== attempt.fingerprint, thinkingMode });
       if (!isCurrentAnalysisAttempt(attempt) || epoch !== aiStreamEpochRef.current) return;
       if (!response?.ok && !['cancelled', 'stopped'].includes(attempt.status)) {
@@ -1621,14 +1633,14 @@ export default function LogAnalyzer({ theme }) {
   const archiveActive = archiveState?.status === 'recording';
   const archiveNotice = archiveState?.partial ? tr('归档未完整，后续日志仍可在当前显示窗口查看；请检查磁盘和配额。')
     : archiveActive ? tr('原始日志正在本机归档') : !running && viewPreferences.archive.enabled ? tr('下次开始抓取将同时保存原始日志到本机') : '';
-  const compactButton = `inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${logTheme.button.secondary}`;
+  const compactButton = 'wb-btn wb-compact';
   const columnMinimum = colWidths.ts + colWidths.level + colWidths.pkg + colWidths.tag + 252;
   const filterDeviceId = captureDeviceId || deviceId;
   const filterDevice = devices.find(device => device.id === filterDeviceId) || (filterDeviceId ? { id: filterDeviceId, status: 'offline' } : null);
   const frozenScope = analysisScope?.documentId === documentId ? analysisScope : null;
 
   return (
-    <div className={`flex h-full min-w-0 flex-col overflow-hidden ${isDark ? 'bg-[#202124]' : 'bg-slate-50'}`} onKeyDown={closePanelOnEscape}>
+    <div className={`flex h-full min-w-0 flex-col overflow-hidden ${isDark ? 'bg-[#202124]' : 'bg-slate-50'}`} data-dark={isDark} onKeyDown={closePanelOnEscape}>
       <LanguageLoadNotice />
       {focusMode && <LogFocusToolbar active onToggle={() => setViewField('focusMode', false)} theme={logTheme}
         sourceLabel={sourceLabel || captureDeviceId || tr('尚未加载日志')} deviceLabel={devices.find(device => device.id === (running ? captureDeviceId : deviceId))?.model || (running ? captureDeviceId : deviceId)}
@@ -1636,6 +1648,8 @@ export default function LogAnalyzer({ theme }) {
         onStart={onStart} onStop={onStop} text={filterTextInput} onText={changeText} />}
       <div className="shrink-0" style={focusMode ? { display: 'none' } : undefined}>
       <LogWorkbenchToolbar theme={logTheme} isDark={isDark} devices={devices} deviceId={deviceId}
+        reviewControls={<SharedAiReviews theme={logTheme} logs onLocate={openSharedRow}
+          onRecheck={aiAnalyzing || aiHistoryReadOnly || analysisBlocked ? undefined : reference => openSharedRow(reference, true)} />}
         onDeviceChange={configureDevice}
         onRefresh={refreshDevices} running={running} busy={loading || importState?.status === 'reading' || Boolean(close.request)} analyzing={aiAnalyzing}
         buffers={LOG_BUFFERS} selectedBuffers={selectedBuffers} onToggleBuffer={toggleBuffer}
@@ -1663,8 +1677,7 @@ export default function LogAnalyzer({ theme }) {
         advancedControls={<>
           <button type="button" onClick={onToggleAutoDiagnose} className="rounded-lg border border-current/20 px-3 py-2">{tr('自动诊断: ')}{autoDiagnoseEnabled ? 'ON' : 'OFF'}</button>
           <button type="button" data-log-settings-dismiss="" onClick={() => setRuleLibraryOpen(true)} className="rounded-lg border border-current/20 px-3 py-2">{tr('规则库')}</button>
-          <button type="button" data-log-settings-dismiss={!mcpRunning && !canUseMcp ? '' : undefined} onClick={onToggleMcp} className="rounded-lg border border-current/20 px-3 py-2">{tr('MCP:')}{mcpRunning ? 'ON' : 'OFF'}</button>
-          {canUseMcp && <button type="button" data-log-settings-dismiss="" onClick={() => setMcpHelpVisible(true)} className="rounded-lg border border-current/20 px-3 py-2">{tr('查看 MCP 使用说明')}</button>}
+          <button type="button" data-log-settings-dismiss="" onClick={onToggleMcp} className="rounded-lg border border-current/20 px-3 py-2">{tr('MCP 配置与使用说明')}</button>
         </>} />
       </div>
       <LogDisplayInfo expanded={!focusMode && viewPreferences.view.infoExpanded} onExpandedChange={() => focusMode ? setViewField('focusMode', false) : setViewField('infoExpanded', value => !value)} isDark={isDark}
@@ -1757,7 +1770,7 @@ export default function LogAnalyzer({ theme }) {
               if (!programmaticScroll.current && (scrollPointerActive.current || performance.now() < scrollIntentUntil.current)) {
                 autoScrollRef.current = atBottom; if (runningRef.current) setPaused(!atBottom);
               }
-              syncLogViewport(el.scrollTop, el.clientHeight);
+              syncLogViewport(el.scrollTop, el.clientHeight, atBottom && autoScrollRef.current);
             }}
           >
             {!initialLogStateLoaded && !hydrateError ? (
@@ -1830,7 +1843,13 @@ export default function LogAnalyzer({ theme }) {
           {visiblePanel && !aiPanelOpen && <header className="flex items-center justify-between gap-3 border-b border-current/15 px-4 py-2.5">
             <h2 className="text-sm font-semibold">{visiblePanel === 'filters' ? tr('过滤') : tr('问题列表')}</h2><button type="button" aria-label={tr('关闭')} className={compactButton} onClick={() => closeSidePanel()}><X size={14} /></button>
           </header>}
-          {visiblePanel === 'issues' && <div className="min-h-0 flex-1 overflow-y-auto p-3"><LogIssueInbox groups={viewEngine.issues} selectedId={selectedIssue?.id} busy={analysisBlocked || aiAnalyzing || aiHistoryReadOnly}
+          {visiblePanel === 'issues' && <div className="min-h-0 flex-1 overflow-y-auto p-3"><LogIssueInbox key={queryScopeKey} groups={viewEngine.issues} selectedId={selectedIssue?.id} busy={analysisBlocked || aiAnalyzing || aiHistoryReadOnly}
+            rows={filtered} sourceLines={sourceLines.current} windowCount={viewEngine.windowRows.length} truncated={snapshotTruncated}
+            mode={incidentMode} page={currentIncidentView?.page} split={currentIncidentView?.split} pending={viewEngine.pending} onCancel={viewEngine.cancel}
+            onMode={enabled => { setIncidentMode(enabled); setIncidentView({}); }}
+            onPage={page => setIncidentView({ ...currentIncidentView, scope: queryScopeKey, page })}
+            onSplit={signature => setIncidentView({ scope: queryScopeKey, split: signature ? [...(currentIncidentView?.split || []), signature] : [] })}
+            onInspect={showDetail}
             ungroupedIssueCount={viewEngine.ungroupedIssueCount} theme={logTheme}
             onSelect={group => { setSelectedIssue({ ...group, documentId }); setDetailEntry({ entry: group.representative, context: group.context, label: sourceLabel, documentId }); }}
             onLocate={group => locateIssue(group, documentId)} onMark={markIssue} onAnalyze={group => onAiAnalyze(tr('请核对所选问题的原始日志，区分事实、推测与验证步骤。'), group.context, documentId)} />
@@ -2035,134 +2054,6 @@ export default function LogAnalyzer({ theme }) {
         </aside>
       </div>
 
-      {mcpHelpVisible && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-          onClick={() => setMcpHelpVisible(false)}
-        >
-          <div
-            className={`w-[640px] max-w-[calc(100%_-_2rem)] max-h-[85vh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${isDark ? 'bg-[#2D2F33] border-[#3E4145] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-800'}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className={`flex items-center justify-between px-6 py-4 border-b ${isDark ? 'border-[#3E4145] bg-[#2D2F33]' : 'border-slate-200 bg-gradient-to-r from-cyan-50 to-blue-50'}`}>
-              <div className="flex items-center gap-3">
-                <div className={`flex items-center justify-center w-10 h-10 rounded-xl ${isDark ? 'bg-cyan-500/20 text-cyan-400' : 'bg-cyan-500/10 text-cyan-600'}`}>
-                  <Radio size={20} />
-                </div>
-                <div>
-                  <div className={`text-base font-bold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("MCP 服务使用说明")}</div>
-                  <div className={`text-xs ${isDark ? 'text-[#80868B]' : 'text-slate-500'}`}>{tr("Model Context Protocol · AI 工具集成接口")}</div>
-                </div>
-              </div>
-              <button
-                onClick={() => setMcpHelpVisible(false)}
-                aria-label={tr('关闭')}
-                className={`p-1.5 rounded-lg transition-colors ${isDark ? 'hover:bg-[#3E4145] text-slate-400' : 'hover:bg-slate-100 text-slate-500'}`}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="px-6 py-5 overflow-y-auto flex-1 space-y-5">
-              <LogMcpGuidance port={mcpPort} running={mcpRunning} isDark={isDark} configTab={mcpConfigTab} onConfigTab={setMcpConfigTab} />
-              <details className="space-y-3 rounded-xl border border-current/15 p-4">
-                <summary className="cursor-pointer text-sm font-semibold">{tr('其他 MCP 工具')}</summary>
-                {[
-                {
-                  title: tr("设备与日志控制"),
-                  icon: '🎮',
-                  color: isDark ? 'emerald' : 'emerald',
-                  tools: [
-                    { name: 'device_list', desc: tr("列出所有 ADB 连接的设备") },
-                    { name: 'capture_start', desc: tr("选择设备并开始抓取日志"), extra: tr("可选 buffers 指定缓冲区：main / system / radio / events / crash / kernel") },
-                    { name: 'capture_stop', desc: tr("停止当前抓取") },
-                    { name: 'log_clear', desc: tr('清空所选日志来源的本机显示和缓存，不修改设备日志缓冲。') },
-                  ],
-                },
-                {
-                  title: tr("应用包管理"),
-                  icon: '📦',
-                  color: 'amber',
-                  tools: [
-                    { name: 'package_list', desc: tr("列出指定设备已安装应用"), extra: tr("默认返回用户应用；showSystem=true 时包含系统应用") },
-                    { name: 'package_detail', desc: tr("读取应用版本、路径、安装时间、启停状态和权限摘要") },
-                  ],
-                },
-                {
-                  title: tr("性能与巡检"),
-                  icon: '📊',
-                  color: 'rose',
-                  tools: [
-                    { name: 'perf_snapshot', desc: tr("执行一次性能采样"), extra: tr("返回 CPU、内存、存储空间、电池、温度、FPS 和告警") },
-                    { name: 'inspection_run', desc: tr("执行标准设备巡检并导出报告与证据包"), extra: tr("支持 includeBugreport、includeAiSummary 和 outputBaseDir") },
-                  ],
-                },
-                {
-                  title: tr("日志查询（只读）"),
-                  icon: '🔍',
-                  color: 'blue',
-                  tools: [
-                    { name: 'log_sources', desc: tr("查看日志源条数") },
-                    { name: 'log_get', desc: tr("读取原始日志（分页）") },
-                    { name: 'log_filter', desc: tr("按级别/关键词/Tag/PID/包名/正则过滤") },
-                    { name: 'log_stats', desc: tr("统计各级别数量") },
-                    { name: 'log_watch', desc: tr("等待特定关键词出现") },
-                  ],
-                },
-                {
-                  title: tr("AI 分析"),
-                  icon: '🤖',
-                  color: 'violet',
-                  tools: [
-                    { name: 'ai_analyze', desc: tr("启动 AI 日志分析（非流式，等待完整结果）"), extra: tr("参数：source(realtime/file)、filter、customPrompt、timeoutMs") },
-                    { name: 'ai_get_result', desc: tr("获取最近一次 AI 分析结果（Markdown 格式）") },
-                    { name: 'ai_clear', desc: tr("清空 AI 分析结果和对话上下文") },
-                  ],
-                },
-              ].map((group) => (
-                <div key={group.title}>
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-sm">{group.icon}</span>
-                    <span className={`text-xs font-bold uppercase tracking-wide ${isDark ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{group.title}</span>
-                    <div className={`flex-1 h-px ${isDark ? 'bg-[#3E4145]' : 'bg-slate-200'}`} />
-                  </div>
-                  <div className="space-y-1.5">
-                    {group.tools.map((tool) => (
-                      <div
-                        key={tool.name}
-                        className={`flex flex-wrap items-start gap-3 px-3 py-2 rounded-lg ${isDark ? 'bg-slate-700/40' : 'bg-slate-50'}`}
-                      >
-                        <code className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-mono font-semibold ${isDark ? 'bg-cyan-500/20 text-cyan-300' : 'bg-cyan-100 text-cyan-700'}`}>
-                          {tool.name}
-                        </code>
-                        <div className="flex-1 min-w-0">
-                          <div className={`text-xs ${isDark ? 'text-[#E8EAED]' : 'text-slate-700'}`}>{tool.desc}</div>
-                          {tool.extra && (
-                            <div className={`text-[11px] mt-0.5 ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>{tool.extra}</div>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                ))}
-              </details>
-            </div>
-
-            {/* Footer */}
-            <div className={`flex items-center justify-between px-6 py-3 border-t ${isDark ? 'border-[#3E4145] bg-[#2A2C2F]' : 'border-slate-200 bg-slate-50'}`}>
-              <div className={`text-[11px] ${isDark ? 'text-[#80868B]' : 'text-slate-400'}`}>{tr("当前端口：")}<span className={`font-mono font-semibold ${isDark ? 'text-cyan-400' : 'text-cyan-600'}`}>{mcpPort}</span>
-              </div>
-              <button
-                onClick={() => setMcpHelpVisible(false)}
-                className={`px-4 py-1.5 text-xs rounded-lg transition-colors ${isDark ? 'bg-[#3E4145] hover:bg-slate-600 text-[#E8EAED]' : 'bg-slate-200 hover:bg-slate-300 text-slate-700'}`}
-              >{tr("关闭")}</button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* 日志诊断规则库弹窗 */}
       {detailEntry?.temporary && detailEntry.documentId === documentId && detailEntry.sourceIdentity === sourceIdentity && <LogEntryDetail
@@ -2190,7 +2081,7 @@ export default function LogAnalyzer({ theme }) {
         onRetry={refreshVipStatus} onReturn={returnFromMembership}
         showToast={message => { setNoteType('info'); setNote(message); }}
         onActivated={activateMembership} />}
-      <AiOutboundPreviewHost isDark={isDark} usageTarget={usageTarget} usagePlacement="inline" usageHidden={!aiPanelOpen} usageExpanded={viewPreferences.view.usageExpanded} onUsageExpandedChange={value => setViewField('usageExpanded', value)} />
+      <AiOutboundPreviewHost logScope={aiAnalyzing ? frozenScope : null} isDark={isDark} usageTarget={usageTarget} usagePlacement="inline" usageHidden={!aiPanelOpen} usageExpanded={viewPreferences.view.usageExpanded} onUsageExpandedChange={value => setViewField('usageExpanded', value)} />
     </div>
   );
 }

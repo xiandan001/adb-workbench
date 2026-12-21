@@ -1,10 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, FileSearch, LockKeyhole, RefreshCw, Send } from 'lucide-react';
 import { formatNumber, tr, useLocale } from '../shared/i18n';
-import { workspacePreviewFresh } from './AiWorkspaceState';
+import { workspaceMaterialInfo, workspacePreviewFresh } from './AiWorkspaceState';
 import AiWorkspaceEvidenceLines, { AiWorkspaceEvents } from './AiWorkspaceEvidenceLines';
 import { AiWorkspaceContext } from './AiWorkspaceControls';
 import AiWorkspaceHandoff from './AiWorkspaceHandoff';
+
+function batchedEvidenceBytes(entries) {
+  if (!entries.some(entry => entry.provenance?.origin === 'workspace-batches')) return null;
+  const encoder = new TextEncoder();
+  return entries.reduce((sum, entry) => sum + (workspaceMaterialInfo(entry)?.bytes ?? encoder.encode(entry.text || '').length), 0);
+}
 
 export function AiWorkspaceUsage({ usage, cached, theme }) {
   useLocale();
@@ -20,6 +26,11 @@ export function AiWorkspaceUsage({ usage, cached, theme }) {
 export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze, onRetry, retryRequested = false, retryLabel, compact = false, hideAction = false, theme, readOnly = false, highlight, onCitation }) {
   useLocale();
   const [expiredId, setExpiredId] = useState('');
+  const bytes = useMemo(() => batchedEvidenceBytes(preview.entries), [preview.entries]);
+  const count = formatNumber(preview.entries.length);
+  const summary = bytes >= 1024 ** 2
+    ? tr('{0} 份证据 · {1} MiB', { 0: count, 1: formatNumber(bytes / 1024 ** 2, { maximumFractionDigits: 2 }) })
+    : tr('{0} 份证据 · {1} KiB', { 0: count, 1: formatNumber((bytes ?? preview.bytes ?? 0) / 1024, { maximumFractionDigits: 1 }) });
   useEffect(() => {
     const expiresAt = typeof preview.expiresAt === 'string' ? Date.parse(preview.expiresAt) : preview.expiresAt;
     if (!Number.isFinite(expiresAt)) return;
@@ -35,13 +46,16 @@ export default function AiWorkspaceEvidence({ preview, busy, entitled, onAnalyze
       <div className="min-w-0 flex-1"><h3 className="text-sm font-semibold">{readOnly ? tr('报告中的冻结证据') : tr('发送内容预览')}</h3>
         <p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{readOnly ? tr('以下内容属于已完成报告，仅供核验，不恢复发送授权。') : tr('采集在本机完成。请在发送预览中核对以下问题、脱敏证据和接收方。')}</p>
       </div>
-      <span className={`shrink-0 text-xs ${theme.textMuted}`}>{tr('{0} 份证据 · {1} KiB', { 0: formatNumber(preview.entries.length), 1: formatNumber((preview.bytes || 0) / 1024, { maximumFractionDigits: 1 }) })}</span>
+      <span className={`shrink-0 text-xs ${theme.textMuted}`}>{summary}</span>
     </div>}
     <div className={compact ? 'space-y-3' : 'space-y-3 p-4'}>
       {!readOnly && !compact && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('本地证据已准备。完整消息只在最终发送确认中展示；未明确发送前不会联网。')}</p>}
       {preview.entries.some(entry => entry.source === 'serial' || entry.source === 'ip-control') && <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">{tr('完整 HEX 可能包含编码后的敏感信息；可读文本脱敏不代表 HEX 已脱敏，请在最终发送前核对。')}</p>}
-      {preview.truncated && <p className="flex items-start gap-2 text-xs leading-5 text-amber-600 dark:text-amber-400"><AlertTriangle size={15} className="mt-0.5 shrink-0" />{tr('部分证据已达到大小限制，AI 只能分析预览中保留的内容。')}</p>}
-      <details data-ai-preview-details open={readOnly} className="rounded-lg border border-slate-400/15 p-3"><summary className="cursor-pointer text-xs font-medium">{readOnly ? tr('报告中的冻结证据') : tr('查看本地证据（不会发送）')}{compact && <span className={`ml-2 font-normal ${theme.textMuted}`}>{tr('{0} 份证据 · {1} KiB', { 0: formatNumber(preview.entries.length), 1: formatNumber((preview.bytes || 0) / 1024, { maximumFractionDigits: 1 }) })}</span>}</summary><div className="mt-3 space-y-3">
+      {preview.handoff?.origin==='reproduction' && <p className="break-words text-xs">{preview.handoff.title}</p>}
+      {preview.truncated && <p className="flex items-start gap-2 text-xs leading-5 text-amber-600 dark:text-amber-400"><AlertTriangle size={15} className="mt-0.5 shrink-0" />{preview.handoff?.origin==='reproduction'
+        ? tr('部分材料仅有摘要、近期片段或采集缺口，请核对覆盖范围。')
+        : tr('部分证据已达到大小限制，AI 只能分析预览中保留的内容。')}</p>}
+      <details data-ai-preview-details open={readOnly} className="rounded-lg border border-slate-400/15 p-3"><summary className="cursor-pointer text-xs font-medium">{readOnly ? tr('报告中的冻结证据') : tr('查看本地证据（不会发送）')}{compact && <span className={`ml-2 font-normal ${theme.textMuted}`}>{summary}</span>}</summary><div className="mt-3 space-y-3">
       <div className={`rounded-lg border p-3 ${theme.input}`}><p className={`mb-1 text-xs ${theme.textMuted}`}>{tr('本次问题')}</p><p className="whitespace-pre-wrap break-words text-sm">{preview.question}</p></div>
       <AiWorkspaceContext context={preview.context} theme={theme} />
       {preview.handoff && <AiWorkspaceHandoff handoff={preview.handoff} theme={theme} />}

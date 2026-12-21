@@ -20,9 +20,22 @@ async function inspectStationReview({ stationId, stationSerialConfirmation, step
     serial = await getSerialConnection();
   }
   const result = require('./test-stations.cjs').inspectStationTargets({ station, needsDevice, deviceIds, needsSerial, serial, ports, confirmation: stationSerialConfirmation });
+  if (station.template && needsSerial) {
+    const {protocol,ruleVersion,readback}=station.template;
+    const serialSteps=steps.filter(serialStep);
+    const prefix=protocol==='xbh' ? 'lango-' : protocol+'-';
+    const mismatch=protocol!=='unknown' && serialSteps.some(step=>
+      !step.rs232CommandId?.startsWith(prefix) || step.rs232Readback && !step.rs232Readback.queryId?.startsWith(prefix));
+    if (ruleVersion!==1 || mismatch || (readback && serialSteps.some(step=>
+      !step.rs232Readback && require('./task-rs232.cjs').compileTaskCommand(step)?.requiresConfirmation))) {
+      result.issues.push({code:'TASK_STATION_PROTOCOL',section:'station'});
+    }
+  }
   if (steps.some(ipProtocol.ipStep) && !ipProtocol.stationMatches(station.ip, await getIpTarget())) result.issues.push({ code:'TASK_IP_STATION', section:'station' });
   const signature = createHash('sha256').update(JSON.stringify([station, result.signature])).digest('hex');
-  return { issues: result.issues, station: { id: station.id, revision: station.revision, name: station.name, targets: result.targets, signature } };
+  return { issues: result.issues, station: { id: station.id, revision: station.revision, name: station.name, targets: result.targets, signature,
+    ...(station.captureId && {captureId:station.captureId}),
+    ...(station.template && {template:station.template}), ...(station.board && {board:station.board}) } };
 }
 
 function inputField(step) {
@@ -64,6 +77,10 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
   const steps = Array.isArray(script?.steps) ? script.steps : [];
   const targets = Array.isArray(deviceIds) ? [...new Set(deviceIds)] : [];
   const issues = [], checked = { devices: 0, files: 0 };
+  if (steps.some(step=>step?.flow!=null)) {
+    try {require('./task-visual-flow.cjs').validateFlow(steps,script.mode);}
+    catch(error){issues.push({code:'TASK_FLOW_INVALID',section:'steps',stepIndex:error.stepIndex||0});}
+  }
   let rs232Commands = [];
   let ipCommands = [], ipTarget = null;
   if (steps.some(ipProtocol.ipStep)) {

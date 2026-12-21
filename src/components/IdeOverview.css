@@ -1,0 +1,23 @@
+.dev-overview .dev-group {min-width:0;display:grid;gap:8px}
+.dev-overview :is(h3,.ide-section-head),.dev-tiles article,.dev-start {display:flex;align-items:center;gap:9px}
+.dev-overview .ide-section-head,.dev-tiles article {justify-content:space-between}
+.dev-overview h3 {font-size:15px;font-weight:600}
+.dev-overview :is(h3 svg,.dev-start svg) {color:var(--accent)}
+.dev-overview svg {width:16px;height:16px;flex:none}
+.dev-overview.dev-home {margin-block:16px;padding:17px 20px;border-radius:14px;border:1px solid var(--line);background:var(--paper)}
+.dev-tiles {display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
+.dev-tiles article {padding:15px;border:1px solid var(--line);border-radius:13px;background:var(--wash,var(--soft))}
+.dev-tiles article > div,.dev-overview .dev-entry > span:first-child {flex:1;min-width:0;text-align:start}
+.dev-overview :is(small,strong) {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.dev-overview small {font-size:12px;color:var(--muted);margin-top:3px}
+.dev-overview .dev-tiles button {flex:none;color:var(--accent);background:var(--tint);font-weight:600}
+.dev-overview .dev-tiles button:hover {background:var(--accent);color:var(--paper)}
+.dev-start {padding:22px 18px;gap:16px;border-radius:14px;background:var(--tint);flex-wrap:wrap}
+.dev-start div {flex:1;min-width:180px}
+.dev-start small {white-space:normal}
+.dev-start svg {width:26px;height:26px}
+.dev-overview button.dev-entry {justify-content:flex-start;gap:12px;padding:9px 10px;min-width:0}
+.dev-entry span + span {font-size:12px;color:var(--accent);max-width:42%}
+.dev-entry > svg {color:var(--muted)}
+.ide-view > section.dev-overview {gap:24px}
+.dev-overview .dev-group + .dev-group {border-top:1px solid var(--line);padding-top:16px}

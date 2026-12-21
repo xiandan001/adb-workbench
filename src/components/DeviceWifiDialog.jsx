@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Info, LoaderCircle, Lock, RefreshCw, Search, Usb, Wifi, WifiOff, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
@@ -105,13 +105,13 @@ function DeviceWifiDialog({ deviceId, generation, deviceName, online, connection
     setConnectError('');
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current, previous = document.activeElement;
     dialog.showModal();
     closeRef.current?.focus({ preventScroll: true });
     return () => {
       dialog.close();
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      if (previous?.isConnected && !previous.disabled) previous.focus({ preventScroll: true });
     };
   }, []);
 
@@ -384,17 +384,17 @@ function DeviceWifiDialog({ deviceId, generation, deviceName, online, connection
         <section className="wifi-nearby" aria-labelledby={`${titleId}-networks`} aria-busy={listPending || pending === 'scan' || pending === 'status'}>
           <div className="wifi-nearby-header">
             <div><h3 id={`${titleId}-networks`}>{tr('附近网络')}</h3></div>
-            {writable && enabled ? <button type="button" className="wifi-utility-button" data-wifi-scan disabled={!!pending} onClick={scan}>
+            {writable && enabled ? <button type="button" className="wifi-utility-button wb-btn wb-compact" data-wifi-scan disabled={!!pending} onClick={scan}>
               {pending === 'scan' ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
               {pending === 'scan' ? tr('正在扫描…') : tr('扫描网络')}
             </button> : null}
-            {(online || connectionUnconfirmed) && (detailsOpen || unavailable || snapshot && !writable || settingsOpened || error === 'CONNECTION_UNCONFIRMED' || connectError === 'CONNECTION_UNCONFIRMED' || error === 'SWITCH_FAILED') && <button type="button" className="wifi-utility-button" disabled={!!pending} onClick={refreshStatus}>
+            {(online || connectionUnconfirmed) && (detailsOpen || unavailable || snapshot && !writable || settingsOpened || error === 'CONNECTION_UNCONFIRMED' || connectError === 'CONNECTION_UNCONFIRMED' || error === 'SWITCH_FAILED') && <button type="button" className="wifi-utility-button wb-btn wb-compact" disabled={!!pending} onClick={refreshStatus}>
               <RefreshCw size={15} aria-hidden="true" />{tr('刷新状态')}
             </button>}
           </div>
 
           {listError && <p role="status" className="wifi-feedback" data-tone="warning"><Info size={16} aria-hidden="true" />{wifiError(listError)}</p>}
-          {enabled && (sorted.length > 0 || networkQuery) && <div className="wifi-network-search">
+          {enabled && (sorted.length > 0 || networkQuery) && <div className="wifi-network-search wb-input-group">
             <Search size={16} aria-hidden="true" />
             <input type="search" data-wifi-search ref={searchRef} value={networkQuery} autoComplete="off" spellCheck={false}
               aria-label={tr('搜索 Wi-Fi 名称')} placeholder={tr('搜索 Wi-Fi 名称')} onChange={event => changeNetworkQuery(event.target.value)} />
@@ -454,7 +454,7 @@ function DeviceWifiDialog({ deviceId, generation, deviceName, online, connection
           {needsPassword && <div className="wifi-password">
             <label htmlFor={passwordId}>{tr('Wi-Fi 密码')}</label>
             <span className="wifi-password-box">
-              <input ref={passwordRef} id={passwordId} type={visiblePassword ? 'text' : 'password'} autoComplete="off"
+              <input className="wb-field" ref={passwordRef} id={passwordId} type={visiblePassword ? 'text' : 'password'} autoComplete="off"
                 required maxLength={128} spellCheck={false} autoCapitalize="none" disabled={!!pending}
                 aria-invalid={invalidPassword || undefined} aria-describedby={connectError ? passwordErrorId : undefined}
                 onInput={connectError ? () => setConnectError('') : undefined} />
@@ -470,10 +470,10 @@ function DeviceWifiDialog({ deviceId, generation, deviceName, online, connection
           <div className="wifi-connect-actions">
             {usesSaved && <p className="wifi-subtle">{tr('使用设备保存的配置，无需再输入密码。')}</p>}
             {needsPassword && <p className="wifi-subtle">{tr('密码不会保存在卓控台中。')}</p>}
-            {(showDeviceShortcut || pending === 'settings') && <button type="button" className="wifi-utility-button" onClick={openSettings} disabled={!!pending}>
+            {(showDeviceShortcut || pending === 'settings') && <button type="button" className="wifi-utility-button wb-btn wb-compact" onClick={openSettings} disabled={!!pending}>
               {pending === 'settings' && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{tr('在设备上连接')}
             </button>}
-            <button type="submit" ref={connectRef} className="wifi-connect-button" disabled={!!pending}>
+            <button type="submit" ref={connectRef} className="wifi-connect-button wb-btn wb-primary" disabled={!!pending}>
               {pending === 'connect' ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Wifi size={16} aria-hidden="true" />}
               {pending === 'connect' ? tr('正在连接…') : tr('连接')}
             </button>

@@ -1,0 +1,91 @@
+{
+  "api": 2,
+  "pluginId": "local.example.android-health",
+  "name": "Android 日志速查",
+  "publisher": "本机示例",
+  "version": "1.0.0",
+  "requires": {
+    "min": "5.0.17",
+    "max": "6.99.99"
+  },
+  "permissions": [
+    "input:text",
+    "output:report",
+    "navigate:perfetto"
+  ],
+  "actions": [
+    {
+      "kind": "diagnose",
+      "title": "排查崩溃与卡顿",
+      "description": "查找崩溃、无响应及连续丢帧记录，跳过标为模拟的行。",
+      "rules": [
+        {
+          "label": "崩溃与无响应",
+          "severity": "error",
+          "any": [
+            "FATAL EXCEPTION",
+            "ANR in",
+            "Fatal signal"
+          ],
+          "exclude": [
+            "[mock]"
+          ],
+          "suggestion": "核对崩溃进程和原始堆栈。"
+        },
+        {
+          "label": "重复丢帧",
+          "severity": "warning",
+          "all": [
+            "Skipped",
+            "frames"
+          ],
+          "minimum": 2,
+          "exclude": [
+            "[mock]"
+          ],
+          "suggestion": "用 Perfetto 复核主线程调度。"
+        }
+      ]
+    },
+    {
+      "kind": "report",
+      "title": "生成稳定性简报",
+      "description": "按症状汇总选中日志中的直接证据。",
+      "sections": [
+        "counts",
+        "observations",
+        "recommendations"
+      ],
+      "rules": [
+        {
+          "label": "崩溃",
+          "severity": "error",
+          "any": [
+            "FATAL EXCEPTION",
+            "Fatal signal"
+          ],
+          "exclude": [
+            "[mock]"
+          ],
+          "suggestion": "按出现顺序检查首次异常。"
+        },
+        {
+          "label": "无响应",
+          "severity": "warning",
+          "any": [
+            "ANR in"
+          ],
+          "exclude": [
+            "[mock]"
+          ],
+          "suggestion": "检查阻塞时段和进程状态。"
+        }
+      ]
+    },
+    {
+      "kind": "navigate",
+      "title": "打开 Perfetto",
+      "page": "perfetto"
+    }
+  ]
+}

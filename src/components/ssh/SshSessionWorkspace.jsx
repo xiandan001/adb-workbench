@@ -8,6 +8,7 @@ import SshSplitPanels from './SshSplitPanels';
 import { workspacePanes } from '../../shared/sshWorkspaceView';
 import { MAX_SSH_DOCUMENTS, sshResult } from '../../shared/sshWorkspace';
 import { confirmAppMessage } from '../../shared/appMessageDialog';
+import { backupDocument,optIn } from '../../shared/deskRecovery.js';
 
 const EMPTY_VIEW = { documents: [], activeDocumentId: '', activeTerminalId: '', directory: '' };
 function VisitedTerminal({ active, ...props }) {
@@ -29,6 +30,23 @@ function SshSessionWorkspace({ session, view = EMPTY_VIEW, active, layout, onCom
   useEffect(() => { stateRef.current = view; }, [view]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const directoryChanged = useCallback((path, revision) => onAction({ type: 'directory', sessionId: session.id, path, revision }), [onAction, session.id]);
+  const pendingDraft=useRef(new Map());
+  useEffect(()=>{
+    const jobs=pendingDraft.current;
+    return ()=>{for(const job of jobs.values()){clearTimeout(job.timer);job.flush();}jobs.clear();};
+  },[]);
+  const editFile=(documentId,text)=>{
+    onAction({type:'edit-document',sessionId:session.id,documentId,text});
+    if(!optIn())return;
+    const jobs=pendingDraft.current;
+    clearTimeout(jobs.get(documentId)?.timer);
+    const flush=()=>{
+      jobs.delete(documentId);
+      const doc=stateRef.current.documents.find(item=>item.documentId===documentId);
+      if(doc)backupDocument(session,{...doc,draft:text});
+    };
+    jobs.set(documentId,{flush,timer:setTimeout(flush,550)});
+  };
   const panes = workspacePanes(view, focused, filesOpen);
   const closeToken = useCallback(async documentId => { try { await window.electronAPI.sshCloseDocument({ sessionId: session.id, documentId }); } catch { /* Session disposal already releases its tokens. */ } }, [session.id]);
   const openFile = useCallback(async (path, replace = false) => {
@@ -57,6 +75,7 @@ function SshSessionWorkspace({ session, view = EMPTY_VIEW, active, layout, onCom
     onAction({ type: 'save-started', sessionId: session.id, documentId: document.documentId, text });
     try {
       const result = sshResult(await window.electronAPI.sshSaveDocument({ sessionId: session.id, documentId: document.documentId, revision: document.revision, text }));
+      backupDocument(session,document,'saved');
       if (alive.current) { onAction({ type: 'save-succeeded', sessionId: session.id, documentId: document.documentId, revision: result.revision, text }); showToast?.(tr("已保存到 {0}：{1}", { 0: session.name, 1: document.path })); }
     } catch (failure) { if (alive.current) onAction({ type: 'save-failed', sessionId: session.id, documentId: document.documentId, error: failure.message, code: failure.code }); }
     finally { saving.current.delete(document.documentId); }
@@ -88,7 +107,8 @@ function SshSessionWorkspace({ session, view = EMPTY_VIEW, active, layout, onCom
     onSelect={terminalId => onAction({ type:'select-terminal',sessionId:session.id,terminalId })} onAction={terminalAction}>
     <div className="min-h-0 flex-1 p-2">
       {(session.terminals || []).map(item => <div key={item.id} data-ssh-pty={item.id} hidden={selectedTerminal?.id !== item.id} className="h-full min-h-0">
-        <Terminal session={session} terminal={item} historyRevision={historyRevision} onNewTerminal={newTerminal}
+        <Terminal key={JSON.stringify([session.profileId, session.host, session.port, session.username])}
+          session={session} terminal={item} historyRevision={historyRevision} onNewTerminal={newTerminal}
           active={active && panes.terminal && selectedTerminal?.id === item.id} theme={theme} isDark={isDark} showToast={showToast} />
       </div>)}
       {!session.terminals?.length && <p className={`p-5 text-center text-xs ${theme.textMuted}`}>{tr("暂无终端，点击 + 新建。文件区仍可使用。")}</p>}
@@ -103,7 +123,7 @@ function SshSessionWorkspace({ session, view = EMPTY_VIEW, active, layout, onCom
           onPath={directoryChanged} onOpen={openFile} onMoved={moved} onDeleted={deleted} refreshKey={fileRevision} theme={theme} showToast={showToast} />}
         top={<SshEditorTabs active={active && panes.editor} session={session} documents={view.documents} activeDocumentId={view.activeDocumentId}
           onSelect={documentId => onAction({ type:'select-document',sessionId:session.id,documentId })}
-          onEdit={(documentId,text) => onAction({ type:'edit-document',sessionId:session.id,documentId,text })}
+          onEdit={editFile}
           onSave={saveFile} onClose={closeFile} onReload={reload} loading={loading} theme={theme} showToast={showToast} />}
         bottom={terminalPane} />
     </div>

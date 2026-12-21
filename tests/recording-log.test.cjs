@@ -36,6 +36,19 @@ test('Harmony recording/reproduction logs use a separately owned HiLog stream an
   assert.match(await fs.readFile(result.path, 'utf8'), /A03200/); assert.equal(result.error, '');
 });
 
+test('Harmony manual capture pins the verified reference without falling back to ADB',async t=>{
+  const h=await fixture(t),deviceRef={id:'hdc:fixture',generation:3,transport:'hdc'};
+  const capture=await startRecordingLog({deviceId:deviceRef.id,deviceRef,videoPath:h.videoPath},{
+    spawnAdb:()=>assert.fail('Unexpected ADB'),
+    spawnHiLog:(id,options)=>{
+      assert.equal(id,deviceRef.id);
+      assert.deepEqual(options,{maxLines:1,deviceRef});
+      return h.child;
+    },
+  });
+  await capture.stop();
+});
+
 test('WebM associated logs keep the same directory and stem without widening path or format input', async t => {
   const h = await fixture(t), videoPath = h.videoPath.replace(/\.mp4$/, '.webm');
   const capture = await startRecordingLog({ deviceId: 'hdc:fixture', videoPath }, { spawnHiLog: () => h.child });

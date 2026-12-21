@@ -121,8 +121,8 @@ export default function Rs232ProtocolPanel({ theme, isDark, onClose, onUse, repl
   const categoryLabel = value => getProtocolCategoryLabel(value, locale);
   const filtered = commands.filter(command => (!category || command.category === category) &&
     [command.name, getProtocolDisplayName(command, locale), command.category, command.template].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const field = `min-w-0 rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${theme.input}`;
-  const button = `inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:opacity-40 ${theme.button.secondary}`;
+  const field = 'wb-field min-w-0';
+  const button = 'wb-btn';
   const cancelPanelFocus = useCallback(() => { focusNonce.current++; pendingFocus.current = 0; }, []);
   const requestPanelFocus = useCallback(() => { pendingFocus.current = ++focusNonce.current; }, []);
   useEffect(() => { alive.current = true; const node = dialog.current, previous = document.activeElement; node.showModal(); return () => { alive.current = false; node.close(); if (returnFocus.current && previous?.isConnected) previous.focus({ preventScroll: true }); }; }, []);
@@ -199,20 +199,20 @@ export default function Rs232ProtocolPanel({ theme, isDark, onClose, onUse, repl
   };
   return <dialog ref={dialog} aria-labelledby="rs232-protocol-title" onKeyDown={trapAppMessageFocus} onCancel={event => { event.preventDefault(); void close(); }}
     className={`m-auto max-h-[90vh] w-[min(70rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border p-0 shadow-2xl open:flex backdrop:bg-black/60 ${theme.card} ${theme.text}`}>
-    <header className="flex shrink-0 items-start gap-3 border-b border-slate-400/20 px-5 py-4"><span className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-500"><Code2 size={22} /></span><div className="min-w-0 flex-1"><h2 id="rs232-protocol-title" className="text-base font-semibold">{tr('RS232 协议面板')}</h2>{editorDirty && <p className="mt-1 text-xs text-amber-500">{tr('有未保存更改')}</p>}<p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{tr('选择功能、填写参数、生成 HEX。填入发送区后仍需手动发送。')}</p></div><button type="button" disabled={busy} onClick={close} aria-label={tr('关闭协议面板')} className="rounded-lg p-2"><X size={18} /></button></header>
+    <header className="flex shrink-0 items-start gap-3 border-b border-slate-400/20 px-5 py-4"><span className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-500"><Code2 size={22} /></span><div className="min-w-0 flex-1"><h2 id="rs232-protocol-title" className="text-base font-semibold">{tr('RS232 协议面板')}</h2>{editorDirty && <p className="mt-1 text-xs text-amber-500">{tr('有未保存更改')}</p>}<p className={`mt-1 text-xs leading-5 ${theme.textMuted}`}>{tr('选择功能、填写参数、生成 HEX。填入发送区后仍需手动发送。')}</p></div><button type="button" disabled={busy} onClick={close} aria-label={tr('关闭协议面板')} className="wb-icon-btn wb-ghost"><X size={18} /></button></header>
     <div className="min-h-0 flex-1 overflow-y-auto p-4">
       <p className={`mb-3 text-[11px] leading-5 ${theme.textMuted}`}>{tr('按当前连接方案记住功能和安全数值参数；ASCII、自定义和待核对参数仅本次有效，不会自动发送。')}</p>
       {(persistenceError || error || memory.error) && <div role="alert" className="mb-3 break-words rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-500">{persistenceError || error || memory.error}</div>}
       <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(16rem,0.9fr)_minmax(0,1.2fr)]">
         <section className="min-w-0 space-y-3" aria-label={tr('协议功能列表')}>
-          <div className={`relative flex items-center gap-2 focus-within:ring-2 focus-within:ring-emerald-500 ${field}`}>
-            <Search size={15} aria-hidden="true" className="shrink-0 opacity-60" />
+          <div className="relative">
+            <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 opacity-60" />
             <input ref={searchInput} aria-label={tr('搜索协议功能')} disabled={busy} value={query} maxLength={SEARCH_LIMIT}
               onChange={event => changeSearch(event.target.value)} placeholder={tr('搜索功能名称或指令码')}
-              className="w-full min-w-0 bg-transparent pr-7 text-xs outline-none" />
+              className={`${field} w-full pl-9 pr-10`} />
             {query && <button type="button" aria-label={tr('清空搜索')} title={tr('清空搜索')} disabled={busy}
               onClick={() => { if (!lock.current && !editorSavingRef.current) { changeSearch(''); searchInput.current?.focus({ preventScroll: true }); } }}
-              className={`absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-md hover:bg-slate-400/15 focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-40 ${theme.textMuted}`}>
+              className="wb-icon-btn wb-compact wb-ghost absolute top-1/2 right-1 -translate-y-1/2">
               <X size={15} aria-hidden="true" />
             </button>}
           </div>
@@ -232,7 +232,7 @@ export default function Rs232ProtocolPanel({ theme, isDark, onClose, onUse, repl
         </section>
         <div className={`min-w-0 rounded-xl border border-slate-400/20 p-4 ${isDark ? 'bg-[#202124]/50' : 'bg-slate-50/60'}`}>
           {editor ? <Rs232ProtocolCommandEditor key={editor.id} initial={editor} protocol={builtinProtocolCommand(editor.id)?.protocol} theme={theme} isDark={isDark} categoryOptions={categories.map(value => ({ value, label: categoryLabel(value) }))} onSave={save} onCancel={cancelEditor} onDirtyChange={dirty} onSavingChange={saving} replySamples={replySamples} replyCheckEnabled={Array.isArray(replySamples)} /> : selected ? <section className="min-w-0 space-y-4" aria-label={tr('协议命令详情')}>
-            <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className={`text-xs ${theme.textMuted}`}>{categoryLabel(selected.category)}</p><h3 data-protocol-command-title tabIndex={-1} className="mt-1 break-words text-lg font-semibold">{getProtocolDisplayName(selected, locale)}</h3></div><div className="flex flex-wrap gap-1"><button type="button" disabled={busy} onClick={() => edit(selected)} className={button}><Pencil size={13} />{tr('编辑')}</button><button type="button" disabled={busy} onClick={remove} className={button}><Trash2 size={13} />{tr('删除')}</button>{selected.builtin && selected.modified && <button type="button" disabled={busy} onClick={() => restore(selected.id)} className={button}><RotateCcw size={13} />{tr('恢复内置原样')}</button>}</div></div>
+            <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className={`text-xs ${theme.textMuted}`}>{categoryLabel(selected.category)}</p><h3 data-protocol-command-title tabIndex={-1} className="mt-1 break-words text-lg font-semibold">{getProtocolDisplayName(selected, locale)}</h3></div><div className="wb-actions wb-compact"><button type="button" disabled={busy} onClick={() => edit(selected)} className={button}><Pencil size={13} />{tr('编辑')}</button><button type="button" disabled={busy} onClick={remove} className="wb-btn wb-danger"><Trash2 size={13} />{tr('删除')}</button>{selected.builtin && selected.modified && <button type="button" disabled={busy} onClick={() => restore(selected.id)} className={button}><RotateCcw size={13} />{tr('恢复内置原样')}</button>}</div></div>
             {selected.modified && selected.reviewed && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('人工确认仅代表模板已核对，未验证当前设备或固件。')}</p>}
             {Array.isArray(replySamples) && selected.replyCheck && <p className="inline-flex rounded-md bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-300">{tr('已配置回包校验')}</p>}
             {selectedCoverage && <details className={`rounded-lg border border-slate-400/20 px-3 py-2 text-xs ${theme.textMuted}`}>
@@ -277,6 +277,6 @@ export default function Rs232ProtocolPanel({ theme, isDark, onClose, onUse, repl
         </div>
       </div>
     </div>
-    <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-400/20 px-5 py-3"><span className={`mr-auto text-xs ${theme.textMuted}`}>{tr('仅填入发送区，不会自动发送。')}</span><button type="button" disabled={busy} onClick={resetMemory} className={button}>{tr('清除操作记忆')}</button><button type="button" disabled={busy} onClick={close} className={button}>{tr('关闭')}</button>{!editor && <button type="button" disabled={!preview.frame || busy} onClick={use} className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}><ArrowDownToLine size={15} />{using ? tr('正在填入…') : tr('填入发送区')}</button>}</footer>
+    <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-400/20 px-5 py-3"><span className={`mr-auto text-xs ${theme.textMuted}`}>{tr('仅填入发送区，不会自动发送。')}</span><button type="button" disabled={busy} onClick={resetMemory} className={button}>{tr('清除操作记忆')}</button><button type="button" disabled={busy} onClick={close} className={button}>{tr('关闭')}</button>{!editor && <button type="button" disabled={!preview.frame || busy} onClick={use} className="wb-btn wb-primary"><ArrowDownToLine size={15} />{using ? tr('正在填入…') : tr('填入发送区')}</button>}</footer>
   </dialog>;
 }

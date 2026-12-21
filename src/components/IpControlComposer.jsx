@@ -16,8 +16,8 @@ export default function IpControlComposer({ theme, isDark, showToast, mode, send
   if (!active && protocolOpen) setProtocolOpen(false);
   const input = useRef(null), validation = useMemo(() => inspectHex(draft, mode), [draft, mode]);
   const compact = useMemo(() => validation.code ? '' : draft.replace(/[ \t\r\n]/g, '').toUpperCase(), [draft, validation.code]);
-  const field = `w-full min-w-0 rounded-lg border px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-emerald-500 ${theme.input}`;
-  const button = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
+  const field = 'wb-field w-full min-w-0';
+  const button = 'wb-btn wb-compact';
   function fill(hex) {
     if (!active || inspectHex(hex).code) return false;
     setDraft(hex); setProtocolOpen(false); showToast?.(tr('已填入发送区，尚未发送'));
@@ -46,12 +46,12 @@ export default function IpControlComposer({ theme, isDark, showToast, mode, send
       </details>
     </div>
     <p className={`text-xs ${theme.textMuted}`}>{sending || canSend ? tr('写入成功不代表设备已执行或回应。') : sendBlockedReason || ipControlError('NOT_CONNECTED')}</p>
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="wb-actions">
       <button type="button" onClick={() => setProtocolOpen(true)} className={button}><Code2 size={15} />{tr('RS232 协议面板')}</button>
     </div>
-    <div data-serial-send-actions className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-400/15 pt-2.5">
+    <div data-serial-send-actions className="wb-actions justify-between border-t border-slate-400/15 pt-2.5">
       <button type="button" className={button} aria-expanded={commandsOpen} aria-controls={commandsOpen ? toolsId : undefined} onClick={() => setCommandsOpen(previous => !previous)}><Star size={14} />{tr('命令工具')}<ChevronDown size={13} className={commandsOpen ? 'rotate-180' : ''} /></button>
-      <button type="button" aria-label={tr('发送')} disabled={!active || !canSend || sending || Boolean(validation.code)} onClick={submit} className={`ml-auto inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.primary}`}><Send size={14}/>{sending ? tr('写入中…') : tr('发送')}<span aria-hidden="true" className="hidden text-[10px] opacity-75 sm:inline">Ctrl+Enter</span></button>
+      <button type="button" aria-label={tr('发送')} disabled={!active || !canSend || sending || Boolean(validation.code)} onClick={submit} className="wb-btn wb-primary ml-auto"><Send size={14}/>{sending ? tr('写入中…') : tr('发送')}<span aria-hidden="true" className="hidden text-[10px] opacity-75 sm:inline">Ctrl+Enter</span></button>
     </div>
     {compact && <details aria-label={tr('实际发送字节预览')} className={`rounded-lg border border-slate-400/20 px-3 py-2 text-xs ${theme.textMuted}`}>
       <summary className="cursor-pointer font-medium">{tr('查看实际发送字节')}</summary>

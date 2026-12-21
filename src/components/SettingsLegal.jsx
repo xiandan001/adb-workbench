@@ -49,8 +49,8 @@ function LicenseReader({ doc, theme, onClose }) {
         <p className={`text-xs ${theme.textMuted}`}>{subtitle}</p>
       </div>
       <button type="button" data-license-close aria-label={tr('关闭')} onClick={dismiss}
-        className={`grid size-9 shrink-0 place-items-center rounded-lg focus-visible:outline-2 focus-visible:outline-emerald-500 ${theme.button.secondary}`}>
-        <X size={17} aria-hidden="true" />
+        className="wb-icon-btn wb-ghost">
+        <X size={16} aria-hidden="true" />
       </button>
     </header>
     <div className="flex min-h-0 flex-col p-4 sm:p-5">
@@ -105,7 +105,7 @@ export default function SettingsLegal({ theme }) {
   const data = [
     { icon: FileText, label: tr('应用日志'), text: tr('记录卓控台的运行状态和错误，仅保存到本机，不会自动上传。') },
     { icon: Bot, label: tr('内置 AI'), text: tr('内置 AI 的请求内容会在发送前展示，确认后才会发送。') },
-    { icon: MessageSquare, label: tr('反馈问题'), text: tr('提交前可以查看报告预览；确认提交后，报告将发布到公开 GitHub 仓库。') },
+    { icon: MessageSquare, label: tr('反馈问题'), text: tr('提交前可预览报告，确认后才会发送。') },
   ];
   return <div className="space-y-4">
     <section className={card}>

@@ -80,6 +80,15 @@ function register(ipcMain) {
     const deviceId = normalizeDeviceId(args?.deviceId);
     const packageName = normalizePackageName(args?.packageName);
     if (!deviceId || !packageName) return { ok: false, error: 'device_or_package_required' };
+    if (args.binding) {
+      try {
+        const deviceRef = resolveDeviceRef(deviceId, {deviceRef:args.binding,requireBinding:true});
+        const assertCurrent = () => resolveDeviceRef(deviceId, { deviceRef, requireBinding:true });
+        const result = await launchPackage(deviceId, packageName, {deviceRef, assertCurrent});
+        assertCurrent();
+        return result;
+      } catch (error) { return {ok:false, error:error.message}; }
+    }
     return launchPackage(deviceId, packageName, { abilityName: args?.abilityName, moduleName: args?.moduleName });
   });
 
@@ -282,7 +291,7 @@ function adbMutationResult(res) {
 
 async function launchPackage(deviceId, packageName, options = {}) {
   if (isHarmonyDevice(deviceId)) return harmonyApps.launchPackage(deviceId, packageName, options);
-  return adbMutationResult(await runAdb(['-s', deviceId, 'shell', 'monkey', '-p', packageName, '-c', 'android.intent.category.LAUNCHER', '1'], DEFAULT_TIMEOUT_MS));
+  return adbMutationResult(await runRuntimeAdb(['-s', deviceId, 'shell', 'monkey', '-p', packageName, '-c', 'android.intent.category.LAUNCHER', '1'], {timeoutMs:DEFAULT_TIMEOUT_MS, deviceRef:options.deviceRef}));
 }
 
 async function installPackage(deviceId, localPath, options = {}) {

@@ -26,6 +26,31 @@ function style(window) {
   const value = handle.length >= 8 ? handle.readBigUInt64LE().toString() : String(handle.readUInt32LE());
   return JSON.parse(cp.execFileSync(native, ['--style', value], { encoding: 'utf8', windowsHide: true, timeout: 5000 }));
 }
+async function verifyFrame() {
+  const bridge = require('../build/generated/main-caption/veylo-main-caption.node');
+  const win = new BrowserWindow({ show: false, skipTaskbar: true, titleBarStyle: 'hidden',
+    autoHideMenuBar: true, width: 720, height: 460, backgroundColor: '#181818' });
+  try {
+    const handle = win.getNativeWindowHandle();
+    bridge.installWindowCorners(handle);
+    bridge.setFrameTone(handle, true);
+    await win.loadURL('data:text/html,<body style="background:%23181818">');
+    const frames = {};
+    for (const [phase, action] of [
+      ['normal', () => win.showInactive()], ['resized', () => win.setSize(800, 520)],
+      ['maximized', () => win.maximize()], ['restored', () => win.unmaximize()],
+    ]) {
+      action();
+      await sleep(250);
+      const current = frames[phase] = style(win);
+      if (phase !== 'maximized' && current.resizeInset > current.border) {
+        assert.ok(current.visibleEdges.every(px => px <= current.border),
+          phase + ': the entire invisible resize frame must not be painted: ' + JSON.stringify(current));
+      }
+    }
+    return frames;
+  } finally { win.destroy(); }
+}
 async function snapshot(window) { return window.webContents.executeJavaScript('snapshot()'); }
 async function capture(window, name) {
   const image = await window.webContents.capturePage();
@@ -89,6 +114,8 @@ app.whenReady().then(async () => {
       report.scenarios.push(await scenario(false, opacity, true));
       fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
     }
+    report.frame = await verifyFrame();
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
     app.exit(0);
   } catch (error) { report.error = error.stack; fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n'); app.exit(1); }
 });

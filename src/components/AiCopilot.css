@@ -1,0 +1,12 @@
+.ai-copilot {
+  right:12px;top:48px;bottom:12px;width:min(390px,calc(100vw - 24px));
+}
+.workbench-main :where(pre,code,p,td,[role="log"],[data-ai-turn]),
+.ai-copilot .ai-chat-stream {
+  user-select:text;
+}
+@media(min-width:1200px) {
+  body:has([data-ai-copilot][data-pin="true"]) .workbench-main {
+    margin-right:402px;
+  }
+}

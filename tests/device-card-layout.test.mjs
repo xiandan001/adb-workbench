@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { connectionTarget } from '../src/shared/deviceDiscovery.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -186,7 +187,7 @@ test('real terminal layout transitions preserve draft, output, font size and a r
   const compiled = await transformWithOxc(source, 'DeviceCard.jsx', { jsx: { runtime: 'classic' } });
   const cells = [], calls = [], body = {}; let cursor = 0, release;
   const store = createDeviceWorkingStore({ storage: { getItem: () => null }, schedule: () => 1, cancel() {} });
-  const sandbox = { tr, useLocale() {}, useEffect() {}, useLayoutEffect() {}, useCallback: callback => callback, DEVICE_WORKING_LIMITS, visibleDeviceTerminalOutput, deviceWorkingErrorMessage,
+  const sandbox = { tr, connectionTarget, useLocale() {}, useEffect() {}, useLayoutEffect() {}, useCallback: callback => callback, DEVICE_WORKING_LIMITS, visibleDeviceTerminalOutput, deviceWorkingErrorMessage,
     useDeviceWorkingState(deviceId) { return { state: store.getSnapshot(deviceId),
       set(key, value, options) { return store.update(deviceId, current => ({ [key]: structuredClone(typeof value === 'function' ? value(current[key]) : value) }), options); },
       beginExecution: () => store.beginExecution(deviceId), retrySave: () => store.flush() }; },
@@ -260,12 +261,26 @@ test('real terminal layout transitions preserve draft, output, font size and a r
   assert.equal(find(tree, node => cssClass(node, 'device-card')).props['data-density'], 'full');
   assert.equal(walk(tree, node => node.type === 'button' && text(node) === tr('更多工具')).length, 0);
   assert.ok(find(tree, node => node.props.label === tr('设备日志')));
+  props.device = { ...props.device, generation:2, previousChannel:{endpoint:id, generation:1} };
+  tree = draw();
+  const actions = () => find(tree,node => node.type === sandbox.DeviceNavigationControls).props;
+  assert.equal(actions().isOnline,true);
+  assert.equal(actions().binding.generation,2);
+  assert.doesNotMatch(text(tree),/重新绑定|连接编号已更换|正在核验设备身份/);
+  cells.length=0;
+  tree=draw();
+  assert.equal(actions().isOnline,true,'changing pages does not ask twice about the same binding');
+  props.device = {...props.device,generation:3};
+  tree=draw();
+  assert.equal(actions().isOnline,true);
+  assert.equal(actions().binding.generation,3);
+  assert.equal(calls.length,2,'new targets never replay an existing command');
 });
 
 test('the dedicated firmware page stays available after removing the device-card shortcut', () => {
   const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
   const sidebar = read('WorkbenchSidebar.jsx');
-  assert.match(app, /<FirmwareWorkspace theme=\{t\} active=\{activeTab === 'firmware'\} \/>/);
+  assert.match(app, /<FirmwareWorkspace theme=\{t\} active=\{\(activeTab === 'firmware' \|\| sideFor\('firmware'\) !== null\)\} entryDevice=\{firmwareDrop\}\s+suggestedBoard=\{channelCards\.find\(row=>row\.id===activeDeviceId&&row\.status==='device'&&row\.platform==='android'\)\?\.model\}\s*\/>/);
   assert.match(app, /onNavigate=\{navigateSidebar\}/);
   assert.match(app, /if \(destination === 'firmware'\) \{ openFirmware\(\); return; \}/);
   assert.match(sidebar, /\['firmware', HardDriveDownload, \(\) => tr\('固件刷机'\)\]/);

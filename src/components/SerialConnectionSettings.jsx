@@ -16,8 +16,7 @@ export default function SerialConnectionSettings({ theme, isDark, ports, selecte
   const connecting = status === 'connecting' || connectingRequest;
   const disconnecting = status === 'disconnecting' || cancelling;
   const busy = pending || connecting || disconnecting;
-  const field = `min-h-10 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 ${theme.input}`;
-  const button = `inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 ${theme.button.secondary}`;
+  const field = 'wb-field w-full';
   const options = ports.map(port => ({ value: port.path, label: `${port.path}${port.friendlyName || port.manufacturer ? ` · ${port.friendlyName || port.manufacturer}` : ''}` }));
   if (selectedPath && !options.some(option => option.value === selectedPath)) options.unshift({ value: selectedPath, label: tr("{0} · 当前未发现", { 0: selectedPath }), disabled: true });
   const customValid = /^\d+$/.test(customValue) && Number(customValue) >= 1 && Number(customValue) <= 4000000;
@@ -30,16 +29,16 @@ export default function SerialConnectionSettings({ theme, isDark, ports, selecte
     <div className="flex min-w-0 flex-wrap items-end gap-2">
       <div className="flex min-w-0 flex-1 basis-56 items-end gap-2">
         <div className="min-w-0 flex-1 space-y-1 text-xs"><label htmlFor={`${id}-port`}>{tr("串口")}</label><SelectMenu id={`${id}-port`} isDark={isDark} value={selectedPath} onChange={onSelectPath} disabled={locked} options={options} placeholder={tr("请选择串口")} emptyText={tr("未发现串口，请连接串口线并检查驱动")} /></div>
-        <button type="button" aria-label={tr("刷新串口列表")} title={tr("刷新串口列表")} disabled={refreshing} onClick={onRefresh} className={`${button} min-h-10`}><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /></button>
+        <button type="button" aria-label={tr("刷新串口列表")} title={tr("刷新串口列表")} disabled={refreshing} onClick={onRefresh} className="wb-icon-btn"><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /></button>
       </div>
       <div className="w-32 space-y-1 text-xs"><label htmlFor={`${id}-baud`}>{tr("波特率")}</label><SelectMenu id={`${id}-baud`} isDark={isDark} disabled={locked} value={customBaud ? 'custom' : config.baudRate} options={[...BAUD_RATES.map(rate => ({ value: rate, label: String(rate) })), { value: 'custom', label: tr("自定义") }]} onChange={value => { setCustomBaud(value === 'custom'); if (value !== 'custom') setFraming('baudRate', value); else setCustomValue(String(config.baudRate)); }} /></div>
       {customBaud && <label className="w-32 space-y-1 text-xs">{tr("自定义波特率")}<input aria-label={tr("自定义波特率")} type="number" min="1" max="4000000" step="1" disabled={locked} value={customValue} onChange={event => { const value = event.target.value; setCustomValue(value); if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 4000000) setFraming('baudRate', Number(value)); }} className={field} /></label>}
       <button type="button" onClick={connected || connecting || disconnecting ? onDisconnect : onConnect} disabled={connectDisabled}
-        className={`inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 ${connected || connecting || disconnecting ? theme.button.secondary : theme.button.primary}`}>
+        className={connected || connecting || disconnecting ? 'wb-btn' : 'wb-btn wb-primary'}>
         {disconnecting || (!connecting && pending) ? <Loader2 size={15} className="animate-spin" /> : connected || connecting ? <Unplug size={15} /> : <Plug size={15} />}
         {disconnecting ? tr("断开中…") : connecting ? tr("取消连接") : connected ? tr("断开串口") : tr("连接串口")}
       </button>
-      {status === 'error' && <button type="button" disabled={Boolean(pending)} onClick={onDisconnect} className={button}><Unplug size={14} />{tr("重试释放端口")}</button>}
+      {status === 'error' && <button type="button" disabled={Boolean(pending)} onClick={onDisconnect} className="wb-btn"><Unplug size={14} />{tr("重试释放端口")}</button>}
     </div>
     <div className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 text-xs ${theme.textMuted}`}>
       <span role="status" className="mr-auto inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 break-words"
@@ -52,12 +51,12 @@ export default function SerialConnectionSettings({ theme, isDark, ports, selecte
       </span>
       {connectionActions}
       <button type="button" aria-expanded={advanced} aria-controls={`${id}-advanced`} onClick={() => onAdvanced(!advanced)}
-        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-emerald-500 ${theme.button.secondary}`}><SlidersHorizontal size={13} aria-hidden="true" />{tr("高级连接参数")}<ChevronDown size={12} className={advanced ? 'rotate-180' : ''} aria-hidden="true" /></button>
+        className="wb-btn wb-compact"><SlidersHorizontal size={13} aria-hidden="true" />{tr("高级连接参数")}<ChevronDown size={12} className={advanced ? 'rotate-180' : ''} aria-hidden="true" /></button>
       {schemeControls}
     </div>
     {customBaud && !customValid && <p role="alert" className="text-xs text-amber-500">{tr("请输入 1–4000000 的整数波特率，实际支持范围取决于驱动。")}</p>}
     {advanced && <div id={`${id}-advanced`} className="space-y-3 rounded-lg border border-slate-400/20 p-3">
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3">
         {setting('dataBits', tr("数据位"), [5, 6, 7, 8].map(value => ({ value, label: String(value) })))}
         {setting('stopBits', tr("停止位"), [1, 1.5, 2].map(value => ({ value, label: String(value) })))}
         {setting('parity', tr("校验位"), [{ value: 'none', label: tr("无校验") }, { value: 'even', label: tr("偶校验") }, { value: 'odd', label: tr("奇校验") }, { value: 'mark', label: tr("标记校验") }, { value: 'space', label: tr("空格校验") }])}

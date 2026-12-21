@@ -35,6 +35,16 @@ test('completed reports survive edits while current send authorization is invali
   assert.equal(edited.reportView.report.preview.question, 'before');
 });
 
+test('only the current view inherits a paused stream, not the saved turn or the next conversation', () => {
+  const reading = { current: { top: 450, turnId: 'older' } };
+  const state = { ...createWorkspaceCase('analysis', '', 'a'), liveOutput: { reading } };
+  const first = completeWorkspaceTurn(state, { turn: { id: 'first' } });
+  assert.equal(first.reportView.reading, reading);
+  assert.equal(first.turns[0].reading, undefined);
+  const next = completeWorkspaceTurn({ ...first, liveOutput: { reading: { current: null } } }, { turn: { id: 'next' } });
+  assert.equal(next.reportView.reading, undefined);
+});
+
 test('completed turns are deduplicated and limited without changing frozen reports', () => {
   let state = createWorkspaceCase('analysis', '', 'case-a');
   for (let i = 0; i < 12; i++) state = completeWorkspaceTurn(state, { turn: { id: `turn-${i}` }, result: { summary: String(i) } });

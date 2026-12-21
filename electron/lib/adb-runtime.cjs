@@ -3,8 +3,8 @@ const fs = require('fs');
 const path = require('path');
 
 const { findExecutable } = require('./android-tool-cleanup.cjs');
-const { isHdcInvocation, compileHdcOperation, deviceIdFromAdbArgs } = require('./device-invocation.cjs');
-const { resolveDeviceRef, assertDeviceDiscoveryConfirmed } = require('./device-registry.cjs');
+const { isHdcInvocation, compileHdcOperation, deviceIdFromAdbArgs, targetAdbArgs } = require('./device-invocation.cjs');
+const { resolveDeviceRef, assertDeviceDiscoveryConfirmed, registeredDevice } = require('./device-registry.cjs');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
@@ -26,11 +26,24 @@ function runAdb(args, options = {}) {
   const normalizedArgs = normalizeArgs(args);
   if (isHdcInvocation(normalizedArgs)) return runHarmonyEquivalent(normalizedArgs, options);
   const targetId = getDeviceIdFromArgs(normalizedArgs);
+  const deviceRef = targetId && (options.deviceRef || registeredDevice(targetId));
+  const check = () => {
+    if (deviceRef) resolveDeviceRef(targetId, { deviceRef });
+    else if (targetId) assertDeviceDiscoveryConfirmed(targetId);
+  };
   const action = () => {
     if (isCancelled(options)) return Promise.resolve(cancelledResult(options));
-    try { assertDeviceDiscoveryConfirmed(targetId); }
+    try { check(); }
     catch (error) { return Promise.resolve({ ok: false, stdout: '', stderr: '', error: error.message, code: error.code, safe: true }); }
-    return execAdb(normalizedArgs, options);
+    const args=targetAdbArgs(normalizedArgs,deviceRef);
+    const buffered = normalizedArgs[0]==='devices' || options.background===true;
+    const offload = buffered && typeof process!=='undefined' && process.type==='browser' && process.platform==='win32'
+      && !options.onProcess && options.encoding!=='buffer' && require('node:worker_threads').isMainThread;
+    const result = offload ? backgroundAdb(args,options,check) : execAdb(args, options);
+    return result.then(result => {
+      try { check(); return result; }
+      catch (error) { return { ok:false, stdout:'', stderr:'', error:error.message, code:error.code, safe:true }; }
+    });
   };
   if (options.queue === false) return action();
 
@@ -48,11 +61,30 @@ function spawnAdb(args, options = {}) {
     const plan = compileHdcOperation(normalized.slice(normalized.indexOf('-s') + 2), ref);
     return require('./hdc-runtime.cjs').spawnHdc(deviceId, plan.args, options);
   }
-  assertDeviceDiscoveryConfirmed(getDeviceIdFromArgs(normalized));
-  return spawn(getAdbCommand(), normalized, {
+  const id = getDeviceIdFromArgs(normalized);
+  const ref = id && resolveDeviceRef(id,options);
+  return spawn(getAdbCommand(), targetAdbArgs(normalized,ref), {
     windowsHide: true,
     ...options
   });
+}
+
+async function backgroundAdb(args,options,check) {
+  const { signal }=options;
+  const limits={timeout:options.timeoutMs||options.timeout||DEFAULT_TIMEOUT_MS,maxBuffer:options.maxBuffer||DEFAULT_MAX_BUFFER};
+  const guard=()=>{
+    if(isCancelled(options))throw new Error(require('./localization.cjs').tr('操作已取消'));
+    check();
+  };
+  try {
+    const result=await require('./device-exec.cjs').run(getAdbCommand(),args,limits,guard,signal);
+    if(signal?.aborted||isCancelled(options)||result.cancelled)return cancelledResult(options);
+    const {stdout,stderr,error}=result;
+    return error?{ok:false,stdout,stderr,error:normalizeError(error,stderr),timedOut:!!error.killed,code:error.code}
+      :{ok:true,stdout,stderr,code:0};
+  } catch(error) {
+    return {ok:false,stdout:'',stderr:'',error:error.message,code:error.code};
+  }
 }
 
 async function runHarmonyEquivalent(args, options) {

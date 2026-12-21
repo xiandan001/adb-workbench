@@ -2,14 +2,17 @@ import { tr, useLocale, getLocale } from '../shared/i18n';
 import { subscribeTaskState } from '../shared/taskStateFeed.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isDarkTheme } from '../shared/theme';
-import { getMatchingBaseline, getAcceptanceErrors, qualityErrorMessage, getTaskStatusLabel } from '../shared/taskCenterWorkspace';
+import { getAcceptanceErrors, qualityErrorMessage, getTaskStatusLabel } from '../shared/taskCenterWorkspace';
+import { createBaselinePages, emptyBaselinePage } from '../shared/baselinePages';
 import TaskCenterResultDrawer from './TaskCenterResultDrawer';
 import { guardNavigationRequest, findGuardRecord } from '../shared/qualityNavigation';
 import { seedQualityApplication } from '../shared/qualityDraft';
 import ApplicationPicker from './ApplicationPicker';
+import { RegressionCoverage } from './RegressionCoverage';
+import BaselineLibrary from './BaselineLibrary';
+import './WorkbenchTabs.css';
 import {
   AlertCircle,
-  CheckCircle2,
   ClipboardList,
   Database,
   FileDiff,
@@ -21,8 +24,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
-  Square,
-  Trash2
+  Square
 } from 'lucide-react';
 
 function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showToast, activeDeviceId, onActiveDeviceChange, applicationContext, initialDraft = {}, onDraftChange, incomingGuardId, onOpenAnalysis, onGuardRequestHandled }) {
@@ -31,12 +33,13 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
   const onlineDevices = useMemo(() => { void locale; return devices.filter(device => device.status === 'device'); }, [devices, locale]);
   const [deviceId, setDeviceId] = useState('');
   const selectedDeviceId = activeDeviceId ?? (deviceId || onlineDevices[0]?.id || '');
-  const [baselines, setBaselines] = useState([]);
-  const [selectedBaselinePath, setSelectedBaselinePath] = useState(initialDraft.selectedBaselinePath || '');
+  const [index, setIndex] = useState(emptyBaselinePage);
+  const [pages] = useState(() => createBaselinePages(window.electronAPI, setIndex));
+  const [baselineProject, setBaselineProject] = useState('');
+  const selectedBaselinePath = index.selectedPath ?? initialDraft.selectedBaselinePath ?? '';
   const [baselineName, setBaselineName] = useState(initialDraft.baselineName || '');
   const [reportName, setReportName] = useState(initialDraft.reportName || '');
   const [includePerformance, setIncludePerformance] = useState(initialDraft.includePerformance ?? true);
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [lastResult, setLastResult] = useState(null);
@@ -86,8 +89,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const panel = isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200';
   const soft = isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200';
-  const input = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-700';
-  const primary = `${theme.button.primary.split(' ')[0]} ${theme.button.primary.split(' ')[1] || ''}`;
+  const primary = theme.button.primary;
 
   useEffect(() => {
     const id = lastAcceptanceTask?.id || restoredTaskId.current;
@@ -114,35 +116,35 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
     });
   }, []);
 
+  const selectedDevice = onlineDevices.find(device => device.id === selectedDeviceId);
   useLayoutEffect(() => {
     deviceContextRef.current = { deviceId: selectedDeviceId, generation: deviceContextRef.current.generation + 1 };
     return () => { deviceContextRef.current = { deviceId: '', generation: deviceContextRef.current.generation + 1 }; };
-  }, [selectedDeviceId]);
-  const selectedDevice = onlineDevices.find(device => device.id === selectedDeviceId);
-  const selectedBaseline = getMatchingBaseline(baselines, selectedDeviceId, selectedBaselinePath);
+  }, [selectedDeviceId, selectedDevice?.generation]);
+  const selectedBaseline = index.deviceId === selectedDeviceId ? index.selected : null;
   const effectiveBaselinePath = selectedBaseline?.path || '';
+  useLayoutEffect(() => {
+    const operation = deviceOperationRef.current;
+    if (operation?.baselinePath && operation.baselinePath !== effectiveBaselinePath) operation.stale = true;
+  }, [effectiveBaselinePath]);
+  const visibleReport = lastResult?.deviceId === selectedDeviceId && lastResult.baselinePath === effectiveBaselinePath &&
+    lastResult.deviceGeneration === selectedDevice?.generation ? lastResult : null;
   const activeGuard = guardState.activeGuards.find(item => item.deviceId === selectedDeviceId);
   const requestedGuard = findGuardRecord(guardState, selectedDeviceId, requestedGuardId);
   const visibleStoppedGuard = requestedGuardId ? requestedGuard : (lastStoppedGuard?.deviceId === selectedDeviceId ? lastStoppedGuard : requestedGuard);
-  const matchingBaselines = useMemo(() => { void locale; return baselines.filter(item => item.deviceId === selectedDeviceId); }, [baselines, selectedDeviceId, locale]);
   const acceptanceErrors = getAcceptanceErrors({ suiteId, apkPath, packageName, baselineImagePath, rounds, launchWaitMs, threshold });
   const visibleAcceptanceTask = lastAcceptanceTask?.deviceRuns?.some(run => run.deviceId === selectedDeviceId) ? lastAcceptanceTask : null;
 
-  async function loadBaselines() {
-    setLoading(true);
-    setError('');
-    const res = await window.electronAPI?.regressionListBaselines?.();
-    if (res?.ok) {
-      setBaselines(res.baselines || []);
-    } else {
-      setError(res?.error || tr("基线列表加载失败"));
-    }
-    setLoading(false);
-  }
+  const initialPath = initialDraft.selectedBaselinePath;
+  useLayoutEffect(() => {
+    if (qualityTab !== 'regression') return;
+    const timer = setTimeout(() => pages.open(selectedDeviceId, selectedDeviceId.startsWith('hdc:') ? 'harmony' : 'android', initialPath), 0);
+    return () => { clearTimeout(timer); pages.stop(); };
+  }, [pages, qualityTab, selectedDeviceId, initialPath]);
 
   async function refreshQualityCenter() {
     await Promise.all([
-      loadBaselines(),
+      qualityTab === 'regression' && pages.refresh(),
       onRefreshDevices?.()
     ]);
   }
@@ -163,7 +165,6 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      loadBaselines();
       loadSuites();
       loadGuardState();
     }, 0);
@@ -181,13 +182,13 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
     const res = await window.electronAPI?.regressionCaptureBaseline?.({
       deviceId: selectedDeviceId,
       name: baselineName,
+      project: baselineProject.trim(),
       includePerformance
-    });
+    }).catch(() => null);
     if (deviceContextRef.current !== context) { if (deviceOperationRef.current === operation) setBusy(''); return; }
     if (res?.ok) {
       setBaselineName('');
-      setBaselines(prev => [res.baseline, ...prev.filter(item => item.path !== res.baseline.path)]);
-      setSelectedBaselinePath(res.baseline.path);
+      void pages.captured(res.baseline);
       showToast?.(tr("回归基线已采集"));
     } else {
       setError(res?.error || tr("回归基线采集失败"));
@@ -195,7 +196,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
     if (deviceOperationRef.current === operation) setBusy('');
   }
 
-  async function runRegression() {
+  async function runRegression(retryId) {
     if (!selectedDevice) {
       showToast?.(tr("请先选择在线设备"));
       return;
@@ -204,34 +205,52 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
       showToast?.(tr("请先选择回归基线"));
       return;
     }
-    const context = deviceContextRef.current; const operation = {}; deviceOperationRef.current = operation;
-    setBusy('run');
+    if (retryId && (lastResult?.retryId !== retryId || lastResult.deviceId !== selectedDeviceId ||
+        lastResult.deviceGeneration !== selectedDevice.generation || lastResult.baselinePath !== effectiveBaselinePath)) return;
+    const context = deviceContextRef.current;
+    const operation = { baselinePath: effectiveBaselinePath };
+    deviceOperationRef.current = operation;
+    const current = () => !operation.stale && deviceContextRef.current === context && deviceOperationRef.current === operation;
+    if (retryId) setLastResult({ ...lastResult, retryId: null });
+    setBusy(retryId ? 'retry' : 'run');
     setError('');
-    const res = await window.electronAPI?.regressionRun?.({
-      deviceId: selectedDeviceId,
-      baselinePath: effectiveBaselinePath,
-      name: reportName,
-      includePerformance
-    });
-    if (deviceContextRef.current !== context) { if (deviceOperationRef.current === operation) setBusy(''); return; }
-    if (res?.ok) {
-      setReportName('');
-      setLastResult(res.result);
+    try {
+      const res = await window.electronAPI?.regressionRun?.({
+        deviceId: selectedDeviceId,
+        baselinePath: effectiveBaselinePath,
+        ...(retryId ? { retryId } : { name: reportName, includePerformance })
+      });
+      if (!current()) return;
+      if (!res?.ok || res.result?.deviceId !== selectedDeviceId) {
+        setError(res?.error || tr("回归差异报告生成失败"));
+        return;
+      }
+      if (!retryId) setReportName('');
+      setLastResult({
+        ...res.result, baselinePath: effectiveBaselinePath, deviceGeneration: selectedDevice.generation,
+        previousReportPath: retryId ? lastResult.reportPath : null
+      });
       showToast?.(tr("回归差异报告已生成"));
-    } else {
-      setError(res?.error || tr("回归差异报告生成失败"));
+    } catch {
+      if (current()) setError(tr("回归差异报告生成失败"));
+    } finally {
+      if (deviceOperationRef.current === operation) setBusy('');
     }
-    if (deviceOperationRef.current === operation) setBusy('');
   }
 
   async function deleteBaseline(path) {
     if (!path) return;
+    const context = deviceContextRef.current;
     const operation = {}; deviceOperationRef.current = operation;
     setBusy(`delete:${path}`);
     setError('');
-    const res = await window.electronAPI?.regressionDeleteBaseline?.({ baselinePath: path });
+    const res = await window.electronAPI?.regressionDeleteBaseline?.({ baselinePath: path }).catch(() => null);
+    if (deviceContextRef.current !== context || deviceOperationRef.current !== operation) {
+      if (deviceOperationRef.current === operation) setBusy('');
+      return;
+    }
     if (res?.ok) {
-      setBaselines(res.baselines || []);
+      void pages.deleted(path);
       showToast?.(tr("回归基线已删除"));
     } else {
       setError(res?.error || tr("回归基线删除失败"));
@@ -335,28 +354,30 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
 
   return (
     <div className="space-y-5" onPointerDownCapture={markApplicationEdited} onChangeCapture={markApplicationEdited} onKeyDownCapture={event => { if (event.key !== 'Tab') markApplicationEdited(); }}>
-      <section className={`rounded-xl border ${panel} overflow-hidden`}>
+      <section className={`@container rounded-xl border ${panel} overflow-hidden`}>
         <div className={`px-5 py-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
           <div>
             <h3 className={`text-lg font-semibold flex items-center gap-2 ${text}`}>
               <FileDiff size={20} className="text-emerald-400" />{tr("质量中心")}</h3>
             <p className={`text-xs mt-1 ${muted}`}>{tr("回归差异报告、验收套餐和设备守护统一入口")}</p>
           </div>
-          <div className={`flex items-center gap-2 text-xs ${muted}`}>
+          <div className={`wb-actions text-xs ${muted}`}>
             <span>{tr("{0} 台在线设备", { 0: onlineDevices.length })}</span>
             <button
               onClick={refreshQualityCenter}
-              disabled={loading || deviceLoading}
-              className={outlineButton(isDark)}
+              disabled={index.loading && qualityTab === 'regression' || deviceLoading}
+              className="wb-btn"
             >
-              <RefreshCw size={14} className={loading || deviceLoading ? 'animate-spin' : ''} />{tr("刷新基线/设备")}</button>
+              <RefreshCw size={14} className={index.loading && qualityTab === 'regression' || deviceLoading ? 'animate-spin' : ''} />{tr("刷新基线/设备")}</button>
           </div>
         </div>
 
         <div className="p-5 space-y-5">
-          <nav className="flex flex-wrap gap-2" aria-label={tr("质量中心功能")}>
-            {[['regression', tr("回归对比")], ['acceptance', tr("一键验收")], ['guard', tr("设备守护")]].map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={qualityTab === id} onClick={() => setQualityTab(id)} className={`rounded-lg border px-4 py-2 text-sm ${qualityTab === id ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500' : isDark ? 'border-[#3E4145] text-[#BDC1C6]' : 'border-slate-200 text-slate-600'}`}>{label}</button>
+          <nav className="workbench-tabs" data-dark={isDark} aria-label={tr("质量中心功能")}>
+            {[['regression', tr("回归对比"), FileDiff], ['acceptance', tr("一键验收"), ClipboardList], ['guard', tr("设备守护"), ShieldCheck]].map(([id, label, Icon]) => (
+              <button key={id} type="button" aria-pressed={qualityTab === id} onClick={() => setQualityTab(id)}>
+                {Icon && <Icon aria-hidden="true" />}<span>{label}</span>
+              </button>
             ))}
           </nav>
           {selectedDeviceId && !selectedDevice && (
@@ -369,7 +390,17 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
             </div>
           )}
 
-          <div className={`grid gap-4 ${qualityTab === 'regression' ? 'xl:grid-cols-[280px_1fr]' : ''}`}>
+          {qualityTab === 'regression' && visibleReport && (
+            <RegressionCoverage
+              result={visibleReport}
+              isDark={isDark}
+              busy={busy}
+              onRetry={selectedDevice && !index.loading && !index.error ? () => runRegression(visibleReport.retryId) : undefined}
+              onOpen={openPath}
+            />
+          )}
+
+          <div className={`grid gap-4 ${qualityTab === 'regression' ? '@min-[52rem]:grid-cols-[16rem_minmax(0,1fr)]' : ''}`}>
             <div className={`rounded-lg border p-4 ${soft}`}>
               <div className={`text-sm font-semibold mb-3 ${text}`}>{tr("目标设备")}</div>
               {onlineDevices.length === 0 ? (
@@ -394,23 +425,28 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
               )}
             </div>
 
-            {qualityTab === 'regression' && <div className="grid lg:grid-cols-2 gap-4">
+            {qualityTab === 'regression' && <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
               <div className={`rounded-lg border p-4 ${soft}`}>
                 <div className="flex items-center justify-between gap-3 mb-3">
                   <div className={`text-sm font-semibold flex items-center gap-2 ${text}`}>
                     <Database size={16} className="text-cyan-400" />{tr("采集基线")}</div>
                   <Toggle checked={includePerformance} onChange={setIncludePerformance} label={tr("包含性能快照")} isDark={isDark} />
                 </div>
-                <input
-                  value={baselineName}
-                  onChange={(event) => setBaselineName(event.target.value)}
-                  placeholder={selectedDevice ? tr("{0} 基线", { 0: selectedDevice.model || selectedDevice.id }) : tr("基线名称")}
-                  className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
-                />
+                <div className="flex flex-wrap gap-2">
+                  <input aria-label={tr("基线名称")}
+                    value={baselineName}
+                    onChange={(event) => setBaselineName(event.target.value)}
+                    placeholder={selectedDevice ? tr("{0} 基线", { 0: selectedDevice.model || selectedDevice.id }) : tr("基线名称")}
+                    className="wb-field min-w-0 flex-[2_1_8rem]"
+                  />
+                  <input aria-label={tr("项目名称")} placeholder={tr("项目名称（可选）")} maxLength={80}
+                    value={baselineProject} onChange={event => setBaselineProject(event.target.value)}
+                    className="wb-field min-w-0 flex-[1_1_7rem]" />
+                </div>
                 <button
                   onClick={captureBaseline}
                   disabled={!selectedDevice || Boolean(busy)}
-                  className={`mt-3 w-full px-4 py-2.5 rounded-lg text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 ${primary}`}
+                  className={`mt-3 w-full ${primary}`}
                 >
                   {busy === 'capture' ? <Loader2 size={16} className="animate-spin" /> : <Database size={16} />}{tr("采集当前设备为基线")}</button>
               </div>
@@ -422,77 +458,28 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                   value={reportName}
                   onChange={(event) => setReportName(event.target.value)}
                   placeholder={tr("报告名称，可留空")}
-                  className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                  className="wb-field w-full"
                 />
                 <button
-                  onClick={runRegression}
-                  disabled={!selectedDevice || !effectiveBaselinePath || Boolean(busy)}
-                  className={`mt-3 w-full px-4 py-2.5 rounded-lg text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 ${primary}`}
+                  onClick={() => runRegression()}
+                  disabled={!selectedDevice || !effectiveBaselinePath || Boolean(busy) || index.loading || Boolean(index.error)}
+                  className={`mt-3 w-full ${primary}`}
                 >
                   {busy === 'run' ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{tr("对比并生成报告")}</button>
               </div>
             </div>}
           </div>
 
-          {qualityTab === 'regression' && <>
-          <div className={`rounded-lg border ${soft} overflow-hidden`}>
-            <div className={`px-4 py-3 border-b flex items-center justify-between gap-3 ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
-              <div>
-                <div className={`text-sm font-semibold ${text}`}>{tr("回归基线")}</div>
-                <div className={`text-xs mt-0.5 ${muted}`}>{selectedBaseline ? tr("已选择：{0}", { 0: selectedBaseline.name }) : tr("选择一个基线用于差异对比")}</div>
-              </div>
-              <span className={`text-xs ${muted}`}>{tr("{0} 条", { 0: baselines.length })}</span>
-            </div>
-
-            {loading ? (
-              <div className={`py-10 flex items-center justify-center gap-2 ${muted}`}>
-                <Loader2 size={18} className="animate-spin" />
-                <span className="text-sm">{tr("正在加载基线...")}</span>
-              </div>
-            ) : matchingBaselines.length === 0 ? (
-              <div className="py-10">
-                <EmptyState icon={Database} text={tr("当前设备暂无基线，请先采集；不会自动使用其他设备的基线")} muted={muted} />
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-200/10">
-                {matchingBaselines.map(item => (
-                  <BaselineRow
-                    key={item.path}
-                    item={item}
-                    selected={item.path === effectiveBaselinePath}
-                    isDark={isDark}
-                    text={text}
-                    muted={muted}
-                    busy={busy === `delete:${item.path}`}
-                    onSelect={() => setSelectedBaselinePath(item.path)}
-                    onDelete={() => deleteBaseline(item.path)}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-
-          {lastResult?.deviceId === selectedDeviceId && (
-            <div className={`rounded-lg border p-4 ${soft}`}>
-              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <div className={`text-sm font-semibold flex items-center gap-2 ${text}`}>
-                    {lastResult.status === 'passed' ? <CheckCircle2 size={17} className="text-emerald-400" /> : <AlertCircle size={17} className="text-amber-400" />}
-                    {lastResult.name || tr("回归差异报告")}
-                  </div>
-                  <div className={`text-xs mt-1 ${muted}`}>{lastResult.diff?.summary || lastResult.status}</div>
-                  <div className={`text-[11px] mt-2 font-mono truncate ${muted}`}>{lastResult.outputDir}</div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button onClick={() => openPath(lastResult.reportPath)} className={outlineButton(isDark)}>
-                    <FileText size={14} />{tr("打开报告")}</button>
-                  <button onClick={() => openPath(lastResult.outputDir)} className={outlineButton(isDark)}>
-                    <FolderOpen size={14} />{tr("打开目录")}</button>
-                </div>
-              </div>
-            </div>
+          {qualityTab === 'regression' && (
+            <BaselineLibrary
+              index={index.deviceId === selectedDeviceId ? index : emptyBaselinePage}
+              pages={pages}
+              isDark={isDark}
+              busy={busy}
+              showToast={showToast}
+              onDelete={deleteBaseline}
+            />
           )}
-          </>}
 
           {qualityTab === 'acceptance' && (
           <div className={`rounded-lg border ${soft} overflow-hidden`}>
@@ -503,7 +490,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
             </div>
 
             <div className="p-4 space-y-4">
-              <div className="grid lg:grid-cols-4 gap-2">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
                 {(suites.length ? suites : [{ id: 'smoke', name: tr("基础冒烟验收") }]).map(item => (
                   <button
                     key={item.id}
@@ -520,7 +507,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                 ))}
               </div>
 
-              <div className="grid lg:grid-cols-2 gap-3">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-3">
                 {(suiteId === 'install-launch' || suiteId === 'launch-stability') && (
                   <div className="space-y-1">
                     <p className={`text-xs ${muted}`}>{tr('应用包名（必填）')}</p>
@@ -538,9 +525,9 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                         value={apkPath}
                         onChange={(event) => setApkPath(event.target.value)}
                         placeholder={tr("选择或粘贴 APK 路径")}
-                        className={`min-w-0 flex-1 px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                        className="wb-field min-w-0 flex-1"
                       />
-                      <button onClick={() => pickFile('apk')} className={outlineButton(isDark)} type="button">
+                      <button onClick={() => pickFile('apk')} className="wb-btn" type="button">
                         <Package size={14} />{tr("选择")}</button>
                     </div>
                     <FieldError message={acceptanceErrors.apkPath} />
@@ -555,9 +542,9 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                         value={baselineImagePath}
                         onChange={(event) => setBaselineImagePath(event.target.value)}
                         placeholder={tr("选择或粘贴 PNG 路径")}
-                        className={`min-w-0 flex-1 px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                        className="wb-field min-w-0 flex-1"
                       />
-                      <button onClick={() => pickFile('image')} className={outlineButton(isDark)} type="button">
+                      <button onClick={() => pickFile('image')} className="wb-btn" type="button">
                         <FileText size={14} />{tr("选择")}</button>
                     </div>
                     <FieldError message={acceptanceErrors.baselineImagePath} />
@@ -576,7 +563,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                       step="500"
                       value={launchWaitMs}
                       onChange={(event) => setLaunchWaitMs(Number(event.target.value))}
-                      className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                      className="wb-field w-full"
                     />
                     <FieldError message={acceptanceErrors.launchWaitMs} />
                   </label>
@@ -591,7 +578,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                       max="100"
                       value={rounds}
                       onChange={(event) => setRounds(Number(event.target.value))}
-                      className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                      className="wb-field w-full"
                     />
                     <FieldError message={acceptanceErrors.rounds} />
                   </label>
@@ -606,7 +593,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                       max="100"
                       value={threshold}
                       onChange={(event) => setThreshold(Number(event.target.value))}
-                      className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                      className="wb-field w-full"
                     />
                     <FieldError message={acceptanceErrors.threshold} />
                   </label>
@@ -624,7 +611,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                 <button
                   onClick={runAcceptance}
                   disabled={!selectedDevice || Boolean(busy) || Object.keys(acceptanceErrors).length > 0}
-                  className={`px-4 py-2.5 rounded-lg text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 ${primary}`}
+                  className={primary}
                 >
                   {busy === 'acceptance' ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{tr("运行验收套餐")}</button>
               </div>
@@ -646,8 +633,8 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
             </div>
 
             <div className="p-4 space-y-4">
-              <div className="grid lg:grid-cols-[1fr_auto] gap-3">
-                <label className="space-y-1">
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="min-w-0 flex-[1_1_13rem] space-y-1">
                   <span className={`text-xs ${muted}`}>{tr("采样间隔 ms")}</span>
                   <input
                     type="number"
@@ -656,7 +643,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                     step="1000"
                     value={guardIntervalMs}
                     onChange={(event) => setGuardIntervalMs(Number(event.target.value))}
-                    className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                    className="wb-field w-full"
                   />
                 </label>
                 <div className="flex items-end gap-2">
@@ -664,21 +651,21 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                     <button
                       onClick={stopGuard}
                       disabled={busy === 'guard'}
-                      className="px-4 py-2.5 rounded-lg text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 bg-red-600 text-white hover:bg-red-700"
+                      className="wb-btn wb-danger"
                     >
                       {busy === 'guard' ? <Loader2 size={16} className="animate-spin" /> : <Square size={16} />}{tr("停止并生成报告")}</button>
                   ) : (
                     <button
                       onClick={startGuard}
                       disabled={!selectedDevice || Boolean(busy)}
-                      className={`px-4 py-2.5 rounded-lg text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 ${primary}`}
+                      className={primary}
                     >
                       {busy === 'guard' ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}{tr("启动设备守护")}</button>
                   )}
                 </div>
               </div>
 
-              <div className="grid lg:grid-cols-3 gap-3">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
                 <GuardStat label={tr("运行中守护")} value={guardState.activeGuards.length} isDark={isDark} />
                 <GuardStat label={tr("当前设备采样")} value={activeGuard?.tickCount || 0} isDark={isDark} />
                 <GuardStat label={tr("当前设备事件")} value={activeGuard?.eventCount || 0} isDark={isDark} />
@@ -709,9 +696,9 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
                     <div className={`text-xs mt-1 font-mono truncate ${muted}`}>{visibleStoppedGuard.outputDir}</div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button onClick={() => openPath(visibleStoppedGuard.reportPath)} className={outlineButton(isDark)}>
+                    <button onClick={() => openPath(visibleStoppedGuard.reportPath)} className="wb-btn">
                       <FileText size={14} />{tr("打开报告")}</button>
-                    <button onClick={() => openPath(visibleStoppedGuard.outputDir)} className={outlineButton(isDark)}>
+                    <button onClick={() => openPath(visibleStoppedGuard.outputDir)} className="wb-btn">
                       <FolderOpen size={14} />{tr("打开目录")}</button>
                   </div>
                 </div>
@@ -743,32 +730,6 @@ function FieldError({ message }) {
   return message ? <span className="block text-xs text-amber-600">{message}</span> : null;
 }
 
-function BaselineRow({ item, selected, isDark, text, muted, busy, onSelect, onDelete }) {
-  useLocale();
-  return (
-    <div className={`px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${selected ? 'bg-emerald-500/10' : ''}`}>
-      <button onClick={onSelect} className="min-w-0 flex-1 text-left">
-        <div className={`text-sm font-medium truncate ${text}`}>{item.name}</div>
-        <div className={`text-xs mt-1 ${muted}`}>
-          {item.model || item.deviceId || tr("未记录设备")} · {item.platform === 'harmony' ? `Harmony/OpenHarmony ${item.systemVersion || '-'}` : `Android ${item.android || '-'}`} · {item.packageCount || 0}{tr(" 个应用")}</div>
-        <div className={`text-[11px] mt-1 font-mono truncate ${muted}`}>{item.path}</div>
-      </button>
-      <div className="flex items-center gap-2 shrink-0">
-        <span className={`text-xs ${muted}`}>{formatDate(item.capturedAt)}</span>
-        <button
-          onClick={onDelete}
-          disabled={busy}
-          className={`p-2 rounded-lg border disabled:opacity-60 ${
-            isDark ? 'border-[#5F6368] text-[#BDC1C6] hover:bg-red-500/15 hover:text-red-300' : 'border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600'
-          }`}
-          title={tr("删除基线")}
-        >
-          {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-        </button>
-      </div>
-    </div>
-  );
-}
 
 function GuardStat({ label, value, isDark }) {
   useLocale();
@@ -807,11 +768,6 @@ function EmptyState({ icon, text, muted }) {
   );
 }
 
-function outlineButton(isDark) {
-  return `px-3 py-2 rounded-lg border text-xs flex items-center gap-1.5 disabled:opacity-60 ${
-    isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-  }`;
-}
 
 function formatDate(value) {
   if (!value) return '-';

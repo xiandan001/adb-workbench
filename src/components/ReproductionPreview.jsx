@@ -2,15 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, FileText, Play } from 'lucide-react';
 import { tr, useLocale, formatDateTime } from '../shared/i18n';
 import ReproductionNeighborhood from './ReproductionNeighborhood';
+import ReproductionTracks from './ReproductionTracks.jsx';
 
-export default function ReproductionPreview({ session, videoUrl, theme }) {
+export default function ReproductionPreview({ session, videoUrl, theme, traceFocus, onTrace }) {
   useLocale();
-  const video = useRef(null), epoch = useRef(0);
+  const video = useRef(null);
   const [content, setContent] = useState({ name: '', text: '', truncated: false });
   const [page, setPage] = useState(0), [error, setError] = useState(''), [loading, setLoading] = useState(false);
   const [duration, setDuration] = useState(0);
   const [neighborhood, setNeighborhood] = useState(null), [nearbyLoading, setNearbyLoading] = useState(false);
-  const nearbyEpoch = useRef(0);
+  const playback = useRef({busy:false,queued:null,timer:null,seek:null,epoch:0,nearby:0});
   const lines = useMemo(() => {
     const input = content.text.split('\n');
     if (content.name !== 'device-timeline.jsonl') return input;
@@ -22,27 +23,59 @@ export default function ReproductionPreview({ session, videoUrl, theme }) {
       return line;
     });
   }, [content.name, content.text]);
-  useEffect(() => () => { epoch.current++; nearbyEpoch.current++; }, []);
+  useEffect(() => {
+    const state=playback.current;
+    return () => { state.epoch++; state.nearby++; clearTimeout(state.timer); state.queued=null; };
+  }, []);
+  const align = event => {
+    const position=Math.round(event.currentTarget.currentTime*1000);
+    const state=playback.current;
+    if (state.seek!==null && Math.abs(position-state.seek)<50) {state.seek=null;return;}
+    state.seek=null;
+    const token=++playback.current.nearby;
+    clearTimeout(state.timer);
+    state.queued=null;
+    setNearbyLoading(true);
+    state.timer=setTimeout(async()=>{
+      state.queued={position,token};
+      if(state.busy)return;
+      state.busy=true;
+      while(state.queued){
+        const latest=state.queued;state.queued=null;
+        try{
+          const result=await window.electronAPI.reproductionRead({id:session.id,videoMs:latest.position});
+          if(latest.token!==playback.current.nearby)continue;
+          if(!result?.ok)throw Error();
+          setNeighborhood(result.neighborhood);setError('');
+        }catch{
+          if(latest.token===playback.current.nearby){setNeighborhood(null);setError(tr('附近证据读取失败。'));}
+        }finally{if(latest.token===playback.current.nearby)setNearbyLoading(false);}
+      }
+      state.busy=false;
+    },160);
+  };
   const readNearby = async marker => {
-    const token = ++nearbyEpoch.current; setNearbyLoading(true); setError('');
+    const token = ++playback.current.nearby; setNearbyLoading(true); setError('');
+    clearTimeout(playback.current.timer);playback.current.queued=null;
+    playback.current.seek=marker.videoOffsetMs;
     seek(marker);
     try {
       const result = await window.electronAPI.reproductionRead({ id: session.id, markerId: marker.id });
-      if (token !== nearbyEpoch.current) return;
+      if (token !== playback.current.nearby) return;
       if (!result?.ok) throw new Error(result?.error || tr('附近证据读取失败。'));
       setNeighborhood(result.neighborhood);
-    } catch (failure) { if (token === nearbyEpoch.current) setError(failure.message); }
-    finally { if (token === nearbyEpoch.current) setNearbyLoading(false); }
+    } catch (failure) { if (token === playback.current.nearby) setError(failure.message); }
+    finally { if (token === playback.current.nearby) setNearbyLoading(false); }
   };
   const read = async name => {
-    const token = ++epoch.current; setLoading(true); setError('');
+    const token = ++playback.current.epoch; setLoading(true); setError('');
     try {
       const result = await window.electronAPI.reproductionRead({ id: session.id, name });
-      if (token !== epoch.current) return;
+      if (token !== playback.current.epoch) return;
       if (!result?.ok) throw new Error(result?.error || tr('证据读取失败。'));
       setContent({ name, text: result.text, truncated: result.truncated }); setPage(0);
-    } catch (failure) { if (token === epoch.current) setError(failure.message); }
-    finally { if (token === epoch.current) setLoading(false); }
+    } catch (failure) { if (token === playback.current.epoch) setError(failure.message); }
+    finally { if (token === playback.current.epoch) setLoading(false); }
   };
   const seek = marker => {
     if (!video.current || !Number.isFinite(marker.videoOffsetMs)) return;
@@ -53,7 +86,9 @@ export default function ReproductionPreview({ session, videoUrl, theme }) {
     {session.unsaved && <p role="alert" className="text-xs text-amber-500">{tr('采集已结束，但状态尚未写入磁盘。请重试保存后再退出。')}</p>}
     <div className={`rounded-xl border p-3 ${theme.card}`}><h4 className="font-semibold">{session.title}</h4><p className={`mt-1 break-all text-xs ${theme.textMuted}`}>{session.deviceId} · {formatDateTime(session.startedAt)}</p></div>
     <p className={`text-xs leading-5 ${theme.textMuted}`}>{session.automatic ? tr('自动留证按本机接收和采样时间对齐；偏移量不表示设备时钟已经同步。') : tr('标记使用本机时间，视频定位为近似偏移；不同来源的设备时钟未经同步。')}</p>
-    {videoUrl && <video ref={video} src={videoUrl} controls preload="metadata" onLoadedMetadata={() => setDuration(Number.isFinite(video.current?.duration) ? video.current.duration : 0)} onError={() => setError(tr('视频暂时无法播放，其他证据仍可查看或导出。'))} className="max-h-64 w-full rounded-xl bg-black" />}
+    {videoUrl && <video ref={video} onSeeked={align} onPause={align} src={videoUrl} controls preload="metadata" onLoadedMetadata={() => setDuration(Number.isFinite(video.current?.duration) ? video.current.duration : 0)} onError={() => setError(tr('视频暂时无法播放，其他证据仍可查看或导出。'))} className="max-h-64 w-full rounded-xl bg-black" />}
+    <ReproductionTracks session={session} video={video} duration={duration} theme={theme} traceFocus={traceFocus} onTrace={onTrace}
+      onSeek={seconds=>{if(video.current)video.current.currentTime=seconds;}}/>
     <div className="space-y-2"><h4 className="flex items-center gap-2 text-sm font-medium"><Clock size={15} />{tr('问题标记')}</h4>
       {!session.markers.length && <p className={`text-xs ${theme.textMuted}`}>{tr('尚未添加问题标记。')}</p>}
       <div className="max-h-48 space-y-2 overflow-auto">{session.markers.map(marker => <div key={marker.id} className={`flex flex-wrap items-start gap-2 rounded-lg border p-2 ${theme.card}`}><span className={`shrink-0 text-xs ${theme.textMuted}`}>{(marker.offsetMs / 1000).toFixed(1)} s</span><span className="min-w-0 flex-1 break-words text-xs">{marker.note}</span><button type="button" onClick={() => readNearby(marker)} disabled={nearbyLoading} className={`rounded px-2 py-1 text-xs disabled:opacity-40 ${theme.button.secondary}`}>{tr('查看附近证据')}</button>{videoUrl && marker.videoOffsetMs !== null && <button type="button" onClick={() => seek(marker)} disabled={!duration || marker.videoOffsetMs / 1000 > duration} className={`rounded px-2 py-1 text-xs disabled:opacity-40 ${theme.button.secondary}`}><Play size={12} className="mr-1 inline" />{tr('定位视频')}</button>}</div>)}</div>

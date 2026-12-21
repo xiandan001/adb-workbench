@@ -101,7 +101,9 @@ test('five locales expose two explicit saves, source precedence and conditional 
           : source === 'shared' ? { [shortcuts.SHORTCUTS_KEY]: JSON.stringify(config('Shared')) } : {};
         const h = await controls('USB-A', environment(initial)), node = open(h), e = await editor(node, h.env), tree = e.draw();
         const primary = button(tree, '保存到当前设备'), shared = button(tree, '保存为共用配置');
-        assert.match(primary.props.className, /bg-emerald-600/); assert.doesNotMatch(shared.props.className, /bg-emerald-600/);
+        assert.match(primary.props.className, /\bwb-primary\b/);
+        assert.match(shared.props.className, /\bwb-btn\b/);
+        assert.doesNotMatch(shared.props.className, /\bwb-primary\b/);
         assert.equal(primary.props.disabled, false); assert.equal(shared.props.disabled, false);
         assert.equal(walk(tree, item => item.type === 'button' && text(item) === tr('恢复共用配置')).length, source === 'device' ? 1 : 0);
         const sourceText = { device: '当前使用设备独立配置，优先于同平台共用配置。', shared: '当前使用同平台共用配置。', default: '当前使用出厂默认配置。' }[source];

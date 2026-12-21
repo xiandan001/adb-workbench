@@ -20,12 +20,13 @@ function harness(readView, schedule = callback => callback()) {
   return { state, current, busyRef, loadView: () => loadView(current), run };
 }
 
-test('Wi-Fi modal dims the page without filtering the Chromium backdrop layer', () => {
+test('Wi-Fi opens centered above the workspace; only the modal body scrolls and the backdrop stays lightweight', () => {
   assert.match(source, /dialog\.showModal\(\)/);
-  const backdrop = styles.match(/\.device-wifi-dialog::backdrop\s*\{([^}]+)\}/)?.[1];
-  assert.match(backdrop ?? '', /\bbackground(?:-color)?:\s*#[\da-f]{8}\b/i);
-  const filter = backdrop.match(/backdrop-filter\s*:\s*([^;]+)/i)?.[1].trim().toLowerCase();
-  assert.equal(filter ?? 'none', 'none');
+  assert.doesNotMatch(source, /dialog\.(?:show|scrollIntoView)\(/);
+  assert.match(styles, /\.device-wifi-dialog\s*\{[^}]*position:\s*fixed[^}]*inset:\s*0[^}]*margin:\s*auto/);
+  assert.match(styles, /\.device-wifi-dialog::backdrop\s*\{[^}]*background:/);
+  assert.match(styles, /\.wifi-dialog-body\s*\{[^}]*overflow:\s*auto[^}]*overscroll-behavior:\s*contain/);
+  assert.doesNotMatch(styles, /backdrop-filter/);
 });
 
 test('a late cached list cannot undo a switch after the progressive status has enabled the controls', async () => {

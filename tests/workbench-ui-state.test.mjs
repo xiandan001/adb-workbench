@@ -9,6 +9,13 @@ test('UI workspace restores compact preference, exact device expansion, search a
   const disk = storage(), value = { ...defaultUiWorkspace(), density: 'compact', expandedDeviceIds: ['USB-AbC', 'hdc:USB-AbC'], deviceQuery: 'Board', scrollPositions: { devices: 420, tasks: 100 } };
   saveUiWorkspace(value, disk); assert.deepEqual(readUiWorkspace(disk), value); assert.deepEqual(backend.normalizeUiWorkspace(value), value); assert.equal(backend.UI_WORKSPACE_KEY, UI_WORKSPACE_KEY);
 });
+test('the Perfetto tab can restore its own scroll position and workset independently of regular monitoring', () => {
+  const disk = storage(), value = { ...defaultUiWorkspace(), lastPage: 'perfetto', scrollPositions: { performance: 58, perfetto: 414 } };
+  saveUiWorkspace(value, disk);
+  assert.deepEqual(readUiWorkspace(disk), value);
+  assert.deepEqual(backend.normalizeUiWorkspace(value), value);
+  assert.equal(backend.normalizeSave({ name: 'Trace', page: 'perfetto', deviceId: '', packageName: '' }).page, 'perfetto');
+});
 test('both validators reject execution state, malformed IDs, oversized lists, unknown pages and sparse arrays', () => {
   const invalid = [{ ...defaultUiWorkspace(), execute: true }, { ...defaultUiWorkspace(), expandedDeviceIds: [' A'] }, { ...defaultUiWorkspace(), expandedDeviceIds: Array(2) },
     { ...defaultUiWorkspace(), scrollPositions: { execute: 0 } }, { ...defaultUiWorkspace(), scrollPositions: { devices: -1 } }, { ...defaultUiWorkspace(), density: 'unknown' }];

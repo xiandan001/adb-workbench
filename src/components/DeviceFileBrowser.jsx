@@ -15,7 +15,7 @@ export default function DeviceFileBrowser({ theme, isOnline, isHarmony, path, it
   const requested = useRef('');
   const dark = isDarkTheme(theme);
   const border = dark ? 'border-[#3E4145]' : 'border-slate-200';
-  const button = `rounded-md border px-2 py-1.5 text-xs transition-colors disabled:opacity-50 ${theme.button.secondary}`;
+  const button = `wb-compact ${theme.button.secondary}`;
   const iconButton = `inline-flex shrink-0 items-center gap-1 ${button}`;
 
   useEffect(() => {
@@ -77,7 +77,7 @@ export default function DeviceFileBrowser({ theme, isOnline, isHarmony, path, it
       {(isHarmony ? harmonyShortcuts : androidShortcuts).map(value => <button type="button" key={value} disabled={!isOnline || value === path && loaded && !error}
         aria-current={value === path ? 'location' : undefined} className={button} onClick={() => browse(value)}>{value}</button>)}
     </div>
-    <div className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 focus-within:outline focus-within:outline-1 ${theme.input}`}>
+    <div className="wb-input-group">
       <Search size={14} className={theme.textMuted} aria-hidden="true" />
       <input type="search" aria-label={tr('筛选当前目录')} placeholder={tr('筛选当前目录')} value={filter} onChange={e => setFilter(e.target.value)}
         className={`min-w-0 flex-1 bg-transparent py-2 text-sm outline-none [&::-webkit-search-cancel-button]:hidden ${theme.text}`} />

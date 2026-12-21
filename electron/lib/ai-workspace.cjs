@@ -2,14 +2,14 @@ const { tr } = require('./localization.cjs');
 const { createAiWorkspaceService } = require('./ai-workspace-service.cjs');
 const { createEvidenceAdapter } = require('./ai-workspace-evidence.cjs');
 const { createBuiltinClient, createBuiltinBatchClient } = require('./ai-workspace-client.cjs');
-const { createWorkerReportStore, runWorkspaceJob, cleanupWorkspaceProcessor } = require('./ai-workspace-processor.cjs');
+const { createWorkerReportStore, runWorkspaceJob, cleanupWorkspaceProcessor, createWorkerCheckpoints } = require('./ai-workspace-processor.cjs');
 
 const instances = new Map();
 const watchedOwners = new WeakSet();
-function register(ipcMain) {
+function register(ipcMain, reviews) {
   const ctx = require('./app-context.cjs');
   const ssh = require('./ssh.cjs');
-  const { app, dialog } = require('electron');
+  const { app, dialog, safeStorage } = require('electron');
   const path = require('node:path');
   const outbound = require('./ai-outbound-transport.cjs');
   const clientOptions = { request: outbound.request, deferTimeoutUntilAuthorized: true, requireBuiltinSlot: false,
@@ -19,20 +19,55 @@ function register(ipcMain) {
   const operation = (signal, expectedExternalModel) => ({
     title: tr('AI 工作区'), kind: 'summary', contentFormat: 'workspace-json', signal, allowChatGpt: true, expectedExternalModel,
   });
-  const factory = sender => createAiWorkspaceService({
-    client: ({ externalModel, ...args }) => outbound.withOperation(operation(args.signal, externalModel), () => client(args), sender),
+  const factory = (sender, frame) => createAiWorkspaceService({
+    reviews,
+    teamChannel:input=>require('./lab-network.cjs').knowledge(input),
+    client: ({ externalModel, estimate, ...args }) => outbound.withOperation({
+      ...operation(args.signal, externalModel), estimate,
+    }, () => client(args), sender),
     processor: runWorkspaceJob,
     getExternalModelSelection: () => require('./ai-tools.cjs').getExternalModelSelection(),
     onMaterialBudget: value => { if (ctx.getMainWindow()?.webContents === sender && !sender.isDestroyed()) sender.send('ai-workspace:materialBudget', value); },
-    batchClient: (requests, { signal, externalModel }) => outbound.withOperation(operation(signal, externalModel),
-      () => plannedClient(requests, { signal, run: action => outbound.withBatch(tr('AI 工作区'), action, 1) }), sender),
+    onStream: value => {
+      if (ctx.getMainWindow()?.webContents === sender && !sender.isDestroyed() && sender.mainFrame === frame) sender.send('ai-workspace:stream', value);
+    },
+    onProgress: value => {
+      if (ctx.getMainWindow()?.webContents === sender && !sender.isDestroyed() && sender.mainFrame === frame) sender.send('ai-workspace:progress', value);
+    },
+    withAnalysis: ({ signal, externalModel, analysisPlan, estimate, cancel, onApproved }, run) => outbound.withOperation({
+      ...operation(signal, externalModel), analysisPlan, estimate, onCancel: cancel, onApproved,
+    }, run, sender),
+    batchClient: (requests, { signal, onDelta, onAnswer }) => plannedClient(requests, {
+      signal, onDelta, onAnswer, run: action => outbound.withBatch(tr('AI 工作区'), action, 1),
+    }),
+    checkpoints: createWorkerCheckpoints?.({ directory: path.join(app.getPath('userData'), 'ai-analysis-resume'), safeStorage }),
+    checkpointModel: () => {
+      const target = require('./ai-tools.cjs').getAppModelTarget();
+      if (!target) return { model: require('./ai-keys.cjs').AGNES_MODEL, source: 'builtin' };
+      return { source: target.source, account: target.providerId, model: target.model, protocol: target.destination.protocol,
+        host: target.destination.host, base: target.provider?.baseUrl };
+    },
     evidence: createEvidenceAdapter({ getLogs: require('./log-analyzer.cjs').getAnalysisSnapshots,
       getSerial: require('./serial.cjs').snapshots, getSsh: ssh.getAnalysisSources, readSsh: ssh.readAnalysisTerminal,
       runAdb: require('./adb-runtime.cjs').runAdb, processor: runWorkspaceJob }),
     membership: () => require('./vip.cjs').getStatusAsync(), saveTask: (draft, metadata) => require('./task-center.cjs').saveAiDraft(draft, metadata),
     history: createWorkerReportStore({ directory: path.join(app.getPath('userData'), 'ai-workspace-reports') }),
+    recent: createWorkerReportStore({ directory: path.join(app.getPath('userData'), 'ai-workspace-reports', 'recent'), recent: true }),
     casebook: createWorkerReportStore({ directory: path.join(app.getPath('userData'), 'ai-workspace-casebook'), casebook: true }),
+    chooseBrief: async save => {
+      const options = { filters: [{ name: tr('团队案例'), extensions: ['json'] }] };
+      const answer = save
+        ? await dialog.showSaveDialog(ctx.getMainWindow(), { ...options, defaultPath: 'workbench-case.json' })
+        : await dialog.showOpenDialog(ctx.getMainWindow(), { ...options, properties: ['openFile'] });
+      if (answer.canceled) return null;
+      return save ? answer.filePath : answer.filePaths[0];
+    },
     resolveHandoff: id => require('./ai-analysis-handoff.cjs').resolveForWorkspace(id),
+    linkedSources: {
+      get service() { return require('./reproduction.cjs').getService(); },
+      trace: id => require('./performance-monitor.cjs').readTraceSummary(id),
+      task: id => require('./task-center.cjs').getRunEvidence(id),
+    },
     resolveBasket: (revision, options) => require('./ai-analysis-handoff.cjs').resolveBasket(revision, options),
     resolveTaskTargets: tokens => require('./task-center.cjs').resolveAiTaskTargets(tokens, sender.id),
     activity: require('./workbench-activity.cjs'),
@@ -61,9 +96,10 @@ function register(ipcMain) {
 }
 
 function registerHandlers(ipcMain, { getOwner, factory }) {
-  for (const method of ['sources', 'plan', 'collect', 'refreshPreview', 'analyze', 'generateTask', 'saveTask', 'cancel', 'close',
+  for (const method of ['sources', 'plan', 'collect', 'materialPart', 'refreshPreview', 'analyze', 'generateTask', 'saveTask', 'cancel', 'close',
     'historyList', 'historyLoad', 'historySave', 'historyDelete', 'reportText', 'historyExport', 'comparisonPreview',
-    'casebookList', 'casebookLoad', 'casebookSave', 'casebookUpdate', 'casebookDelete', 'casebookSimilar']) {
+    'casebookList', 'casebookLoad', 'casebookSave', 'casebookUpdate', 'casebookDelete', 'casebookSimilar',
+    'resumeList', 'resumeLoad', 'resumeDiscard', 'knowledgeImport', 'knowledgeExport', 'knowledgeMatches', 'knowledgeTeam']) {
     ipcMain.handle(`ai-workspace:${method}`, async (event, args) => {
       const owner = getOwner();
       if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) {
@@ -71,7 +107,7 @@ function registerHandlers(ipcMain, { getOwner, factory }) {
       }
       let instance = instances.get(event.sender);
       if (!instance) {
-        instance = factory(event.sender); instances.set(event.sender, instance);
+        instance = factory(event.sender, event.senderFrame); instances.set(event.sender, instance);
         if (!watchedOwners.has(event.sender)) {
           const sender = event.sender;
           watchedOwners.add(sender);
@@ -84,5 +120,9 @@ function registerHandlers(ipcMain, { getOwner, factory }) {
     });
   }
 }
-function cleanup() { for (const instance of instances.values()) instance.dispose(); instances.clear(); void cleanupWorkspaceProcessor(); }
+function cleanup() {
+  for (const instance of instances.values()) instance.dispose();
+  instances.clear();
+  return Promise.allSettled([require('./ai-material-freeze.cjs').stopMaterialWorkers(), cleanupWorkspaceProcessor()]);
+}
 module.exports = { register, registerHandlers, cleanup };

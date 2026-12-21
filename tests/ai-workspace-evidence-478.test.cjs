@@ -9,8 +9,8 @@ const { normalizeSelection } = require('../electron/lib/ai-workspace-selection.c
 const { parseAnalysis } = require('../electron/lib/ai-workspace-schema.cjs');
 const result = { summary: 'Synthetic', findings: [{ title: 'Observed', detail: 'Only the fixture.', evidenceIds: ['E1'], citations: [{ evidenceId: 'E1', startLine: 1, endLine: 2000 }] }], hypotheses: [], nextSteps: [], limitations: [] };
 
-test('2000 ordinary long logcat rows above 128 KiB survive freeze and an actual builtin-client fake transport unchanged', async () => {
-  const rows = Array.from({ length: 2000 }, (_, i) => `10-26 10:00:00.123 123 456 I Fixture: row-${i} ${'ordinary diagnostic payload '.repeat(4)}`);
+test('more than 2000 long logcat rows survive a full snapshot, freeze and fake builtin-client transport unchanged', async () => {
+  const rows = Array.from({ length: 2201 }, (_, i) => `10-26 10:00:00.123 123 456 I Fixture: row-${i} ${'ordinary diagnostic payload '.repeat(4)}`);
   const raw = rows.join('\n'); assert.ok(Buffer.byteLength(raw) > 128 * 1024);
   const adbCalls = [], sends = [];
   const evidence = createEvidenceAdapter({ runAdb: async (args, options) => {
@@ -31,16 +31,43 @@ test('2000 ordinary long logcat rows above 128 KiB survive freeze and an actual 
   const collected = await service.call('collect', { caseId, mode: 'diagnose', deviceId: 'fixture-A', question: 'Only synthetic data.', checks: ['logcat_snapshot'] });
   assert.equal(collected.ok, true); assert.equal(sends.length, 0);
   const entry = collected.preview.entries[0];
-  assert.equal(entry.lineCount, 2000); assert.equal(entry.originalLineCount, 2000); assert.equal(entry.retainedLineCount, 2000);
+  assert.equal(entry.lineCount, rows.length); assert.equal(entry.originalLineCount, rows.length); assert.equal(entry.retainedLineCount, rows.length);
   assert.equal(entry.truncated, false); assert.deepEqual(entry.originalLineNumbers, rows.map((_, i) => i + 1));
   assert.equal(entry.text, rows.map((row, i) => `[L${i + 1}] ${row}`).join('\n'));
   assert.equal(entry.events.length, 256); assert.equal(entry.events[0].clockBasis, 'device-local-year-unknown'); assert.ok(entry.timeWarning);
   assert.ok(adbCalls.find(call => call.args.includes('logcat')).options.maxBuffer > 128 * 1024);
-  assert.deepEqual(adbCalls.find(call => call.args.includes('logcat')).args, ['-s', 'fixture-A', 'logcat', '-d', '-v', 'threadtime', '-t', '2000']);
+  assert.deepEqual(adbCalls.find(call => call.args.includes('logcat')).args, ['-s', 'fixture-A', 'logcat', '-d', '-v', 'threadtime']);
   const analyzed = await service.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
   assert.equal(analyzed.ok, true); assert.equal(sends.length, 1); assert.equal(sends[0].max_tokens, 3000);
   assert.deepEqual(JSON.parse(sends[0].messages[1].content).evidence, collected.preview.entries);
   assert.equal(analyzed.result.findings[0].citations[0].endLine, 2000);
+});
+
+test('a device snapshot beyond the old 2 MiB buffer preserves the first and final rows in verified parts', async t => {
+  const { materialDir, discardMaterial } = require('../electron/lib/ai-material-freeze.cjs');
+  const { readTextParts } = require('../electron/lib/ai-material-spool.cjs');
+  const raw = 'first-row\n' + ('x'.repeat(1024) + '\n').repeat(3000) + 'last-row';
+  const calls = [];
+  const adapter = createEvidenceAdapter({ runAdb: async args => {
+    calls.push(args[2]);
+    return { ok: true, stdout: args.includes('get-state') ? 'device' : raw };
+  } });
+  const [entry] = (await adapter.collect({ deviceId: 'fixture-A', selectedChecks: ['logcat_snapshot'] })).entries;
+  t.after(() => discardMaterial(entry));
+  assert.deepEqual(calls, ['get-state', 'logcat', 'get-state']);
+  assert.equal(entry.truncated, false);
+  const metadata = JSON.parse(entry.text.split('\n')[0].slice(5));
+  assert.equal(metadata.lines, 3002);
+  let next = 1, first, last;
+  for await (const part of readTextParts(materialDir(entry.provenance.binding), metadata)) {
+    first ??= part.text;
+    assert.equal(part.start, next);
+    next = part.end + 1;
+    last = part.text;
+  }
+  assert.equal(next, 3003);
+  assert.match(first, /^\[L1\] first-row\n/);
+  assert.match(last, /\[L3002\] last-row$/);
 });
 
 test('literal keyword context merges overlaps, filters locally and preserves original line positions after redaction', async () => {
@@ -59,7 +86,8 @@ test('time filters preserve local/source clock basis and reject invalid or rever
   const text = ['2026-10-26T09:00:00Z old', '2026-10-26T10:00:00Z yes', 'unknown timestamp', '2026-10-26T11:00:00Z late'].join('\n');
   const entry = (await adapter.collect({ text, selection: { from: '2026-10-26T09:30:00Z', to: '2026-10-26T10:30:00Z', contextLines: 0 } })).entries[0];
   assert.deepEqual(entry.originalLineNumbers, [2]); assert.equal(entry.events[0].timestamp, '2026-10-26T10:00:00Z'); assert.ok(entry.timeWarning);
-  for (const selection of [{ from: 'garbage' }, { from: '2026-02-30T10:00' }, { from: '2026-10-27T10:00', to: '2026-10-26T10:00' }, { maxLines: 2001 }, { contextLines: 21 }, { keywords: 'x'.repeat(513) }, { expression: '.*' }]) assert.throws(() => normalizeSelection(selection), { code: 'AI_SELECTION' });
+  assert.equal(normalizeSelection({ maxLines: 2001 }).maxLines, 2001);
+  for (const selection of [{ from: 'garbage' }, { from: '2026-02-30T10:00' }, { from: '2026-10-27T10:00', to: '2026-10-26T10:00' }, { maxLines: 1.5 }, { contextLines: 21 }, { keywords: 'x'.repeat(513) }, { expression: '.*' }]) assert.throws(() => normalizeSelection(selection), { code: 'AI_SELECTION' });
 });
 
 test('yearless device times remain explicitly yearless; unknown serial receipt times are not promoted to event times', async () => {
@@ -72,14 +100,17 @@ test('yearless device times remain explicitly yearless; unknown serial receipt t
   assert.equal(yearless.lineCount, 1); assert.equal(yearless.events[0].clockBasis, 'device-local-year-unknown');
 });
 
-test('multiline redaction retains stable numbering and large Unicode lines stay complete or fail the full payload budget', async () => {
+test('multiline redaction retains stable numbering and large Unicode inputs do not fail the former 20 MiB budget', async t => {
   const adapter = createEvidenceAdapter({});
   const entry = (await adapter.collect({ text: 'begin\n-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----\nend' })).entries[0];
   assert.equal(entry.lineCount, 5); assert.deepEqual(entry.originalLineNumbers, [1, 2, 3, 4, 5]); assert.doesNotMatch(entry.text, /private-data/);
-  const text = '中'.repeat(Math.floor((MAX_SOURCE_BYTES - 64 * 1024) / 3));
+  const text = ('中'.repeat(128) + '\n').repeat(Math.ceil((MAX_SOURCE_BYTES + 1) / 385));
   const long = (await adapter.collect({ text })).entries[0];
-  assert.equal(long.truncated, false); assert.equal(long.text, '[L1] ' + text); assert.doesNotMatch(long.text, /\ufffd/);
-  await assert.rejects(adapter.collect({ text: '中'.repeat(Math.floor(MAX_SOURCE_BYTES / 3)) }), { code: 'AI_EVIDENCE_LIMIT' });
+  t.after(() => require('../electron/lib/ai-material-freeze.cjs').discardMaterial(long));
+  assert.equal(long.truncated, false); assert.equal(long.provenance.origin, 'workspace-batches');
+  assert.equal(long.selectedLineCount, Math.ceil((MAX_SOURCE_BYTES + 1) / 385));
+  assert.equal(JSON.parse(long.text.split('\n')[0].slice(5)).lines, long.selectedLineCount);
+  assert.doesNotMatch(long.text, /\ufffd/);
 });
 
 test('line citations reject unknown IDs, missing source membership, reversed, fractional and out-of-bounds positions', () => {
@@ -92,8 +123,8 @@ test('line citations reject unknown IDs, missing source membership, reversed, fr
   }
 });
 
-test('50k log records and 10k serial records only access the bounded recent window, not every payload', async t => {
-  const payload = 'fixture '.repeat(512), hex = Buffer.from(payload).toString('hex');
+test('50k log records and 10k serial records stream in full while yielding to the main loop', async t => {
+  const payload = 'fixture '.repeat(10), hex = Buffer.from(payload).toString('hex');
   for (const kind of ['log', 'serial']) {
     let reads = 0;
     const count = kind === 'log' ? 50000 : 10000;
@@ -103,23 +134,39 @@ test('50k log records and 10k serial records only access the bounded recent wind
       ? { getLogs: () => [{ source: 'file', identity: 'fixture-large', entries: rows }] }
       : { getSerial: () => ({ terminal: { sessionId: 'fixture-session', path: 'COM-fixture', entries: rows } }) });
     const source = adapter.list()[0]; assert.equal(reads, 0);
-    const started = performance.now(), memory = process.memoryUsage().heapUsed;
+    const started = performance.now();
+    let ticks = 0;
+    const pulse = setInterval(() => ticks++, 1);
+    t.after(() => clearInterval(pulse));
     const snapshot = await adapter.collect({ sourceIds: [source.id] });
-    const duration = performance.now() - started, growth = Math.max(0, process.memoryUsage().heapUsed - memory);
-    t.diagnostic(`${kind}: ${reads}/${count} payloads read, ${duration.toFixed(1)}ms, heap delta ${growth} bytes`);
-    assert.ok(reads < 600, `${kind} unexpectedly scanned all large payloads`);
-    assert.ok(duration < 5000, 'bounded capture should not block for seconds');
-    assert.ok(growth < 64 * 1024 * 1024, 'capture must not copy the complete 40-200MiB source');
+    clearInterval(pulse);
+    t.diagnostic(`${kind}: ${reads}/${count} payloads read, ${(performance.now()-started).toFixed(1)}ms, ${ticks} ticks`);
+    assert.equal(reads, count); assert.ok(ticks > 0);
     const entry = snapshot.entries[0];
-    assert.equal(entry.windowInfo.originalRecords, count); assert.equal(entry.truncated, true); assert.ok(entry.selectionWarning);
-    assert.equal(entry.originalLineNumbers, undefined); assert.ok(Buffer.byteLength(entry.text) <= MAX_SOURCE_BYTES);
+    t.after(() => require('../electron/lib/ai-material-freeze.cjs').discardMaterial(entry));
+    assert.equal(entry.originalLineCount, count); assert.equal(entry.selectedLineCount, count);
+    assert.equal(entry.truncated, false); assert.equal(entry.provenance.origin, 'workspace-batches');
+    assert.ok(Buffer.byteLength(entry.text) < 128 * 1024);
   }
 });
 
-test('a multi-line source record is also bounded before splitting, and a truncated private-key block stays redacted', async () => {
+test('a cancelled retained source stops between batches before visiting its tail', async () => {
+  const controller = new AbortController();
+  let reads = 0;
+  const entries = Array.from({ length: 10000 }, () => ({ get raw() {
+    if (++reads === 100) controller.abort();
+    return 'data';
+  } }));
+  const adapter = createEvidenceAdapter({ getLogs: () => [{ source: 'file', identity: 'cancel', entries }] });
+  await assert.rejects(adapter.collect({ sourceIds: [adapter.list()[0].id], signal: controller.signal }), { code: 'CANCELLED' });
+  assert.ok(reads <= 512);
+});
+
+test('a multi-line source record keeps all lines, and a truncated private-key block stays redacted', async t => {
   const adapter = createEvidenceAdapter({ getLogs: () => [{ source: 'file', identity: 'fixture-lines', entries: [{ raw: 'tiny\n'.repeat(100000) }] }] });
   const entry = (await adapter.collect({ sourceIds: [adapter.list()[0].id] })).entries[0];
-  assert.ok(entry.originalLineCount <= 8000); assert.equal(entry.lineCount, 2000); assert.ok(entry.selectionWarning);
+  t.after(() => require('../electron/lib/ai-material-freeze.cjs').discardMaterial(entry));
+  assert.equal(entry.originalLineCount, 100000); assert.equal(entry.selectedLineCount, 100000); assert.equal(entry.truncated, false);
   const hidden = createEvidenceAdapter({});
   const result = (await hidden.collect({ text: 'partial-secret-fragment\n-----END PRIVATE KEY-----\nvisible' })).entries[0];
   assert.doesNotMatch(result.text, /partial-secret-fragment/); assert.match(result.text, /visible/);

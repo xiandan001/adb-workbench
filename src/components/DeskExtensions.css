@@ -1,0 +1,36 @@
+.desk-extensions > header {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px 14px;
+}
+.desk-extensions > header h3 {margin:0 auto 0 0}
+.desk-extensions > header svg,.extension-format svg {width:16px;height:16px}
+.desk-extensions > p,.extension-guide p {font-size:12px;line-height:1.65;color:var(--muted);margin-top:6px}
+.extension-format {margin:8px 0}
+.extension-format summary {color:var(--accent);padding:6px 0}
+.extension-format[open] summary svg:last-child {transform:rotate(180deg)}
+.extension-guide {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:20px;
+  padding:16px;
+  margin:6px 0 14px;
+  background:var(--soft);
+  border-radius:12px;
+  font-size:13px;
+}
+.extension-guide pre {
+  user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-size:12px;line-height:1.6;
+  margin-top:10px;padding:10px 12px;
+  max-height:210px;overflow:auto;overscroll-behavior:contain;
+  background:var(--paper);border:1px solid var(--line);border-radius:8px;
+}
+.extension-guide button {margin-top:10px;color:var(--accent);border:1px solid var(--line);background:var(--paper)}
+.desk-extensions > [role=alert] {color:light-dark(#be123c,#fda4af);font-size:13px;flex-wrap:wrap}
+.desk-extensions[data-dark=true],.wb-desk[data-dark=true] .desk-extensions {color-scheme:dark}
+@container(max-width:760px) {
+  .extension-guide {grid-template-columns:minmax(0,1fr)}
+  .desk-extensions > header small:only-of-type {order:1;flex-basis:100%}
+}

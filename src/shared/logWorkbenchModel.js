@@ -1,5 +1,6 @@
 import { levelOrder } from './logTypes.js';
 import { createIssueBuckets } from './logIssueBuckets.js';
+import { incidentSignature, addTime, emptyDistribution } from '../../electron/lib/incident-clusters.mjs';
 import { LOG_VIEW_BYTES, logRowByteLength } from './logStream.js';
 
 export const LOG_WORKBENCH_LIMIT = 50000;
@@ -72,21 +73,17 @@ function compileRules(rules = [], allowRegex) {
     } };
   });
 }
-function issueSignature(entry, kind, ruleId) {
-  const message = String(entry.message || entry.raw || '');
-  // Do not merge long, indistinguishable prefixes or different numeric error codes.
-  const text = message.length > 8192 ? ['oversized', entry.id] : message.replace(/\s+/g, ' ').trim();
-  return JSON.stringify([kind, ruleId || '', entry.pkg || entry.processName || '', entry.tag || '', text]);
-}
 function signatureId(value) { let hash = 2166136261; for (let index = 0; index < value.length; index++) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619); return (hash >>> 0).toString(16); }
 
 function createRowEvaluator(filter, rules, allowRegex) {
   const matches = compile(filter, allowRegex), compiledRules = compileRules(rules, allowRegex), needsLower = compiledRules.some(rule => rule.needsLower);
+  const split = new Set(filter?.splitIncidents);
   return entry => {
     if (!matches(entry)) return { matches: false };
     const lowerRaw = needsLower ? entry.raw.toLocaleLowerCase() : '', rule = compiledRules.find(candidate => candidate.test(entry, lowerRaw));
     const kind = rule?.kind || (['E', 'F', 'A'].includes(entry.level) ? 'error' : '');
-    return { matches: true, rule, kind, signature: kind ? issueSignature(entry, kind, rule?.id) : '' };
+    const signature = !kind ? '' : filter?.disableIncidents ? JSON.stringify([entry.id]) : incidentSignature(entry, kind, rule?.id, split);
+    return { matches: true, rule, kind, signature };
   };
 }
 
@@ -95,18 +92,26 @@ function issueClock(entry) {
   const source = logEntryTimestamp(entry);
   return source.value !== null ? source : logEntryTimestamp(entry, 'received');
 }
-function issueGroups(contextIds) {
+function issueGroups(contextIds, page) {
   const groups = new Map(); let ungroupedIssueCount = 0;
   return { visit(entry, index, { kind, rule, signature }, timestamp = issueClock(entry), count = 1,
-    basis = timestamp.basis, min = timestamp.value, max = timestamp.value) {
+    basis = timestamp.basis, min = timestamp.value, max = timestamp.value, memberIds, distribution) {
     let group = groups.get(signature);
     if (!group) {
       if (groups.size === LOG_ISSUE_LIMIT) { ungroupedIssueCount += count; return; }
       group = { id: `issue-${signatureId(signature)}-${groups.size}`, signature, kind, ruleId: rule?.id || '', label: rule?.label || '', count: 0, firstTime: null, lastTime: null, timeBasis: timestamp.value === null ? 'unknown' : timestamp.basis,
-        reliableDate: timestamp.reliableDate, representativeId: entry.id, contextIds: contextIds(index) };
+        reliableDate: timestamp.reliableDate, representativeId: entry.id, distribution: emptyDistribution(), contextIds: contextIds(index) };
       groups.set(signature, group);
     }
+    if (page?.signature === signature) {
+      group.memberIds ??= [];
+      const from = Math.max(0, page.offset - group.count), to = Math.min(count, page.offset + 8 - group.count);
+      for (let i = from; i < to; i++) group.memberIds.push(memberIds ? memberIds[i] : entry.id);
+    }
     group.count += count;
+    group.lastId = memberIds ? memberIds[memberIds.length - 1] : entry.id;
+    if (distribution) for (let i = 0; i < distribution.length; i++) group.distribution[i] += distribution[i];
+    else addTime(group.distribution, timestamp.value);
     if (min !== null && group.timeBasis === basis && !(count > 1 && basis === 'mixed')) {
       group.firstTime = group.firstTime === null ? min : Math.min(group.firstTime, min);
       group.lastTime = group.lastTime === null ? max : Math.max(group.lastTime, max);
@@ -117,7 +122,7 @@ function issueGroups(contextIds) {
 // Full queries and the non-regex UI fallback still use exactly the same issue grouping policy.
 export function createLogQuery(rows, { filter = {}, timeRange, rules = [], allowRegex = true, evaluateEntry } = {}) {
   const evaluate = evaluateEntry || createRowEvaluator(filter, rules, allowRegex), time = timeWindow(rows, timeRange), ids = [], counts = levelCounts();
-  const groups = issueGroups(index => rows.slice(Math.max(0, index - 5), index + 6).map(row => row.id));
+  const groups = issueGroups(index => rows.slice(Math.max(0, index - 5), index + 6).map(row => row.id), filter.incidentPage);
   return { visit(entry, index) {
     if (!time.accept(entry)) return;
     const result = evaluate(entry);
@@ -156,13 +161,13 @@ function createAppendProjection() {
       }
     }
     return true;
-  }, finish(delta) {
+  }, finish(delta, page) {
     const groups = issueGroups(at => {
       const context = [];
       const position = at - offset;
       for (let i = Math.max(head, position - 5); i < Math.min(ordered.length, position + 6); i++) context.push(ordered[i].id);
       return context;
-    });
+    }, page);
     issueRows.visit(groups.visit);
     const output = { ...(delta ? { droppedMatches: dropped, addedIds: matches.slice(Math.max(matchHead, lastSentEnd)) } : { ids: matches.slice(matchHead) }),
       counts: { ...counts }, total: ordered.length - head, ...groups.finish(), unknownTimeCount: 0, timeWarnings: [] };
@@ -170,6 +175,27 @@ function createAppendProjection() {
     return output;
   } };
 }
+// A busy device can fill the entire rolling buffer in less than a minute.
+// When all dated rows fit, only undated rows need excluding. Check both
+// limits (not just the first/last row), since device clocks can jump.
+function coveredRecent(rows, range) {
+  const basis = range.basis === 'received' ? 'received' : 'source';
+  const warnings = new Set();
+  let min = Infinity, max = -Infinity, unknownTimeCount = 0;
+  if (!Number.isFinite(range.durationMs) || range.durationMs < 0 || range.durationMs > 86400000) return null;
+  for (const row of rows) {
+    const time = logEntryTimestamp(row, basis);
+    if (time.value === null) {
+      unknownTimeCount++; warnings.add('UNKNOWN_TIME_EXCLUDED'); continue;
+    }
+    if (basis === 'source' && time.basis !== 'explicit-offset') warnings.add(time.reliableDate ? 'SOURCE_LOCAL_TIME' : 'SOURCE_YEAR_UNKNOWN');
+    min = Math.min(min, time.value);
+    max = Math.max(max, time.value);
+    if (max - min > range.durationMs) return null;
+  }
+  return Number.isFinite(max) ? { basis, unknownTimeCount, timeWarnings: [...warnings] } : null;
+}
+
 export function createLogViewIndex({ limit = LOG_WORKBENCH_LIMIT, maxBytes = LOG_WORKBENCH_BYTES } = {}) {
   const rows = new Map(), sizes = new Map(); let bytes = 0, omittedRows = 0, evaluatorKey = '', evaluator, evaluated = new WeakMap();
   let incremental, lastRequest, activeKey = '', changed = [];
@@ -190,26 +216,39 @@ export function createLogViewIndex({ limit = LOG_WORKBENCH_LIMIT, maxBytes = LOG
     }
     return { size: rows.size, bytes, omittedRows };
   }, query(options = {}, wire) {
-    const key = JSON.stringify([options.filter || {}, options.rules || [], options.allowRegex !== false]);
+    const { incidentPage, ...predicate } = options.filter || {};
+    const key = JSON.stringify([predicate, options.rules || [], options.allowRegex !== false]);
     if (key !== evaluatorKey) { evaluator = createRowEvaluator(options.filter || {}, options.rules || [], options.allowRegex !== false); evaluated = new WeakMap(); evaluatorKey = key; }
     let evaluatedRows = 0;
     const evaluateEntry = entry => { let value = evaluated.get(entry); if (!value) { value = evaluator(entry); evaluated.set(entry, value); evaluatedRows++; } return value; };
-    if (wire && (!options.timeRange || options.timeRange.kind === 'all')) {
+    const recent = wire && options.timeRange?.kind === 'recent' ? coveredRecent(rows.values(),options.timeRange) : null;
+    if (wire && (recent || !options.timeRange || options.timeRange.kind === 'all')) {
+      const projectionKey = recent ? JSON.stringify([key,recent.basis,options.timeRange.durationMs]) : key;
       // Only incoming rows are evaluated on this path. Caching every predicate
       // object separately would add a 50k-entry allocation on each filter edit.
-      const append = row => { incremental.append(row, evaluator(row)); evaluatedRows++; };
-      let reusable = incremental && activeKey === key;
+      const append = row => {
+        if (recent && logEntryTimestamp(row,recent.basis).value === null) {
+          incremental.append(row, { matches:false });
+          return;
+        }
+        incremental.append(row, evaluator(row)); evaluatedRows++;
+      };
+      let reusable = incremental && activeKey === projectionKey;
       if (reusable) for (const change of changed) {
         if (change.row) append(change.row);
         else if (!incremental.drop(change.id)) { reusable = false; break; }
       }
       if (!reusable) {
-        incremental = createAppendProjection(); activeKey = key;
+        incremental = createAppendProjection(); activeKey = projectionKey;
         for (const entry of rows.values()) append(entry);
       }
       changed = [];
       const delta = Boolean(reusable && wire.base === lastRequest && Number.isSafeInteger(lastRequest));
-      const result = incremental.finish(delta);
+      const result = incremental.finish(delta, incidentPage);
+      if (recent) {
+        result.unknownTimeCount=recent.unknownTimeCount;
+        result.timeWarnings=recent.timeWarnings;
+      }
       lastRequest = wire.request;
       return { ...result, ...(delta && { baseRequest: wire.base }), retainedBytes: bytes, omittedRows, evaluatedRows };
     }

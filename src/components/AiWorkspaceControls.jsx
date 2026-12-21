@@ -4,7 +4,6 @@ import { tr, useLocale } from '../shared/i18n';
 export function AiWorkspaceSelection({ selection, onChange, disabled, theme }) {
   useLocale();
   const input = `w-full min-w-0 rounded-lg border px-2.5 py-2 text-xs disabled:opacity-50 ${theme.input}`;
-  const number = (key, value, min, max) => onChange({ ...selection, [key]: Math.min(max, Math.max(min, Number(value) || min)) });
   return <details className={`rounded-lg border p-3 ${theme.input}`}>
     <summary className="cursor-pointer text-xs font-medium"><Filter size={13} className="mr-2 inline" />{tr('本机证据筛选')}</summary>
     <div className="mt-3 space-y-3">
@@ -13,10 +12,11 @@ export function AiWorkspaceSelection({ selection, onChange, disabled, theme }) {
         <label className="min-w-0 space-y-1.5"><span className="text-xs">{tr('开始时间（来源本地时间）')}</span><input type="datetime-local" value={selection.from} disabled={disabled} onChange={event => onChange({ ...selection, from: event.target.value })} className={input} /></label>
         <label className="min-w-0 space-y-1.5"><span className="text-xs">{tr('结束时间（来源本地时间）')}</span><input type="datetime-local" value={selection.to} disabled={disabled} onChange={event => onChange({ ...selection, to: event.target.value })} className={input} /></label>
       </div>
-      <div className="grid grid-cols-2 gap-3">
-        <label className="space-y-1.5"><span className="text-xs">{tr('命中前后保留行数')}</span><input type="number" min={0} max={20} value={selection.contextLines} disabled={disabled} onChange={event => number('contextLines', event.target.value, 0, 20)} className={input} /></label>
-        <label className="space-y-1.5"><span className="text-xs">{tr('每份最多保留行数')}</span><input type="number" min={1} max={2000} value={selection.maxLines} disabled={disabled} onChange={event => number('maxLines', event.target.value, 1, 2000)} className={input} /></label>
-      </div>
+      <label className="flex flex-wrap items-center gap-3 text-xs"><span>{tr('命中前后保留行数')}</span>
+        <input type="number" min={0} max={20} value={selection.contextLines} disabled={disabled}
+          onChange={event => onChange({ ...selection, contextLines: Math.min(20, Math.max(0, Number(event.target.value) || 0)) })}
+          className={`${input} max-w-24`} />
+      </label>
       <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr('先在本机筛选，再脱敏并生成预览。未知时间会明确标注，不代表不同设备时钟已对齐。')}</p>
     </div>
   </details>;

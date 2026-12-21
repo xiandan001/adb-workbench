@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>卓控台 · 现场助手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f7;color:#132d30;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:30px 22px 60px}header,.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:26px;margin:0}h2{margin:0 0 12px;font-size:18px}header span{color:#007962;padding:4px 12px;border-radius:20px;background:#d9f6ea}
+.columns{display:grid;grid-template-columns:1.1fr 1fr;gap:18px;align-items:start}
+section{padding:22px;border:1px solid #d4e2df;border-radius:17px;background:#fff;box-shadow:0 6px 16px #17283406}
+label{display:block;font-weight:550;margin-top:12px}button,input,select,textarea{font:inherit;color:inherit;border:1px solid #bbceca;border-radius:9px;padding:7px 11px;background:transparent}
+select,textarea,input:not([type=checkbox]){width:100%;margin-top:5px}input[type=checkbox]{accent-color:#008e70}
+textarea{resize:vertical;min-height:95px}button{cursor:pointer}button:disabled,input:disabled{opacity:.45;cursor:not-allowed}
+button:hover:not(:disabled){border-color:#008e70}.primary{background:#007961;color:white;border-color:#007961}
+:focus-visible{outline:3px solid #55cead}small,p{color:#50686b}p{margin:10px 0 16px}.hint{padding:10px;background:#e8f7f2;border-radius:8px;color:#076152}
+#status{font-weight:500;color:#965412;overflow-wrap:anywhere}#preview{min-height:150px;max-height:46vh;overflow:auto;padding:14px;border-radius:10px;background:#f0f4f5;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+canvas{max-width:100%;touch-action:none;cursor:crosshair;border:1px solid #c5dad6}#baud{width:110px}#serialTools{margin-top:6px}
+[hidden]{display:none!important}@media(max-width:740px){.columns{grid-template-columns:1fr}main{padding:14px}section{padding:16px}}
+</style>
+<main>
+  <header><h1>卓控台 · 现场助手</h1><span>离线 · 只读</span></header>
+  <p>双击此文件即可使用，无需安装或登录。选择现象，按需授权材料，检查脱敏预览后保存到本机。不会自动上传。串口采集需支持 Web Serial 的浏览器。</p>
+  <div class="columns">
+    <section id="form">
+      <h2>1　记录现场</h2>
+      <label>故障现象<select id="scenario"></select></label>
+      <p id="guide" class="hint"></p>
+      <label>材料类型<select id="kind"><option value="incident">首次采集</option><option value="baseline">同条件正常样本</option><option value="supplement">补充采集</option></select></label>
+      <label id="parent" hidden>原问题编号<input id="caseId" maxlength="36" placeholder="粘贴研发端提供的编号"></label>
+      <label>现场观察<textarea id="observation" maxlength="4000" placeholder="发生时间、指示灯、操作顺序、可见现象；不要填写账号或密码"></textarea></label>
+      <h2>2　可选材料</h2>
+      <small>每项单独授权。没有 ADB 或无法授权时，可只保留现场观察。建议预留 5 MiB 可用空间。</small>
+      <label><input type="checkbox" id="logGrant"> 加入已授权的本地日志片段</label>
+      <input id="log" type="file" accept=".txt,.log" disabled>
+      <small>仅取前 64 KiB；不会读取其他文件。</small>
+      <label><input type="checkbox" id="serialGrant"> 只读采集所选串口（约 5 秒）</label>
+      <div class="bar" id="serialTools">
+        <select id="baud" aria-label="波特率"><option>115200</option><option>921600</option><option>9600</option></select>
+        <button id="startSerial" disabled>选择串口并读取</button>
+        <button id="stopSerial" disabled>停止，保留已读</button>
+      </div>
+      <small>不发送指令。打开串口可能影响控制线状态，仅在现场允许时使用。</small>
+      <label><input type="checkbox" id="photoGrant"> 加入一张授权图片</label>
+      <input id="photo" type="file" accept="image/png,image/jpeg" disabled>
+      <small>在下方图片上拖动绘制黑色遮罩，重新选择图片可重置。请手动遮住隐私区域。</small>
+      <canvas id="canvas" hidden></canvas>
+    </section>
+    <section>
+      <h2>3　脱敏与保存</h2>
+      <p id="space">正在检查浏览器存储估算…</p>
+      <p id="status" role="status" aria-live="polite"></p>
+      <button id="review" class="primary">生成脱敏预览</button>
+      <pre id="preview">已选材料将显示在此处。可选材料未授权时不会包含在包中。</pre>
+      <p>自动遮盖不能识别所有隐私。确认文字和图片后再交给负责人。SHA-256 用于检查内容完整性，不证明发送者身份。</p>
+      <label><input id="confirm" type="checkbox" disabled> 已核对全部所选材料，同意保存到本机</label>
+      <p class="bar"><button id="save" class="primary" disabled>保存现场包</button><button id="cancel">取消预览，保留材料</button></p>
+      <small>将 .awbfield 文件交给研发人员，用卓控台「测试中心 → 产物 → 现场助手」打开。如浏览器阻止下载，请检查保存位置和剩余空间。</small>
+    </section>
+  </div>
+</main>
+<script id="field-core">
+globalThis.Field=(()=>{
+  const guides={
+    boot:['无法开机','记录通电时间、指示灯和背光变化。可选串口启动输出和指示灯照片。'],
+    black:['黑屏','说明是否有声音、背光和信号提示，附实屏照片与故障时间段日志。'],
+    wifi:['无法联网','记录有线或无线、连接失败阶段和错误提示。不要填写网络密钥。'],
+    app:['应用异常','记录应用版本、异常步骤、期望表现和提示，可附应用异常日志。'],
+    serial:['串口无响应','记录接线方式、波特率与收发灯状态；如经授权可短时只读监听。'],
+    freeze:['系统卡顿','记录开始时间、卡住前的操作和持续时间，附相同时段日志或画面。']
+  };
+  const optional=['log','serial','photo'];
+  const statuses={ok:'已采集',denied:'授权被拒绝',unavailable:'设备或材料不可用',space:'空间不足或文件过大',cancelled:'已中断，保留已获材料'};
+  function clean(text){
+    return String(text).slice(0,65536)
+      .replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/gi,'[已遮盖]')
+      .replace(/(?:password|passwd|pwd|passphrase|account|username|user|login|client_secret|token|cookie|api[_-]?key|authorization|账号|帐号|用户名|密码|口令|密钥)["'\s]*[:=：][^\n\r]*/gi,'[已遮盖]')
+      .replace(/(?:bearer\s+|(?:sk-|gh[pousr]_|github_pat_))[\w./+=-]+/gi,'[已遮盖]')
+      .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[已遮盖]')
+      .replace(/(?:C:\\Users\\|\/home\/|\/Users\/)[^/\\\s]+/gi,'[用户目录]')
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'');
+  }
+  const available=(free,bytes)=>free==null || free>=bytes+65536;
+  async function pack({scenario,kind,caseId,events,authorized}){
+    if(!Object.hasOwn(guides,scenario) || !['incident','baseline','supplement'].includes(kind) ||
+       !authorized.every(key=>optional.includes(key)) || events.some(e=>!['observation',...optional].includes(e.source))) throw Error('材料类型无效');
+    const selected=events.filter(e=>e.source==='observation'||authorized.includes(e.source)).map(e=>{
+      if(!Object.hasOwn(statuses,e.status))throw Error('采集状态无效');
+      return {source:e.source,at:e.at,status:e.status,text:e.source==='photo'?e.text:clean(e.text)};
+    });
+    if(!selected.some(e=>e.text.trim())) throw Error('请先填写现场观察或采集至少一项材料。');
+    if(kind==='supplement' && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(caseId)) throw Error('请输入原问题编号。');
+    const payload={version:1,id:crypto.randomUUID(),caseId:kind==='supplement'?caseId:crypto.randomUUID(),kind,scenario,
+      createdAt:Date.now(),authorized:[...new Set(authorized)],events:selected};
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)));
+    const sha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+    return JSON.stringify({payload,sha256});
+  }
+  return {guides,optional,statuses,available,pack};
+})();
+</script>
+<script>
+(()=>{
+  'use strict';
+  const el=id=>document.getElementById(id),notice=text=>{el('status').textContent=text;};
+  const canvas=el('canvas'),items={},generation={log:0,photo:0};
+  const sourceNames={observation:'现场观察',log:'日志',serial:'串口',photo:'已遮罩图片'};
+  let preview='',revision=0,free=null,reader=null,interrupt=false,reading=false;
+  for(const [key,[label]] of Object.entries(Field.guides)) el('scenario').add(new Option(label,key));
+  function invalidate(){
+    preview='';revision++;
+    el('preview').textContent='材料变更后请重新生成预览。';
+    el('confirm').checked=false;el('confirm').disabled=true;el('save').disabled=true;
+    el('guide').textContent=Field.guides[el('scenario').value][1];
+    el('parent').hidden=el('kind').value!=='supplement';
+  }
+  invalidate();
+  el('form').addEventListener('input',invalidate);
+  function remember(source,text,status='ok'){
+    items[source]={source,text,status,at:Date.now()};
+    invalidate();notice(sourceNames[source]+' · '+Field.statuses[status]);
+  }
+  async function space(){
+    const storage=await navigator.storage?.estimate?.().catch(()=>null);
+    free=storage&&Number.isFinite(storage.quota-storage.usage)?storage.quota-storage.usage:null;
+    el('space').textContent=free===null?'无法估算空间。请检查保存位置，建议预留 5 MiB。':'浏览器可用空间估算：'+Math.floor(free/1048576)+' MiB，不代表下载盘空间。';
+  }
+  void space();
+  function stop(){interrupt=true;reader?.cancel().catch(()=>{});}
+  for(const source of Field.optional) el(source+'Grant').onchange=()=>{
+    const allowed=el(source+'Grant').checked;
+    if(source==='serial'){el('startSerial').disabled=!allowed||reading;if(!allowed)stop();}
+    else {el(source).disabled=!allowed;el(source).value='';generation[source]++;}
+    if(!allowed){delete items[source];if(source==='photo'){canvas.hidden=true;canvas.width=0;}}
+    invalidate();
+  };
+  for(const source of ['log','photo']) el(source).onchange=async()=>{
+    const file=el(source).files[0],ticket=++generation[source];
+    if(!file || !el(source+'Grant').checked)return;
+    const valid=()=>generation[source]===ticket && el(source+'Grant').checked;
+    if(source==='photo'){canvas.hidden=true;canvas.width=0;}
+    delete items[source];invalidate();
+    try{
+      if(!Field.available(free,source==='log'?Math.min(file.size,65536):2000000) || source==='photo'&&file.size>12*1024*1024)return remember(source,'','space');
+      if(source==='log'){
+        const text=await file.slice(0,65536).text();
+        if(valid())remember(source,text,text?'ok':'unavailable');
+      }else {
+        if(!['image/png','image/jpeg'].includes(file.type))throw Error();
+        const bitmap=await createImageBitmap(file);
+        try{
+          if(!valid())return;
+          const zoom=Math.min(1,960/bitmap.width,540/bitmap.height);
+          canvas.width=Math.max(1,Math.floor(bitmap.width*zoom));canvas.height=Math.max(1,Math.floor(bitmap.height*zoom));
+          const ctx=canvas.getContext('2d');ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+          canvas.hidden=false;remember(source,'');
+        }finally{bitmap.close();}
+      }
+    }catch{if(valid())remember(source,'','unavailable');}
+  };
+  let origin;
+  function coords(e){const r=canvas.getBoundingClientRect();return [(e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height];}
+  canvas.onpointerdown=e=>{origin=coords(e);canvas.setPointerCapture(e.pointerId);invalidate();};
+  canvas.onpointerup=e=>{
+    if(!origin)return;
+    const [x,y]=coords(e);
+    canvas.getContext('2d').fillRect(origin[0],origin[1],x-origin[0],y-origin[1]);origin=null;invalidate();
+  };
+  el('stopSerial').onclick=stop;window.addEventListener('pagehide',stop);
+  el('startSerial').onclick=async()=>{
+    if(reading || !el('serialGrant').checked)return;
+    if(!navigator.serial)return remember('serial','','unavailable');
+    if(!Field.available(free,65536))return remember('serial','','space');
+    reading=true;interrupt=false;el('review').disabled=true;
+    el('startSerial').disabled=true;el('stopSerial').disabled=false;invalidate();
+    let port,timer,status='ok',text='';
+    const decoder=new TextDecoder();
+    try{
+      port=await navigator.serial.requestPort();
+      if(interrupt)return;
+      await port.open({baudRate:Number(el('baud').value)});
+      if(interrupt)return;
+      reader=port.readable.getReader();notice('串口只读监听中…');
+      timer=setTimeout(()=>reader?.cancel().catch(()=>{}),5000);
+      while(!interrupt && text.length<65536){
+        const part=await reader.read();
+        if(part.done)break;
+        text+=decoder.decode(part.value,{stream:true});
+      }
+      text+=decoder.decode();
+      if(!text)status='unavailable';
+    }catch(error){status=['NotAllowedError','NotFoundError'].includes(error.name)?'denied':'unavailable';}
+    finally{
+      clearTimeout(timer);reader?.releaseLock();reader=null;await port?.close().catch(()=>{});
+      if(el('serialGrant').checked)remember('serial',text,interrupt?'cancelled':status);
+      reading=false;el('review').disabled=false;el('stopSerial').disabled=true;el('startSerial').disabled=!el('serialGrant').checked;
+    }
+  };
+  el('review').onclick=async()=>{
+    invalidate();const ticket=revision;
+    try {
+      const authorized=Field.optional.filter(key=>el(key+'Grant').checked);
+      const events=[];
+      if(el('observation').value.trim())events.push({source:'observation',at:Date.now(),text:el('observation').value,status:'ok'});
+      for(const key of authorized){
+        const event=items[key]||{source:key,at:Date.now(),text:'',status:'unavailable'};
+        events.push(key==='photo'&&!canvas.hidden?{...event,text:canvas.toDataURL('image/png').split(',')[1]}:event);
+      }
+      const body=await Field.pack({scenario:el('scenario').value,kind:el('kind').value,caseId:el('caseId').value.trim(),authorized,events});
+      if(ticket!==revision)return;
+      const {payload,sha256}=JSON.parse(body),size=new Blob([body]).size;
+      el('preview').textContent=Field.guides[payload.scenario][0]+' · '+Math.ceil(size/1024)+' KiB\n问题编号：'+payload.caseId+'\n\n'+
+        payload.events.map(e=>sourceNames[e.source]+' · '+Field.statuses[e.status]+'\n'+(e.source==='photo'?'见左侧已处理图片':e.text)).join('\n\n')+'\n\nSHA-256: '+sha256;
+      if(!Field.available(free,size)||size>4194304)throw Error('可用空间不足或包过大。材料仍在本页，可取消图片后重试。');
+      preview=body;el('confirm').disabled=false;notice('请核对脱敏结果。');
+    }catch(error){notice(error.message);}
+  };
+  el('confirm').onchange=()=>{el('save').disabled=!preview||!el('confirm').checked;};
+  el('save').onclick=()=>{
+    if(!preview || !el('confirm').checked)return;
+    const link=document.createElement('a'),url=URL.createObjectURL(new Blob([preview],{type:'application/json'}));
+    link.download='field-'+JSON.parse(preview).payload.id+'.awbfield';link.href=url;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);notice('已请求保存，请在下载目录核对文件。');
+  };
+  el('cancel').onclick=()=>{stop();invalidate();notice('已取消，仍可调整材料。');};
+})();
+</script>
+</html>

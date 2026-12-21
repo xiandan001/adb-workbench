@@ -12,7 +12,25 @@ async function run() {
   if (operation === 'decode') {
     const data = JSON.parse(Buffer.from(payload.bytes).toString('utf8'));
     if (data.schemaVersion !== 1 || data.id !== payload.id || typeof data.savedAt !== 'string' || !Number.isFinite(Date.parse(data.savedAt))) throw Error(tr('不支持的会话格式'));
-    return { ...normalizeSession(data), id: data.id, savedAt: data.savedAt };
+    const session = { ...normalizeSession(data), id: data.id, savedAt: data.savedAt };
+    if(payload.search){
+      const {redactWorkspaceText}=require('./ai-workspace-redaction.cjs');
+      const {terms,line}=payload.search;
+      const result=[];
+      const preview=Number.isInteger(line);
+      const start=preview?Math.max(0,line-6):0;
+      const end=preview?Math.min(session.entries.length,line+5):session.entries.length;
+      for(let i=start;i<end;i++){
+        const raw=session.entries[i].raw;
+        const text=raw.toLocaleLowerCase();
+        if(!preview&&!terms.every(word=>text.includes(word)))continue;
+        const at=preview?0:Math.max(0,text.indexOf(terms[0])-50);
+        result.push({line:i+1,snippet:redactWorkspaceText(raw).slice(at,at+(preview?2048:185))});
+        if(!preview&&result.length===8)break;
+      }
+      return result;
+    }
+    return payload.reviewsOnly ? require('./shared-ai-review.cjs').sessionRecords(session) : session;
   }
   if (operation === 'encode') {
     const session = { ...normalizeSession(payload.input), id: payload.id, savedAt: payload.savedAt };

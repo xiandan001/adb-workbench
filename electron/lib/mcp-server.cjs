@@ -1,5 +1,6 @@
 const { tr, withLocale } = require('./localization.cjs');
-const { reviewDescriptions, instructions: reviewInstructions, recoveryAction, scopeTools, logPageSize, isLogPage } = require('./mcp-guidance.cjs');
+const { reviewDescriptions, instructions: reviewInstructions, recoveryAction, scopeTools, allowsTool, logPageSize, isLogPage } = require('./mcp-guidance.cjs');
+const { createMcpReferences } = require('./mcp-scope-migration.cjs');
 const { workerToken, callFirmwareStation } = require('./firmware-mcp-local.cjs');
 // MCP HTTP Server 集成 - 提供 AI 工具接口
 // 该模块启动一个 HTTP 服务器，实现 MCP（Model Context Protocol）协议
@@ -45,8 +46,12 @@ let mcpSessionCleanupTimer = null;
 
 function offlineProviders() {
   const review = require('./mcp-task-review.cjs');
-  return [review.createRunReader(id => require('./task-center.cjs').loadAgentRunReview(id)),
-    require('./mcp-evidence-review.cjs'), require('./mcp-task-draft.cjs'), require('./mcp-protocol-panel.cjs'),
+  const runs=review.createRunReader(id=>require('./task-center.cjs').loadAgentRunReview(id));
+  const evidence=require('./mcp-evidence-review.cjs'), panel=require('./mcp-protocol-panel.cjs');
+  const workbench=require('./mcp-guidance.cjs').createWorkbenchReview({runs,panel,evidence,
+    quality:id=>require('./regression-report.cjs').readAgentRegression(id),
+    candidates:()=>require('./task-center.cjs').listAgentCandidates(), logs:()=>logAnalyzer.getAnalysisSnapshots()});
+  return [workbench,runs,evidence,require('./mcp-task-draft.cjs'),panel,
     require('./mcp-firmware.cjs').createFirmwareReader(platform => readFirmwareSnapshot(platform), Date.now,
       (op, args) => workerToken() ? callFirmwareStation(op, args) : null),
     require('./mcp-firmware-prepare.cjs').createFirmwarePreparation()];
@@ -561,6 +566,7 @@ function startMcpHttpServer() {
   const providers = offlineProviders(), toolNames = new Set(buildMcpTools(providers).map(tool => tool.name));
   const offline = new Map(providers.flatMap(p => p.tools.map(tool => [tool.name,p])));
   const firmwarePreparation = offline.get('firmware_prepare');
+  const stateless = new Map();
 
   // The listening socket can inherit the locale of the IPC call that started it.
   const server = http.createServer((req, res) => withLocale(undefined, () => handleRequest(req, res)));
@@ -596,19 +602,21 @@ function startMcpHttpServer() {
     if (req.method === 'GET' && url.pathname === '/mcp/config') {
       const host = req.headers.host ?? `127.0.0.1:${mcpPort}`;
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { url: `http://${host}/mcp`, headers: {} } } }));
+      res.end(JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { url: `http://${host}/mcp?scope=review`, headers: {} } } }));
       return;
     }
 
     if (url.pathname === '/mcp') {
       const requestedScope = url.searchParams.getAll('scope');
       const scope = requestedScope[0] ?? null;
-      if (requestedScope.length > 1 || scope !== null && !Object.hasOwn(scopeTools, scope)) {
+      if (requestedScope.length > 1 || [...url.searchParams.keys()].some(key => key !== 'scope') ||
+          scope !== null && scope !== 'full' && !Object.hasOwn(scopeTools, scope)) {
         res.statusCode = 400; res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(jsonRpcError(null, -32602, 'Invalid MCP scope'))); return;
       }
       const sid = req.headers['mcp-session-id'];
       const session = mcpSessions.get(sid);
+      const current = () => mcpEnabled && mcpServerInstance === server && (!sid || mcpSessions.get(sid) === session);
       if (sid && (!session || session.scope !== scope)) {
         res.statusCode = 404; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(jsonRpcError(null, -32001, 'Unknown MCP session'))); return;
       }
@@ -628,11 +636,12 @@ function startMcpHttpServer() {
           res.end(JSON.stringify(jsonRpcError(null,-32600,'Invalid request'))); return;
         }
         const id = body.id ?? null;
+        if (!current()) { res.statusCode = 403; res.end(); return; }
 
         if (body.method === 'initialize') {
           const sessionId = randomUUID();
           const version = body.params?.protocolVersion === MCP_PROTOCOL_VERSION ? MCP_PROTOCOL_VERSION : '2025-06-18';
-          mcpSessions.set(sessionId, { createdAt: Date.now(), version, scope });
+          mcpSessions.set(sessionId, { createdAt: Date.now(), version, scope, refs:createMcpReferences() });
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/json');
           res.setHeader('Mcp-Session-Id', sessionId);
@@ -656,9 +665,7 @@ function startMcpHttpServer() {
           res.end(JSON.stringify(jsonRpcResult(id, {}))); return;
         }
         if (body.method === 'tools/list') {
-          let tools = buildMcpTools(providers);
-          if (scope) tools = tools.filter(tool => scopeTools[scope].includes(tool.name));
-          else tools = tools.filter(tool => tool.name !== 'firmware_flash' && tool.name !== 'firmware_prepare');
+          const tools = buildMcpTools(providers).filter(tool => allowsTool(scope, tool.name));
           if (scope === 'logs') {
             for (const tool of tools.filter(tool => isLogPage(tool.name))) {
               tool.inputSchema.properties.limit.default = logPageSize;
@@ -671,7 +678,7 @@ function startMcpHttpServer() {
         if (body.method === 'tools/call') {
           const revision = mcpRevision;
           const permitted = canUseMembershipFeature(await readMcpMembership(), 'mcp');
-          if (!permitted || !mcpEnabled || revision !== mcpRevision) {
+          if (!permitted || !current() || revision !== mcpRevision) {
             if (!permitted) res.once('finish', () => {
               if (revision === mcpRevision) synchronizeMcpMembership(null);
             });
@@ -682,7 +689,7 @@ function startMcpHttpServer() {
           }
           const toolName = body.params?.name;
           const toolArgs = body.params?.arguments === undefined ? {} : body.params.arguments;
-          if (!toolNames.has(toolName) || scope && !scopeTools[scope].includes(toolName) ||
+          if (!toolNames.has(toolName) || !allowsTool(scope,toolName) ||
               (toolName === 'firmware_flash' || toolName === 'firmware_prepare') && (scope !== 'firmware' || !session)) {
             res.statusCode = 200; res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify(jsonRpcError(id, -32602, toolName ? 'Unknown tool' : 'Missing tool name'))); return;
@@ -700,12 +707,18 @@ function startMcpHttpServer() {
             let result;
             if (offline.has(toolName)) {
               const provider = offline.get(toolName);
-              let value = await (toolName === 'firmware_prepare'
-                ? provider.call(toolName, toolArgs, sessionId, controller.signal) : provider.call(toolName, toolArgs));
+              // Legacy clients without initialize retain a listener-local namespace
+              // per route. It is never shared with an initialized MCP session.
+              if (!session && !stateless.has(scope)) stateless.set(scope,createMcpReferences());
+              const refs = session?.refs || stateless.get(scope);
+              const firmware = toolName.startsWith('firmware_');
+              const resolved = firmware ? {args:toolArgs} : refs.resolve(toolArgs);
+              let value = resolved.error ? {ok:false,code:resolved.error} : await (toolName === 'firmware_prepare'
+                ? provider.call(toolName, toolArgs, sessionId, controller.signal) : provider.call(toolName, resolved.args));
               if (toolName === 'firmware_status' && scope !== 'firmware' && value?.canRunFromMcp) {
                 value = { ...value, canRunFromMcp: false };
               }
-              const stillEnabled = canUseMembershipFeature(await readMcpMembership(),'mcp') && mcpEnabled && revision === mcpRevision;
+              const stillEnabled = canUseMembershipFeature(await readMcpMembership(),'mcp') && current() && revision === mcpRevision;
               if (!stillEnabled || res.destroyed) {
                 if (!res.destroyed) { res.statusCode=403;res.end(); }
                 return;
@@ -714,6 +727,7 @@ function startMcpHttpServer() {
                 const isPackage = toolName === 'evidence_timeline' || toolName === 'evidence_event_context';
                 value = { ok: false, code: isPackage ? 'EVIDENCE_REFERENCE_EXPIRED' : 'REVIEW_REFERENCE_EXPIRED' };
               }
+              if (!firmware && value?.ok) value = refs.encode(value);
               let encoded = JSON.stringify(value);
               if (value?.ok === false || Buffer.byteLength(encoded) > 256*1024) {
                 if (value?.ok !== false) value = {ok:false,code:'MCP_RESULT_TOO_LARGE'};
@@ -835,6 +849,12 @@ function synchronizeMcpMembership(status) {
 
 async function startMcpAtLaunch() {
   const revision = mcpRevision;
+  // Preserve the old launch behavior only when the user never made a choice.
+  // A corrupt preference is not an authorization to start a local listener.
+  try {
+    const saved = await require('./settings.cjs').readSettings?.();
+    if (saved && Object.hasOwn(saved,'mcpServiceEnabled') && saved.mcpServiceEnabled !== true) return false;
+  } catch { return false; }
   const status = await readMcpMembership();
   if (revision !== mcpRevision || !canUseMembershipFeature(status, 'mcp')) return false;
   mcpEnabled = true;
@@ -851,13 +871,28 @@ function initMcpServer() {
 }
 
 function register(ipcMain) {
+  const trusted = (event, owner) => owner && !owner.isDestroyed() && event?.sender === owner.webContents && event.senderFrame === owner.webContents.mainFrame;
+  ipcMain.handle('mcp:openSettings', async event => {
+    const main = ctx.getMainWindow?.();
+    if (!main || main.isDestroyed() || !(trusted(event,ctx.getLogAnalyzerWindow?.()) || trusted(event,main))) return {ok:false};
+    main.webContents.send('mcp:settingsRequested');
+    if (main.isMinimized?.()) main.restore();
+    main.show?.(); main.focus?.();
+    return {ok:true};
+  });
   ipcMain.handle('mcp:getInfo', async () => {
     await launchCheck;
-    return { port: mcpPort, url: `http://127.0.0.1:${mcpPort}/mcp`, running: mcpServerInstance?.listening === true };
+    const providers = offlineProviders();
+    try {
+      const tools = buildMcpTools(providers).map(({name, description}) => ({name,description}));
+      const scopes = Object.fromEntries(['full', ...Object.keys(scopeTools)].map(scope => [scope,tools.filter(tool => allowsTool(scope,tool.name)).map(tool => tool.name)]));
+      return { port: mcpPort, url: `http://127.0.0.1:${mcpPort}/mcp`, running: mcpServerInstance?.listening === true, scopes, tools };
+    } finally { providers.at(-1)?.dispose?.(); }
   });
 
-  ipcMain.handle('mcp:start', async () => {
+  ipcMain.handle('mcp:start', async event => {
     try {
+      if (ctx.getMainWindow && !trusted(event,ctx.getMainWindow())) return {ok:false};
       const revision = mcpRevision;
       const status = await readMcpMembership();
       if (!canUseMembershipFeature(status, 'mcp')) {
@@ -866,14 +901,21 @@ function register(ipcMain) {
       if (revision !== mcpRevision) return { ok: false, running: false };
       mcpEnabled = true;
       const running = await synchronizeMcpMembership(status);
+      if (running && revision === mcpRevision) {
+        try { await require('./settings.cjs').writeSettingsPatch?.({mcpServiceEnabled:true}); }
+        catch (error) { closeMcpServer(); throw error; }
+      }
       return { ok: running, running };
     } catch (e) {
       return { ok: false, running: false, error: e.message };
     }
   });
 
-  ipcMain.handle('mcp:stop', async () => {
+  ipcMain.handle('mcp:stop', async event => {
+    if (ctx.getMainWindow && !trusted(event,ctx.getMainWindow())) return {ok:false};
     closeMcpServer();
+    try { await require('./settings.cjs').writeSettingsPatch?.({mcpServiceEnabled:false}); }
+    catch { return {ok:false,running:false,error:tr('服务已停止，但未保存开关，请检查本机存储。')}; }
     return { ok: true, running: false };
   });
 }

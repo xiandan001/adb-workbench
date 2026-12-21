@@ -28,8 +28,19 @@ export default function TaskSerialConnection({ theme, onConnectionChange, onOpen
       onConnectionChange: connection => callbacks.current.onConnectionChange?.(connection), onBusyChange: busy => callbacks.current.onBusyChange?.(busy) });
     controller.current = instance;
     void instance.refresh();
-    const timer = setInterval(() => { void instance.readStatus(); }, CONNECTION_POLL_MS);
-    return () => { clearInterval(timer); controller.current = null; instance.dispose(); };
+    const page = globalThis.document;
+    let timer;
+    const schedule = () => {
+      clearInterval(timer);
+      if (!page?.hidden) timer = setInterval(() => { void instance.readStatus(); }, CONNECTION_POLL_MS);
+    };
+    const visibility = () => {
+      schedule();
+      if (!page.hidden) void instance.readStatus();
+    };
+    schedule();
+    page?.addEventListener?.('visibilitychange', visibility);
+    return () => { clearInterval(timer); page?.removeEventListener?.('visibilitychange', visibility); controller.current = null; instance.dispose(); };
   }, []);
 
   const { connection, ports, refreshing, pending, statusError, listError, actionError } = state;

@@ -1,4 +1,5 @@
 import { tr, useLocale } from '../shared/i18n';
+import { taskOutcomeLabel, outcomeStatus } from '../shared/taskOutcomeLabels.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Square, X, Sparkles, RotateCcw, GitCompare } from 'lucide-react';
@@ -42,7 +43,7 @@ export default function TaskCenterResultDrawer({ task: row, savedRun = false, hi
     rerunRef.current?.focus({ preventScroll: true });
   }, [rerunOpen]);
   const running = task.status === 'running' || task.status === 'queued';
-  const statusLabel = task.interrupted ? tr('已中断') : getTaskStatusLabel(task.status);
+  const statusLabel = task.interrupted ? tr('已中断') : outcomeStatus(task)==='unverified' ? tr('未验证') : getTaskStatusLabel(task.status);
   const panel = isDark ? 'bg-[#202124] text-[#E8EAED] border-[#3E4145]' : 'bg-white text-slate-800 border-slate-200';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const deviceRuns = task.deviceRuns || [];
@@ -84,7 +85,7 @@ export default function TaskCenterResultDrawer({ task: row, savedRun = false, hi
         <header className="flex items-start justify-between gap-4 border-b border-current/10 p-5">
           <div className="min-w-0">
             <h3 id="task-result-title" className="text-lg font-semibold break-words">{task.scriptName || tr("任务详情")}</h3>
-            <p className={`mt-1 text-sm ${muted}`}>{statusLabel}{tr(" · 完成 ")}{task.completedSteps || 0}{tr("，失败 ")}{task.failedSteps || 0}</p>
+            <p className={`mt-1 text-sm ${muted}`}>{statusLabel} · {taskOutcomeLabel(task)}</p>
           </div>
           <button type="button" autoFocus onClick={onClose} className="rounded-lg p-2 hover:bg-slate-500/10" aria-label={tr("关闭任务详情")}><X size={20} /></button>
         </header>
@@ -105,7 +106,6 @@ export default function TaskCenterResultDrawer({ task: row, savedRun = false, hi
           {handoffError && <p role="alert" className="text-sm text-red-500">{handoffError}</p>}
           {delivery && <div role={delivery.error ? 'alert' : 'status'} className={`rounded-lg border border-current/10 p-3 text-sm ${delivery.error ? 'text-red-500' : 'text-emerald-500'}`}><p>{delivery.error || delivery.message}</p>{delivery.path && <button type="button" onClick={() => onOpenPath(delivery.path)} className="mt-2 hover:underline">{tr('打开已导出的证据包')}</button>}{delivery.error && <button type="button" disabled={exporting} onClick={exportRun} className="mt-2 hover:underline disabled:opacity-40">{tr('重试导出')}</button>}</div>}
           {task.stressSummary?.reason && task.stressSummary.reason !== task.error && <p className="text-sm text-amber-500">{task.stressSummary.reason}</p>}
-          {task.stressSummary?.scope === 'all-rounds' && <p className={`text-sm ${muted}`}>{tr('全程统计：成功 {0} 轮，失败 {1} 轮，取消 {2} 轮。', { 0: task.stressSummary.successRounds, 1: task.stressSummary.failedRounds, 2: task.stressSummary.cancelledRounds || 0 })}</p>}
           {task.targetPlatform === 'harmony' && deviceRuns.some(run => !run.comparisonIdentity?.harmonyUdid) && <p className="text-xs text-amber-500">{tr('未记录可靠鸿蒙 UDID；本连接可执行，但不能据此跨连接恢复、比较或自动复跑。')}</p>}
           {savedRun && !running && (protocol || task.mode === 'stress')
             ? <TaskFailureExplorer key={task.id} task={task} isDark={isDark} muted={muted} theme={theme} protocol={protocol}

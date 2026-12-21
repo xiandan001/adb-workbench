@@ -54,7 +54,7 @@ export default function SshHostPicker({ profiles, profile, memory, onSearch, onS
     <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open?listId:undefined}
       aria-activedescendant={open && selected?listId+'-'+selected.id:undefined} aria-label={tr('搜索 SSH 名称或主机')}
       placeholder={tr('搜索 SSH 名称或主机')} maxLength={200} autoComplete="off" spellCheck={false} title={label}
-      className={`h-9 w-full min-w-0 truncate rounded-lg border pl-9 pr-10 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 ${theme.input}`}
+      className="wb-field w-full min-w-0 truncate pl-9 pr-10"
       value={open?memory.search:label || memory.search} onFocus={()=>{setCursor(profile?.id || '');setOpen(true);}}
       onClick={()=>setOpen(true)} onKeyDown={keyDown} onChange={e=>{onSearch(e.target.value);setCursor('');setOpen(true);}} />
     <button type="button" tabIndex={-1} aria-label={open && memory.search ? tr('清空搜索') : tr('已保存 SSH 连接')}
@@ -62,7 +62,7 @@ export default function SshHostPicker({ profiles, profile, memory, onSearch, onS
         if (open && memory.search) { onSearch(''); setCursor(''); input.current.focus(); }
         else if (open) { setOpen(false); input.current.blur(); }
         else input.current.focus();
-      }} className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1.5 hover:bg-current/10 ${theme.textMuted}`}>
+      }} className="wb-icon-btn wb-compact wb-ghost absolute right-1 top-1/2 -translate-y-1/2">
       {open && memory.search?<X size={14}/>:<ChevronDown size={15}/>}
     </button>
     {open && <div id={listId} role="listbox" aria-label={tr('已保存 SSH 连接')}
@@ -79,7 +79,7 @@ export default function SshHostPicker({ profiles, profile, memory, onSearch, onS
         </button>
         <button type="button" disabled={connecting} tabIndex={-1} aria-label={tr('连接到 {0}',{0:item.name})} title={tr('连接到 {0}',{0:item.name})}
           onMouseDown={e=>e.preventDefault()} onClick={()=>choose(item,true)}
-          className="shrink-0 rounded-md p-2 text-emerald-500 hover:bg-emerald-500/10 disabled:opacity-40"><Plug size={16}/></button>
+          className="wb-icon-btn wb-compact wb-ghost"><Plug size={16}/></button>
       </div>)}
     </div>}
   </div>;

@@ -104,6 +104,10 @@ function freezeRunReview(run) {
       : {failurePolicy:token(policy.failurePolicy),minSuccessRate:Number.isFinite(policy.minSuccessRate) ? policy.minSuccessRate : null},
     successRate:Number.isFinite(recordedSummary.successRate) ? recordedSummary.successRate : null, reason:scrub(recordedSummary.reason) };
   for (const k of ['totalRounds','successRounds','failedRounds','cancelledRounds']) summary[k] = integer(recordedSummary[k]);
+  if (Array.isArray(recordedSummary.baseline?.issues)) summary.baseline={
+    eligible:flag(recordedSummary.baseline.eligible),
+    issues:recordedSummary.baseline.issues.slice(0,16).map(reason=>clean(reason))
+  };
   const info = {mode:token(run.mode),status:token(run.status),interrupted:run.interrupted === true, plannedRounds:integer(run.plannedRounds),
     summary, failureCount:archive?.failureCount ?? failures.length, transactionCount:archive?.transactionCount ?? txs.length,
     truncated:archive ? Boolean(run.interrupted) : run.truncated === true};

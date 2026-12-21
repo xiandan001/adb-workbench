@@ -4,7 +4,7 @@ import { tr, useLocale } from '../shared/i18n.js';
 import ResultActionsMenu from './ResultActionsMenu.jsx';
 
 // Remounted with the owning session and record epoch by IpControlPanel.
-export default function IpControlRecordControls({ view, disabled, theme, isDark, onCleared, showToast, paused, onTogglePause }) {
+export default function IpControlRecordControls({ view, disabled, isDark, onCleared, showToast, paused, onTogglePause }) {
   useLocale();
   const [confirming, setConfirming] = useState(false), [pending, setPending] = useState(''), [warning, setWarning] = useState('');
   const mounted = useRef(false), lock = useRef(false), confirmation = useRef(null);
@@ -38,7 +38,7 @@ export default function IpControlRecordControls({ view, disabled, theme, isDark,
       if (mounted.current) { setPending(''); setConfirming(false); }
     }
   }
-  const button = `inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:opacity-45 ${theme.button.secondary}`;
+  const button = 'wb-btn wb-compact';
   const actionsDisabled = unavailable || Boolean(pending) || confirming;
   return <>
     <div className="inline-flex max-w-full flex-wrap items-center gap-1.5">
@@ -51,7 +51,7 @@ export default function IpControlRecordControls({ view, disabled, theme, isDark,
     {pending === 'save' && <p role="status" className="basis-full text-xs">{tr('保存中…')}</p>}
     {confirming && <div role="alert" className="flex basis-full flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
       <span className="min-w-0 flex-1 basis-64">{tr('仅清空当前网络会话的收发记录，不影响连接、串口记录或发送历史。')}</span>
-      <button type="button" disabled={unavailable || Boolean(pending)} onClick={() => void act('clear')} className="rounded bg-amber-600 px-3 py-1.5 text-white disabled:opacity-45">{tr('确认清空')}</button>
+      <button type="button" disabled={unavailable || Boolean(pending)} onClick={() => void act('clear')} className="wb-btn wb-compact wb-danger">{tr('确认清空')}</button>
       <button type="button" disabled={Boolean(pending)} onClick={() => { confirmation.current = null; setConfirming(false); }} className={button}>{tr('取消')}</button>
     </div>}
     {warning && <p role="alert" className="basis-full text-xs text-amber-600">{warning === 'changed' ? tr('收发记录已变化，请核对当前会话后重试。')

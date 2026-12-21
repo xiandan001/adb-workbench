@@ -72,9 +72,7 @@ export default function TaskStressProgress({ task }) {
           {limit > 0 && <span>{tr('最多 {0} 轮', { 0: limit })}</span>}
           <span>{!remaining ? tr('本轮结束后停止') : tr('剩余 {0}', { 0: duration(remaining, true) })}</span>
         </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-slate-400/20">
-          <div className="h-full rounded-full bg-emerald-500 transition-[width]" style={{ width: ratio * 100 + '%' }} />
-        </div>
+        <progress className="wb-meter" aria-label={run.deviceId} value={ratio} max={1}/>
       </div>;
     })}
   </div>;

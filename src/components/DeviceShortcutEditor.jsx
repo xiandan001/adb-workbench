@@ -33,7 +33,7 @@ export default function DeviceShortcutEditor({ config, deviceId, sourceDescripti
   const selectedCheck = checks.find(check => check.id === slot.id);
   const field = `w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${isDark ? 'bg-[#3E4145] border-[#5F6368] text-[#E8EAED]' : 'bg-slate-50 border-slate-200 text-slate-800'}`;
   const muted = isDark ? 'text-[#BDC1C6]' : 'text-slate-500';
-  const button = `rounded-lg border px-3 py-2 text-sm disabled:opacity-40 ${isDark ? 'border-[#5F6368] hover:bg-[#3E4145]' : 'border-slate-200 hover:bg-slate-50'}`;
+  const button = 'wb-btn';
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -143,7 +143,7 @@ export default function DeviceShortcutEditor({ config, deviceId, sourceDescripti
         <button type="button" disabled={Boolean(pending)} onClick={() => { setDraft(defaultDeviceShortcuts(deviceId)); setSelected(0); setError(''); }} className={`${button} flex items-center gap-1.5`}><RotateCcw size={14} />{tr("恢复默认")}</button>
         {hasOverride && <button type="button" disabled={Boolean(pending)} onClick={restoreShared} className={button}>{tr('恢复共用配置')}</button>}
       </div>
-      <div className="workbench-dialog-actions"><button type="button" disabled={Boolean(pending)} onClick={onClose} className={button}>{tr("取消")}</button><button type="button" disabled={Boolean(pending)} onClick={() => submit(onSaveShared)} className={button}>{tr('保存为共用配置')}</button><button type="button" disabled={Boolean(pending)} onClick={() => submit(onSave)} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white disabled:opacity-40">{tr('保存到当前设备')}</button></div>
+      <div className="workbench-dialog-actions"><button type="button" disabled={Boolean(pending)} onClick={onClose} className={button}>{tr("取消")}</button><button type="button" disabled={Boolean(pending)} onClick={() => submit(onSaveShared)} className={button}>{tr('保存为共用配置')}</button><button type="button" disabled={Boolean(pending)} onClick={() => submit(onSave)} className="wb-btn wb-primary">{tr('保存到当前设备')}</button></div>
     </div>
   </dialog>;
 }

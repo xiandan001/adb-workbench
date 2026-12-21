@@ -105,7 +105,7 @@ export function prepareWorkspaceVerification(current, view, card, availableCheck
   if (current.busy) return { state: current, reason: 'busy' };
   const ids = card?.checkIds;
   if (!view?.reportRef || !Array.isArray(ids) || !ids.length || ids.length > 3 || new Set(ids).size !== ids.length
-    || ids.some(id => !CHECK_IDS.includes(id) || !availableChecks.some(check => check.id === id))) return { state: current, reason: 'checks' };
+    || ids.some(id => !CHECK_IDS.includes(id) || !availableChecks.some(check => check.id === id && check.available !== false))) return { state: current, reason: 'checks' };
   const report = view.report, diagnostic = report.preview.diagnostic || { packageName: '', symptom: '' };
   if (workspaceApplicationChecks(ids).length && !diagnostic.packageName) return { state: current, reason: 'package' };
   const state = editWorkspaceCase(current, { question: report.preview.question, deviceId: reportDevice(report),

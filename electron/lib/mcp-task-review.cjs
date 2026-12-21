@@ -50,7 +50,7 @@ function createRunReader(loadRun, now = Date.now) {
           if (s.projection.runId === run.id && s.isCurrent()) { key=candidate; snapshot=s; break; }
         }
         if (!snapshot) {
-          snapshot = {projection:freezeRunReview(run).forScopes(['protocol','frames']), isCurrent:run.isCurrent, expiresAt:at+15*60_000};
+          snapshot = {projection:freezeRunReview(run).forScopes(['protocol','frames']), support:run.support, isCurrent:run.isCurrent, expiresAt:at+15*60_000};
           key = randomUUID();
           if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value);
           snapshots.set(key,snapshot);
@@ -64,7 +64,10 @@ function createRunReader(loadRun, now = Date.now) {
       return Buffer.byteLength(JSON.stringify(result)) <= 256 * 1024 ? result : fail('REVIEW_RESULT_TOO_LARGE');
     } catch { return fail('REVIEW_DATA_UNAVAILABLE'); }
   }
-  return {tools,call,isCurrent: value => {
+  return {tools,call,support: (key,round,targetIndex) => {
+    const snapshot=snapshots.get(key);
+    return snapshot?.isCurrent() && snapshot.expiresAt > now() ? snapshot.support?.(round,targetIndex) : null;
+  }, isCurrent: value => {
     const s = snapshots.get(value?.reviewRef);
     return !!s && now() < s.expiresAt && s.isCurrent();
   }};

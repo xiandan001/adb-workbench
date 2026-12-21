@@ -10,6 +10,7 @@ const { tr, windowArguments, onLocaleChanged } = require('./localization.cjs');
 const { dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
 
 const ctx = require('./app-context.cjs');
 const { runAdb, spawnAdb } = require('./adb-runtime.cjs');
@@ -42,6 +43,9 @@ let checkpointCapture = null;
 let archiveSession = null;
 let archiveState = emptyArchiveState();
 let captureOmitted = { omittedLines: 0, omittedBytes: 0 };
+// Original source totals are independent of both the bounded store and the
+// latest 50,000 rows sent to the log assistant. Cleared with their own source.
+const sourceLines = { file: 0, realtime: 0 };
 const captureOperations = {};
 let navigationContext = null;
 function normalizeNavigationContext(context) {
@@ -72,12 +76,13 @@ const logStore = {
   get realtime() { return realtimeLogStore.toArray(); },
   set realtime(entries) {
     analysisSourceGeneration.realtime++;
+    sourceLines.realtime = entries.length;
     realtimeSourceTruncated = false; captureOmitted = { omittedLines: 0, omittedBytes: 0 };
     realtimeLogStore.clear();
     for (const entry of entries) realtimeLogStore.push(entry);
   },
   get file() { return fileLogEntries; },
-  set file(entries) { analysisSourceGeneration.file++; fileLogEntries = entries; }
+  set file(entries) { analysisSourceGeneration.file++; fileLogEntries = entries; sourceLines.file = entries.length; }
 };
 const logStoreBytes = { get realtime() { return realtimeLogStore.bytes; }, file: 0 };
 function getSourceIdentity() { return JSON.stringify([currentLogSource, currentLogDeviceId, analysisSourceGeneration[currentLogSource]]); }
@@ -107,6 +112,7 @@ function clearLogBatchState() {
 }
 
 function resetLogStoreSource(source) {
+  sourceLines[source] = 0;
   if (source === 'realtime') { analysisSourceGeneration.realtime++; realtimeLogStore.clear(); realtimeSourceTruncated = false; captureOmitted = { omittedLines: 0, omittedBytes: 0 }; }
   else {
     fileLogTruncated = false;
@@ -116,6 +122,7 @@ function resetLogStoreSource(source) {
 }
 
 function appendRealtimeEntry(entry) {
+  sourceLines.realtime++;
   return realtimeLogStore.push(entry);
 }
 function sendRawToLogWindow(channel, payload) {
@@ -129,6 +136,7 @@ function flushLogBatch() {
   clearLogBatchFlushTimer();
   if (pendingLogBatch.length === 0 && !pendingLogBatch.truncated) return;
   const batch = { source: 'realtime', captureId: String(captureSerial), deviceId: realtimeLogDeviceId, sourceIdentity: getSourceIdentity(),
+    sourceLines: sourceLines.realtime + captureOmitted.omittedLines,
     entries: pendingLogBatch.toArray(), truncated: pendingLogBatch.truncated || captureOmitted.omittedLines > 0 };
   pendingLogBatch.clear();
   sendRawToLogWindow('log:appendBatch', batch);
@@ -274,7 +282,16 @@ function createLogAnalyzerWindow() {
 
 // ============ IPC handlers ============
 
-function register(ipcMain) {
+function isIdePage(window, page) {
+  if (!window || window.isDestroyed()) return false;
+  const contents = window.webContents;
+  if (contents.isDestroyed() || contents.isLoadingMainFrame?.()) return false;
+  const url = contents.mainFrame?.url?.split('#')[0];
+  return url === pathToFileURL(path.join(__dirname, '../../dist', page)).href ||
+    isDev && url === 'http://localhost:5173/' + (page === 'index.html' ? '' : page);
+}
+
+function register(ipcMain, activities) {
   for (const [channel, method] of [['startup:ready', 'ready'], ['startup:failed', 'failure']]) ipcMain.on?.(channel, event => {
     const owner = ctx.getLogAnalyzerWindow();
     if (!owner || owner.isDestroyed() || owner.webContents.isDestroyed() || event?.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return;
@@ -296,8 +313,10 @@ function register(ipcMain) {
       currentLogSource = 'file'; currentLogDeviceId = ''; fileLogTruncated = stats.truncated;
       currentLogSourceLabel = path.basename(stats.filePath); currentLogBuffers = []; currentLogBufferMode = 'file';
       logStore.file = entries; logStoreBytes.file = stats.keptBytes;
+      sourceLines.file = stats.lineCount;
       const limited = entries.slice(-50000);
       sendRawToLogWindow('log:reset', { source: 'file', requestId: stats.requestId, captureId: '', deviceId: '', reason: 'import-completed',
+        sourceLines: sourceLines.file,
         sourceIdentity: getSourceIdentity(),
         buffers: [], bufferMode: 'file',
         sourceLabel: path.basename(stats.filePath), fileName: path.basename(stats.filePath), entries: limited,
@@ -428,6 +447,7 @@ function register(ipcMain) {
         if (stats.omittedLines - omittedBase.omittedLines === captureOmitted.omittedLines) return;
         captureOmitted = { omittedLines: stats.omittedLines - omittedBase.omittedLines, omittedBytes: stats.omittedBytes - omittedBase.omittedBytes };
         ctx.broadcastToAllWindows('log:capture-state', { source: 'realtime', captureId, deviceId: captureDeviceId, running: true,
+          sourceLines: sourceLines.realtime + captureOmitted.omittedLines,
           sourceIdentity: getSourceIdentity(),
           ...captureOmitted, error: tr('部分超长日志未载入显示窗口，请查看归档状态。') });
       };
@@ -456,6 +476,14 @@ function register(ipcMain) {
       p.stderr.on('data', data => { diagnostic = (diagnostic + data.toString()).slice(-2000); });
 
       let finishing;
+      const activity = activities?.begin('logs', tr('实时日志'), captureDeviceId, async () => {
+        if (logcatProc !== p) return { ok:false };
+        const sourceIdentity = getSourceIdentity();
+        const result = await stopCapture(null, { captureId, deviceId:captureDeviceId, sourceIdentity });
+        if (result.ok) sendRawToLogWindow('log:capture-state', { source:'realtime', captureId,
+          deviceId:captureDeviceId, sourceIdentity, running:false, canClearBoth:false });
+        return result;
+      }, captureId, {buffers:currentLogBuffers});
       const stopped = (error, manual = false) => {
         if (finishing) return finishing;
         finishing = reader.finish().then(() => {
@@ -471,6 +499,8 @@ function register(ipcMain) {
           }
           return ownedArchive?.stop();
         });
+        finishing.then(() => activity?.finish(!manual && (error || diagnostic) ? 'failed' : 'completed'),
+          () => activity?.finish('failed'));
         if (manual) { try { p.kill(); } catch {} }
         return finishing;
       };
@@ -567,7 +597,7 @@ function register(ipcMain) {
   });
 
   // 打开日志文件
-  ipcMain.handle('log:openFile', async event => {
+  ipcMain.handle('log:openFile', async (event, input) => {
     try {
     if (require('./log-window-close.cjs').isQuitting?.()) throw new Error(tr('应用正在退出，请稍后重试。'));
     const owner = logOwner(event);
@@ -581,7 +611,7 @@ function register(ipcMain) {
     const navigating = (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) navigated = true; };
     owner.on('did-start-navigation', navigating);
     let res;
-    try { res = await dialog.showOpenDialog(parentWin, {
+    try { res = input?.token ? {filePaths:[require('./workbench-drop.cjs').consumeDrop(event,input.token,'log')]} : await dialog.showOpenDialog(parentWin, {
       title: tr("选择日志文件"),
       properties: ['openFile'],
       filters: [
@@ -615,12 +645,26 @@ function register(ipcMain) {
   // 获取日志状态
   ipcMain.handle('log:getState', async (_event, options) => {
     return { source: currentLogSource, deviceId: currentLogDeviceId, platform: devicePlatform(currentLogDeviceId), captureId: String(captureSerial), captureError, running: !!logcatProc,
+      sourceLines: currentLogSource === 'realtime' ? sourceLines.realtime + captureOmitted.omittedLines : sourceLines.file,
       sourceIdentity: getSourceIdentity(), canClearBoth: canClearBoth(),
       sourceLabel: currentLogSourceLabel, buffers: [...currentLogBuffers], bufferMode: currentLogBufferMode,
       import: fileImporter?.getState() || idleImportState(),
       ...(options?.metadataOnly === true ? {} : { entries: sourceTail(currentLogSource, 50000) }),
       archive: archiveSession?.info() || { ...archiveState }, capture: { ...captureOmitted },
       truncated: sourceLength(currentLogSource) > 50000 || (currentLogSource === 'realtime' ? realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0 : fileLogTruncated) };
+  });
+
+  ipcMain.handle('log:ide', (event, text) => {
+    const source = ctx.getLogAnalyzerWindow(), main = ctx.getMainWindow();
+    if (typeof text !== 'string' || text.length > 64 * 1024 || !text.trim() ||
+      !isIdePage(source, 'log-analyzer.html') || source.webContents !== event.sender ||
+      source.webContents.mainFrame !== event.senderFrame || !isIdePage(main, 'index.html')) return { ok: false };
+    // Only prefill the main window. Never execute an action or broadcast log text.
+    main.webContents.send('log:ide', { text });
+    if (main.isMinimized()) main.restore();
+    main.show();
+    main.focus();
+    return { ok: true };
   });
 
   ipcMain.handle('log:incidentContext', (event, args) => {
@@ -763,8 +807,8 @@ module.exports = {
   stopLogCapture: args => captureOperations.stop?.(args) || Promise.resolve({ ok: false, error: tr('日志服务尚未就绪。') }),
   clearLogs: args => captureOperations.clear?.(args) || Promise.resolve({ ok: false, error: tr('日志服务尚未就绪。') }),
   // Local AI preview only: metadata stays bound to the retained source.
-  getAnalysisSnapshots: () => ['realtime', 'file'].map(source => {
-    const entries = sourceTail(source, 2000);
+  getAnalysisSnapshots: ({ retained = false } = {}) => ['realtime', 'file'].map(source => {
+    const entries = sourceTail(source, retained ? sourceLength(source) : 2000);
     const deviceId = source === 'realtime' && entries[0]?.deviceId
       && entries.every(entry => entry.deviceId === entries[0].deviceId) ? entries[0].deviceId : '';
     return { source, deviceId, identity: String(analysisSourceGeneration[source]),

@@ -1,10 +1,18 @@
 import { tr } from './i18n.js';
 import { isHarmonyDevice } from './devicePlatform.js';
+import { nextLinkedChannel } from './deviceChannels.js';
 
-export function resolveActiveDeviceId(currentId, devices, channels) {
+export function resolveActiveDeviceId(currentId, devices, channels, previous = [], unlinked = []) {
   if (currentId && ['pending', 'unconfirmed'].includes(channels?.[isHarmonyDevice(currentId) ? 'hdc' : 'adb'])) return currentId;
   if (devices.some(device => device.id === currentId && ['device', 'unconfirmed'].includes(device.status))) return currentId;
   const confirmed = devices.filter(device => !channels || channels[isHarmonyDevice(device) ? 'hdc' : 'adb'] === 'ready');
+  const peer = currentId && previous.length && nextLinkedChannel(currentId,previous,confirmed,unlinked);
+  if (peer) return peer;
+  if (!currentId) {
+    const local = confirmed.find(device=>device.status==='device' && (device.connectionType==='usb' || device.proof?.usb)) ||
+      confirmed.find(device=>device.status==='device' && device.connectionType==='unknown');
+    if (local) return local.id;
+  }
   return confirmed.find(device => device.status === 'device')?.id
     || devices.find(device => device.id === currentId)?.id
     || confirmed.find(device => device.status !== 'unconfirmed')?.id || '';

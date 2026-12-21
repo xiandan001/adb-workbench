@@ -99,8 +99,8 @@ function EnvironmentCheckWizard({ devices, theme, showToast, onRefreshDevices, a
 
   return (
     <div className="min-w-0">
-      <section className={`rounded-xl border ${panel} overflow-hidden`}>
-        <div className={`px-5 py-4 border-b flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
+      <section className={`@container rounded-xl border ${panel} overflow-hidden`}>
+        <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-3 ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
           <div className="flex min-w-0 items-center gap-3">
             <div className="w-10 h-10 shrink-0 rounded-lg bg-cyan-500/15 flex items-center justify-center">
               <ShieldCheck size={22} className="text-cyan-400" />
@@ -112,12 +112,12 @@ function EnvironmentCheckWizard({ devices, theme, showToast, onRefreshDevices, a
           </div>
           <button
             onClick={onRefreshDevices}
-            className={`w-full sm:w-auto px-3 py-2 rounded-lg border text-sm flex items-center justify-center gap-2 ${isDark ? 'border-[#5F6368] hover:bg-[#3E4145] text-[#E8EAED]' : 'border-slate-200 hover:bg-slate-100 text-slate-700'}`}
+            className="wb-btn"
           >
             <RefreshCw size={15} />{tr("刷新设备")}</button>
         </div>
 
-        <div className="grid gap-5 p-5 lg:grid-cols-[minmax(280px,390px)_minmax(0,1fr)]">
+        <div className="grid gap-5 p-5 @min-[52rem]:grid-cols-[minmax(280px,390px)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-4">
             <div className="grid grid-cols-3 gap-2">
               <Stat label={tr("在线")} value={deviceCounts.online} tone="green" isDark={isDark} />
@@ -146,19 +146,19 @@ function EnvironmentCheckWizard({ devices, theme, showToast, onRefreshDevices, a
               />
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="grid gap-2 grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))]">
               <button
                 type="button"
                 onClick={runCheck}
                 disabled={running}
-                className="flex-1 px-4 py-2.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white font-medium flex items-center justify-center gap-2"
+                className="wb-btn wb-primary"
               >
                 {running ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{tr("开始自检")}</button>
               <button
                 type="button"
                 onClick={restartAdb}
                 disabled={running || restarting || String(selectedDeviceId).startsWith('hdc:')}
-                className={`px-4 py-2.5 rounded-lg border font-medium flex items-center justify-center gap-2 disabled:opacity-60 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+                className="wb-btn"
               >
                 {restarting ? <Loader2 size={16} className="animate-spin" /> : <RotateCcw size={16} />}{tr("重启 ADB")}</button>
             </div>
@@ -182,7 +182,7 @@ function EnvironmentCheckWizard({ devices, theme, showToast, onRefreshDevices, a
             ) : (
               <>
                 <Summary result={result} isDark={isDark} text={text} muted={muted} />
-                <div className="grid gap-3 min-[1180px]:grid-cols-2">
+                <div className="grid gap-3 @min-[64rem]:grid-cols-2">
                   {(result.checks || []).map(check => (
                     <CheckCard key={check.key} check={check} isDark={isDark} text={text} muted={muted} />
                   ))}

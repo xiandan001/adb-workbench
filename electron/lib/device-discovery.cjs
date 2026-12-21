@@ -1,4 +1,5 @@
-const { runAdb } = require('./adb-runtime.cjs');
+const { randomUUID } = require('node:crypto');
+const { runAdb, spawnAdb } = require('./adb-runtime.cjs');
 const { runHdc, runHdcHost } = require('./hdc-runtime.cjs');
 const { parseAdbDeviceRows } = require('./adb-device-parser.cjs');
 const { parseHdcDeviceRows } = require('./hdc-device-parser.cjs');
@@ -10,6 +11,44 @@ const transports = ['adb', 'hdc'];
 // acknowledgement closes the reply pipe and can make the new daemon exit.
 const ADB_LIST_TIMEOUT_MS = 15000;
 const nativeMetadata = new Map();
+
+// transport_id values can be recycled when the ADB server restarts. One
+// read-only tracker lives exactly as long as that server's client stream.
+// Its output is drained, not used as a second source of inventory.
+function createServerWatch(start, onLost) {
+  let current;
+  function observe() {
+    if (current) return current.session;
+    const child = start(['track-devices','-l'], { stdio:['ignore','pipe','ignore'] });
+    const session = randomUUID();
+    current = { child, session };
+    const lost = () => {
+      if (current?.child !== child) return;
+      current = undefined;
+      onLost();
+    };
+    child.once('exit', lost);
+    child.once('error', lost);
+    child.stdout.resume();
+    return session;
+  }
+  function stop() {
+    const child = current?.child;
+    current = undefined;
+    child?.kill();
+  }
+  return { observe, stop, session: () => current?.session };
+}
+const server = createServerWatch(spawnAdb, () => markDeviceDiscoveryUnconfirmed('adb'));
+if (process.type === 'browser') process.once('exit', server.stop);
+
+async function readInventory(args, options) {
+  const previous = server.session();
+  const result = await runAdb(args, options);
+  if (process.type !== 'browser' || !result.ok || options.isCancelled()) return result;
+  if (previous && previous !== server.session()) return { ok:false, code:'ADB_SERVER_CHANGED' };
+  return { ...result, serverSession:server.observe() };
+}
 const probeScript = [
   "printf '__AWB_MODEL__'; param get const.product.model 2>/dev/null; printf '\\n'",
   "printf '__AWB_VERSION__'; param get const.product.software.version 2>/dev/null; printf '\\n'",
@@ -51,9 +90,21 @@ function parseChannelRows(transport, result) {
     if (header < 0 || (!rows.length && lines.slice(header+1).some(line => line.trim()))) {
       throw new Error(tr('无法读取设备列表，请运行环境自检。'));
     }
-    return rows.map(({ id, status, detail }) => ({
-      id, status, model: detail.match(/model:([^\s]+)/)?.[1] || '', transport: 'adb', platform: 'android'
-    }));
+    const ids = new Set(), targets = new Set();
+    return rows.map(({ id, status, detail }) => {
+      const values = detail.split(/\s+/).filter(value => value.startsWith('transport_id:'));
+      const transportId = values[0]?.match(/^transport_id:([1-9]\d{0,19})$/)?.[1];
+      if (ids.has(id) || values.length > 1 || values.length && (!transportId || targets.has(transportId))) {
+        throw new Error(tr('无法确认当前连接编号，请刷新设备后重试。'));
+      }
+      ids.add(id); if (transportId) targets.add(transportId);
+      const connectionType = detail.match(/(?:^|\s)usb:/) ? 'usb' : /:\d+$|\._adb-tls-connect\._tcp\.?$/i.test(id) ? 'tcp' : 'unknown';
+      // An explicit mismatch can disprove a binding. Matching model fields
+      // alone never establish one; transport and server identity are required.
+      const identityKey = detail.split(/\s+/).filter(field=>/^(usb|model|product|device):/.test(field)).sort().join(' ');
+      return { id, status, model: detail.match(/model:([^\s]+)/)?.[1] || '', transport: 'adb', platform: 'android',
+        endpoint:id, connectionType, transportId, serverSession:result.serverSession, identityKey };
+    });
   }
   const rows = parseHdcDeviceRows(stdout);
   if (stdout.trim() && !rows.length && !stdout.split(/\r?\n/).some(line => /^(?:\[?Empty\]?|No (?:devices|targets)(?: found)?\.?)$/i.test(line.trim()))) {
@@ -66,6 +117,25 @@ function issueCode(result) {
   if (result?.code === 'ENOENT') return 'NOT_FOUND';
   if (result?.code === 'EACCES') return 'ACCESS_DENIED';
   return result?.ok ? 'INVALID_INPUT' : 'UNAVAILABLE';
+}
+
+async function recoverTransportIds(rows, options) {
+  const missing = rows.filter(row=>row.status==='device' && !row.transportId);
+  if (!missing.length) return;
+  let verify = options.readTransport;
+  if (!verify && !options.readAdb && process.type === 'browser') {
+    // A legacy listing can omit transport_id. Ask for a second read-only
+    // inventory instead of guessing from a port, model or serial.
+    verify = require('./device-wifi-adb.cjs').makeWifiAdbAdapter({ assertConfirmed:()=>{} }).resolveTarget;
+  }
+  if (!verify) return;
+  await Promise.all(missing.map(async row=>{
+    const target=await verify(row.id);
+    if (target?.id!==row.id || !/^[1-9]\d{0,19}$/.test(target.transportId)) return;
+    if (rows.some(other=>other.transportId===target.transportId)) throw new Error(tr('无法确认当前连接编号，请刷新设备后重试。'));
+    row.transportId=target.transportId;
+    if (target.canWrite) row.connectionType='usb';
+  }));
 }
 
 async function readDeviceChannels(options, publish, flight) {
@@ -89,7 +159,12 @@ async function readDeviceChannels(options, publish, flight) {
       try {
         result = await read();
         if (stale()) return;
-        return parseChannelRows(transport, result);
+        const parsed = parseChannelRows(transport, result);
+        if (transport === 'adb') {
+          await recoverTransportIds(parsed, options);
+          if (!options.readAdb && result.serverSession !== server.session()) throw new Error('ADB_SERVER_CHANGED');
+        }
+        return parsed;
       } catch (error) {
         if (stale()) return;
         const code = issueCode(result || error);
@@ -132,7 +207,7 @@ async function readDeviceChannels(options, publish, flight) {
   }
   await Promise.all([
     // Listing is read-only and already single-flight. A slow adb connect must not queue it for seconds.
-    discoverChannel('adb', () => (options.readAdb || runAdb)(['devices', '-l'], {
+    discoverChannel('adb', () => (options.readAdb || readInventory)(['devices', '-l'], {
       timeoutMs: ADB_LIST_TIMEOUT_MS, queue: false, isCancelled: stale
     })),
     discoverChannel('hdc', () => (options.readHdcHost || runHdcHost)(['list', 'targets', '-v'], { timeoutMs: 8000 }))
@@ -169,9 +244,20 @@ function createDiscovery(options = {}) {
   };
 }
 const sharedDiscovery = createDiscovery();
+// Start the daemon handshake while the workspace loads. The first renderer
+// request can join a live scan, but never consumes a cached device list.
+async function warmDeviceDiscovery() {
+  let reading;
+  await sharedDiscovery(snapshot => {
+    if (!reading && snapshot.channels.adb==='ready' && snapshot.devices.some(row=>row.serverSession)) {
+      reading = require('./device-channel-link.cjs').channelProbe().read(snapshot.devices).catch(() => {});
+    }
+  });
+  await reading;
+}
 async function discoverDevices(options = {}, onProgress, manual = false, report) {
   const discover = Object.keys(options).length ? createDiscovery(options) : sharedDiscovery;
   return discover(onProgress, manual, report);
 }
 async function listDevices(options) { return (await discoverDevices(options)).devices; }
-module.exports = { discoverDevices, listDevices, enrichHarmonyDevice, createDiscovery };
+module.exports = { discoverDevices, listDevices, enrichHarmonyDevice, createDiscovery, createServerWatch, warmDeviceDiscovery };

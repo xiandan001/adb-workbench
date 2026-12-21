@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { ArrowLeftRight, BookCheck, History } from 'lucide-react';
+import { ArrowLeftRight, BookCheck, History, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
+import { isDarkTheme } from '../shared/theme';
 import AiWorkspaceHistory, { AiWorkspaceComparison } from './AiWorkspaceHistory';
 import AiWorkspaceCasebook from './AiWorkspaceCasebook';
+import AiHistorySearch from './AiHistorySearch.jsx';
+import './WorkbenchTabs.css';
 
-export default function AiWorkspaceTools({ state, theme }) {
+export default function AiWorkspaceTools({ state, theme, active, children }) {
   useLocale();
   const [tool, setTool] = useState('history');
   const tools = [
@@ -14,17 +17,26 @@ export default function AiWorkspaceTools({ state, theme }) {
   ];
   const canCompare = state.mode !== 'task' && Boolean(state.current.preview || state.current.reportView);
   const selected = !canCompare && tool === 'compare' ? 'history' : tool;
-  return <div className="min-w-0 space-y-3">
-    <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${theme.input}`}>
-      {tools.filter(item => canCompare || item.id !== 'compare').map(item => (
-        <button key={item.id} type="button" aria-pressed={selected === item.id} onClick={() => setTool(item.id)}
-          className={`flex min-w-0 items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-emerald-500 ${selected === item.id ? theme.button.primary : theme.button.secondary}`}>
-          <item.icon size={14} aria-hidden="true" className="shrink-0" /><span className="break-words">{item.label}</span>
-        </button>
-      ))}
+  return <>
+    <div className="flex shrink-0 items-center gap-1 p-2">
+      <div className="workbench-tabs flex-1" data-dark={isDarkTheme(theme)} role="group" aria-label={tr('历史报告与案例')}>
+        {tools.filter(item => canCompare || item.id !== 'compare').map(item => (
+          <button key={item.id} type="button" aria-pressed={selected === item.id} onClick={() => setTool(item.id)}>
+            <item.icon aria-hidden="true" /><span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+      <button type="button" popoverTarget="ai-workspace-tools" popoverTargetAction="hide" aria-label={tr('关闭')}
+        className="wb-icon-btn wb-ghost"><X size={16} /></button>
     </div>
-    <div hidden={selected !== 'history'}><AiWorkspaceHistory state={state} theme={theme} /></div>
-    <div hidden={selected !== 'casebook'}><AiWorkspaceCasebook state={state} theme={theme} /></div>
-    {canCompare && <div hidden={selected !== 'compare'}><AiWorkspaceComparison state={state} theme={theme} /></div>}
-  </div>;
+    <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3">
+      {state.reportError && <p role="alert" className="break-words text-xs text-red-500">{state.reportError}</p>}
+      {active && selected === 'history' && <AiHistorySearch state={state} theme={theme}>
+        <AiWorkspaceHistory state={state} theme={theme} />
+      </AiHistorySearch>}
+      <div hidden={selected !== 'casebook'}><AiWorkspaceCasebook state={state} theme={theme} active={active && selected === 'casebook'} /></div>
+      {canCompare && <div hidden={selected !== 'compare'}><AiWorkspaceComparison state={state} theme={theme} /></div>}
+      {children}
+    </div>
+  </>;
 }

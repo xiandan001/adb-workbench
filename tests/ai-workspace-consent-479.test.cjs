@@ -54,7 +54,7 @@ function fixture({ method = 'plan', holdResponse = false, serialRows, externalMo
       req.destroy = error => { req.destroyed = true; if (error) queueMicrotask(() => req.emit('error', error)); };
       req.end = body => {
         call.body = body;
-        if (holdResponse) return;
+        if (holdResponse) { call.reply = callback; return; }
         queueMicrotask(() => {
           if (nextErrorCode) { req.emit('error', Object.assign(new Error('private fixture socket detail'), { code: nextErrorCode })); return; }
           const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, complete: false, destroy() { this.destroyed = true; } });
@@ -68,6 +68,7 @@ function fixture({ method = 'plan', holdResponse = false, serialRows, externalMo
     } });
   const filename = path.join(__dirname, '../electron/lib/ai-workspace.cjs'), module = { exports: {} };
   const overrides = {
+    './ai-material-freeze.cjs': require('../electron/lib/ai-material-freeze.cjs'),
     './app-context.cjs': { getMainWindow: () => window }, './ssh.cjs': {}, './serial.cjs': {}, './log-analyzer.cjs': {}, './adb-runtime.cjs': {},
     './ai-outbound-transport.cjs': transport, './vip.cjs': { getStatusAsync: membership },
     './ai-tools.cjs': { getExternalModelSelection: () => externalModel },
@@ -94,6 +95,7 @@ function fixture({ method = 'plan', holdResponse = false, serialRows, externalMo
     return full;
   }
   return { owner, transport, calls, call, pending, approve, setErrorCode: value => { nextErrorCode = value; },
+    setModel: value => { externalModel = value; },
     cleanup: () => { module.exports.cleanup(); transport.cleanup(); } };
 }
 
@@ -128,6 +130,42 @@ for (const method of ['plan', 'analyze', 'generateTask']) {
     await assert.rejects(() => f.transport.gate.decide(f.owner, { previewId: preview.id, decision: 'send' }));
   });
 }
+
+test('production workspace approval precedes live IPC snapshots; a replaced frame receives no old deltas', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture({ holdResponse: true }); t.after(f.cleanup);
+  const events = [], caseId = randomUUID(), streamId = randomUUID();
+  f.owner.send = (channel, value) => { if (channel === 'ai-workspace:stream') events.push(value); };
+  let completed = false;
+  const result = f.call('plan', { caseId, streamId, question: 'Check performance' }).then(reply => { completed = true; return reply; });
+  const preview = await f.pending();
+  assert.equal(f.calls.length, 0);
+  assert.equal(events.length, 0);
+  const full = await f.approve(preview);
+  await until(() => f.calls[0]?.reply);
+  const call = f.calls[0];
+  assert.equal(createHash('sha256').update(call.body).digest('hex'), full.selectedRequest.digest);
+  assert.equal(JSON.parse(call.body).stream, true);
+  assert.ok(!call.body.includes(streamId));
+  const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: { 'content-type': 'text/event-stream' }, complete: false });
+  const push = (delta, finish_reason = null) => res.emit('data', Buffer.from('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'));
+  call.reply(res);
+  push({ reasoning_content: 'never displayed' });
+  push({ content: '{"checks":["device_info"],"reason":"先检查' });
+  t.mock.timers.tick(60);
+  assert.equal(completed, false);
+  assert.deepEqual(events, [{ caseId, streamId, operation: 'plan', text: '先检查' }]);
+  f.owner.mainFrame = {};
+  push({ content: '设备"}' });
+  t.mock.timers.tick(60);
+  assert.equal(events.length, 1);
+  push({}, 'stop');
+  res.emit('data', Buffer.from('data: [DONE]\n\n'));
+  res.complete = true;
+  res.emit('end');
+  assert.equal((await result).plan.reason, '先检查设备');
+  assert.equal(f.calls.length, 1);
+});
 
 test('production workspace allows a confirmed in-app ChatGPT analysis without membership', async t => {
   const externalModel = { source: 'chatgpt', providerId: 'fixture-account', model: 'fixture-chatgpt' };
@@ -214,7 +252,7 @@ test('refreshing a retained local preview requires a new complete outbound revie
   assert.deepEqual(answer.turn.preview.entries, collected.preview.entries);
 });
 
-test('a synthetic 525 KiB serial snapshot is planned in full and can be re-reviewed after a DNS failure', async t => {
+test('one workspace approval covers only this serial analysis and its summary, not a retry after DNS failure', async t => {
   const hex = '41'.repeat(1024);
   const serialRows = Array.from({ length: 130 }, (_, index) => ({ sessionId: 'synthetic-session', direction: 'RX',
     time: new Date(index * 10).toISOString(), bytes: 1024, hex }));
@@ -227,36 +265,62 @@ test('a synthetic 525 KiB serial snapshot is planned in full and can be re-revie
   assert.equal(evidence.lineCount, serialRows.length);
   assert.ok(Buffer.byteLength(evidence.text) > 512 * 1024 && Buffer.byteLength(evidence.text) < 540 * 1024);
 
-  const analyze = previewId => f.call('analyze', { caseId, previewId, consent: true });
-  const approveAll = async preview => {
-    const pages = Array.from({ length: preview.requestCount }, (_, index) => f.transport.gate.get(f.owner, { previewId: preview.id, index }));
-    assert.equal((await f.transport.gate.decide(f.owner, { previewId: preview.id, decision: 'send' })).ok, true);
-    return pages;
-  };
+  const progress = [];
+  f.owner.send = (channel, event) => { if (channel === 'ai-workspace:progress') progress.push(event.phase); };
+  const analyze = previewId => f.call('analyze', { caseId, previewId, consent: true, streamId: randomUUID() });
+  const approve = preview => f.transport.gate.decide(f.owner, { previewId: preview.id, decision: 'send-analysis' });
   f.setErrorCode('ENOTFOUND');
   const failed = analyze(collected.preview.id), firstReview = await f.pending();
   assert.ok(firstReview.requestCount > 1 && f.calls.length === 0);
-  const reviewed = await approveAll(firstReview);
+  assert.deepEqual(firstReview.analysisPlan, { requestCount: firstReview.requestCount, initialBatchCount: 1, needsSummary: true, sourceCount: 1 });
+  await assert.rejects(() => approve(firstReview), { code: 'AI_SEND_CONSENT' });
+  const reviewed = Array.from({ length: firstReview.requestCount }, (_, index) => f.transport.gate.get(f.owner, { previewId: firstReview.id, index }));
+  await assert.rejects(() => f.transport.gate.decide(f.owner, { previewId: firstReview.id, decision: 'send' }), { code: 'AI_SEND_CONSENT' });
+  assert.deepEqual(progress, [], 'no batch starts before approval');
+  assert.equal((await approve(firstReview)).ok, true);
   assert.equal(reviewed.map(page => JSON.parse(page.selectedRequest.messages[1].content).evidence[0].text).join('\n'), evidence.text);
   const result = await failed;
   assert.equal(result.code, 'network_dns');
   assert.doesNotMatch(JSON.stringify(result), /private fixture/);
   await tick();
-  assert.equal(f.calls.length, firstReview.requestCount, 'no automatic retry of any chunk');
+  assert.equal(f.calls.length, 1, 'the first failure stops queued chunks');
+  assert.deepEqual(progress.splice(0), ['analyzing']);
 
   const renewed = await f.call('refreshPreview', { caseId, previewId: collected.preview.id });
   assert.equal(renewed.ok, true, renewed.error);
   assert.deepEqual(renewed.preview.entries, collected.preview.entries);
-  assert.equal(f.calls.length, firstReview.requestCount);
+  assert.equal(f.calls.length, 1);
   f.setErrorCode(undefined);
   const retry = analyze(renewed.preview.id), retriedReview = await f.pending();
   assert.notEqual(retriedReview.id, firstReview.id);
-  assert.equal(f.calls.length, firstReview.requestCount);
-  await approveAll(retriedReview);
-  const summary = await f.pending();
-  assert.equal(summary.requestCount, 1);
-  await approveAll(summary);
+  assert.equal(f.calls.length, 1);
+  f.transport.gate.get(f.owner, { previewId: retriedReview.id });
+  assert.equal((await approve(retriedReview)).ok, true);
   assert.equal((await retry).ok, true);
+  assert.equal(f.transport.gate.list(f.owner).pending.length, 0);
+  assert.equal(f.calls.length, 1 + retriedReview.requestCount + 1);
+  const summary = JSON.parse(JSON.parse(f.calls.at(-1).body).messages[1].content);
+  assert.equal(summary.partialResults.length, retriedReview.requestCount);
+  assert.deepEqual(progress, ['analyzing', 'finalizing', 'validating']);
+  assert.equal(f.transport.gate.list(f.owner).operations.at(-1).usage.sentRequests, retriedReview.requestCount + 1);
+  await assert.rejects(() => approve(retriedReview), { code: 'AI_SEND_EXPIRED' });
+});
+
+test('switching the selected model during a planned workspace preview forbids all sends', async t => {
+  const f = fixture({ method: 'analyze', externalModel: { providerId: 'fixture-account', model: 'initial', source: 'chatgpt' } });
+  t.after(f.cleanup);
+  const caseId = randomUUID(), text = ('a'.repeat(1024) + '\n').repeat(560);
+  const collected = await f.call('collect', { caseId, mode: 'analysis', question: 'Inspect all lines', text });
+  assert.ok(collected.ok, collected.error);
+  const analysis = f.call('analyze', { caseId, previewId: collected.preview.id, consent: true });
+  const { id: previewId, analysisPlan } = await f.pending();
+  assert.ok(analysisPlan.requestCount > 1);
+  f.transport.gate.get(f.owner, { previewId });
+  f.setModel({ providerId: 'fixture-account', model: 'replacement', source: 'chatgpt' });
+  const result = await f.transport.gate.decide(f.owner, { previewId, decision: 'send-analysis' });
+  assert.equal(result.code, 'AI_TOOLS_APP_MODEL_CHANGED');
+  assert.equal((await analysis).ok, false);
+  assert.equal(f.calls.length, 0);
 });
 
 test('workspace source cancellation and owner navigation revoke pending approval and forbid late sends', async t => {

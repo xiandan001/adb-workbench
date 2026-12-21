@@ -20,9 +20,82 @@ async function fixture(t, options = {}) {
   const identity = deviceComparisonIdentity(transport === 'hdc' ? { transport: 'hdc', harmonyUdid: 'aabbccdd11223344' } : { androidId: 'aabbccdd11223344' });
   const ref = deviceId => ({ id: deviceId, transport, targetKey: deviceId, status: 'device', generation });
   const workflow = createMirrorWorkflow({ profiles, state, getOwner: () => owner, resolveRef: ref,
+    textureStableMs: options.textureStableMs,
     identityTimeoutMs: options.identityTimeoutMs || 1500, readIdentity: async () => { reads++; return options.readIdentity ? options.readIdentity(identity) : identity; } });
   return { workflow, state, profiles, event, filename, contents, ref, reads: () => reads, replace() { generation++; } };
 }
+
+function ready(h, ticket, attemptNumber = 1, audioMode = 'default') {
+  h.workflow.observe(ticket, { source:'mirror', transport:'adb', event:'ready', readiness:'texture', attemptNumber, audioMode, toolVersion:'5.0.1' });
+}
+async function waitForProfile(h,deviceId) {
+  const deadline=Date.now()+2500;
+  while(h.state.get(deviceId)?.profileStatus!=='saved'){
+    assert.ok(Date.now()<deadline,'stable mirror was not remembered');
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  return (await h.profiles.list()).profiles[0];
+}
+
+test('stable Android output remembers safe options in the background without reporting a manual confirmation', async t=>{
+  const h=await fixture(t,{textureStableMs:5});
+  const settings={bitrate:'16 Mbps',maxSize:'1280',screenOff:true,stayAwake:true};
+  const start=await h.workflow.prepare(h.event,'USB-A',settings);
+  h.workflow.observe(start.ticket,{source:'mirror',transport:'adb',event:'startup-unconfirmed',attemptNumber:1,readiness:'process-grace'});
+  await new Promise(resolve=>setTimeout(resolve,15));
+  assert.equal(h.reads(),0);
+  ready(h,start.ticket);ready(h,start.ticket);
+  const saved=await waitForProfile(h,'USB-A');
+  assert.equal(saved.verification,'stable-texture');
+  assert.deepEqual(saved.settings,{bitrate:'16 Mbps',maxSize:'1280',audioMode:'default'});
+  assert.equal(h.reads(),1);
+  assert.equal(h.state.get('USB-A').pictureConfirmed,false);
+  const reused=await h.workflow.prepare(h.event,'192.0.2.9:5555',settings);
+  assert.equal(reused.profileMode,'remembered');
+  ready(h,reused.ticket);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(h.reads(),2,'no redundant identity read or rewrite when unchanged');
+});
+
+test('audio fallback retires the first attempt and remembers only the effective audio mode',async t=>{
+  const h=await fixture(t,{textureStableMs:5}),start=await h.workflow.prepare(h.event,'A',{bitrate:'8 Mbps'});
+  ready(h,start.ticket);
+  h.workflow.beginAudioFallback(start.ticket,1);
+  ready(h,start.ticket,1);
+  ready(h,start.ticket,2,'disabled');
+  const saved=await waitForProfile(h,'A');
+  assert.equal(saved.settings.audioMode,'disabled');
+  assert.equal(h.reads(),1);
+});
+
+test('early exit, startup failure, lost ownership and changed device cannot replace the previous profile',async t=>{
+  const h=await fixture(t,{textureStableMs:5});
+  const start=await h.workflow.prepare(h.event,'A',{bitrate:'4 Mbps'});
+  ready(h,start.ticket);await waitForProfile(h,'A');
+  const original=await fs.readFile(h.filename);
+  for(const [index,kind] of ['exit','failure','fail','changed'].entries()){
+    const {ticket}=await h.workflow.prepare(h.event,'new-'+index,{bitrate:'32 Mbps'});
+    ready(h,ticket);
+    if(kind==='changed')h.replace();
+    else if(kind==='fail')h.workflow.fail(ticket);
+    else h.workflow.observe(ticket,{source:'mirror',transport:'adb',event:kind,attemptNumber:1,exitCode:1});
+  }
+  await new Promise(resolve=>setTimeout(resolve,40));
+  assert.deepEqual(await fs.readFile(h.filename),original);
+});
+
+test('disconnect during an automatic identity check cannot commit',async t=>{
+  let release;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const h=await fixture(t,{textureStableMs:1,readIdentity:async value=>{await waiting;return value;}});
+  const start=await h.workflow.prepare(h.event,'A');
+  ready(h,start.ticket);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(h.reads(),1);h.replace();release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.state.get('A').profileStatus,'error');
+  assert.equal((await h.profiles.list()).profiles.length,0);
+});
 
 test('first start performs no identity probe; explicit picture confirmation stores safe configuration and reuses it across a verified connection alias', async t => {
   const h = await fixture(t), settings = { bitrate: '8 Mbps', maxSize: '1280', screenOff: true, stayAwake: true };

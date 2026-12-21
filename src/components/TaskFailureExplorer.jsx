@@ -3,12 +3,13 @@ import { tr, useLocale } from '../shared/i18n';
 import { reviewMatrixTask, reviewSelection } from '../shared/taskResultMatrix.js';
 import TaskResultMatrix from './TaskResultMatrix';
 import SelectMenu from './SelectMenu.jsx';
+import RoundPlayback from './RoundPlayback.jsx';
 
 function categories() {
   return { timeout:tr('回包超时'), mismatch:tr('校验不符'), unverified:tr('未验证'), cancelled:tr('已取消'), other:tr('其他失败') };
 }
 
-function WireEvidence({ transactions }) {
+export function WireEvidence({ transactions }) {
   return transactions?.length ? <div className="max-h-72 space-y-2 overflow-y-auto">
     {[...transactions].sort((a,b) => Number(a.caseStatus === 'pass') - Number(b.caseStatus === 'pass')).map((tx,i) =>
       <article key={i} className="rounded-lg border border-current/10 p-3 text-xs">
@@ -117,6 +118,7 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
         const selectedTarget = targetIndex >= 0 ? targetIndex : hit?.targetIndex;
         return <>
           <WireEvidence transactions={step?.transactions} />
+          {stress && review && selectedTarget!=null && <RoundPlayback key={[task.id,review.round,selectedTarget].join(':')} taskId={task.id} round={review.round} targetIndex={selectedTarget} button={button}/>}
           {stress && review && selectedTarget != null && <button type="button" className={button} disabled={disabled}
             onClick={() => onAnalyze({kind:'task-round',taskId:task.id,round:String(review.round),targetIndex:String(selectedTarget)})}>{tr('分析本轮')}</button>}
           {protocol && onDraft && <section className="space-y-2 rounded-xl border border-current/10 p-3 text-xs">

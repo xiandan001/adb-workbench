@@ -50,6 +50,21 @@ test('retained realtime evidence stays bound to its capture device when active l
   assert.equal(h.api.getAnalysisSnapshots().find(source => source.source === 'realtime').deviceId, '');
 });
 
+test('AI can read the retained file without changing the default tail for other callers', () => {
+  const h = logHarness();
+  const rows = Array.from({ length: 9001 }, (_, i) => ({ id: i + 1, raw: String(i + 1) }));
+  h.api.setLogStoreFileEntries(rows);
+  const tail = h.api.getAnalysisSnapshots()[1];
+  assert.equal(tail.entries.length, 2000);
+  assert.equal(tail.truncated, true);
+  const all = h.api.getAnalysisSnapshots({ retained: true })[1];
+  assert.equal(all.truncated, false);
+  assert.equal(all.entries.length, rows.length);
+  assert.equal(all.entries[0].raw, '1');
+  all.entries.pop();
+  assert.equal(h.api.getLogStore().file.length, rows.length);
+});
+
 test('evidence source identity survives ring eviction but changes on clear, restore or file replacement', () => {
   const h = logHarness();
   const rows = [{ id: 1, raw: 'same fixture', deviceId: 'device-A' }];

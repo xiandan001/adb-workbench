@@ -29,6 +29,7 @@ function TaskCenterRecordingWorkspace({
   onReplay,
   onCancel,
   onClearSteps,
+  onAddWaits,
   onOpenAdvanced,
   selectedStepIndex = -1,
   onSelectStep,
@@ -76,6 +77,8 @@ function TaskCenterRecordingWorkspace({
               <h4 className={`font-semibold ${textClass}`}>{tr("已录制步骤")}</h4>
               <span className={`text-xs ${mutedClass}`}>{tr("{0} 个步骤", { 0: steps.length })}</span>
             </div>
+            {!guided&&!harmony&&steps.length>0&&onAddWaits&&<button type="button" disabled={locked} onClick={onAddWaits}
+              title={tr('回放前等待唯一匹配的控件，不使用坐标兜底。')} className={tool}>{tr('智能等待')}</button>}
             <button type="button" disabled={!steps.length || locked} onClick={onClearSteps}
               className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs hover:bg-red-500/10 disabled:opacity-40 ${mutedClass}`}>
               <Trash2 size={14} aria-hidden="true" />{tr("清空")}

@@ -9,7 +9,7 @@ export function tclCrcToken(tokens, index) {
   return tokens.at(-2) === 'CRC1' && tokens.at(-1) === 'CRC2' && index >= tokens.length - 2;
 }
 
-function crc16(bytes) {
+export function crc16(bytes) {
   let value = 0xffff;
   for (let index = 0; index < bytes.length - 2; index++) {
     value ^= bytes[index] << 8;

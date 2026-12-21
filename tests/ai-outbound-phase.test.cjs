@@ -77,8 +77,37 @@ test('new metadata never bypasses preview visits or owner consent and does not e
   await until(() => f.gate.list(f.owner).pending.length === 1); const preview = f.gate.list(f.owner).pending[0];
   await assert.rejects(f.gate.decide(f.other, { previewId: preview.id, decision: 'send' }), { code: 'AI_SEND_EXPIRED' });
   await assert.rejects(f.gate.decide(f.owner, { previewId: preview.id, decision: 'send' }), { code: 'AI_SEND_CONSENT' });
+  f.gate.get(f.owner, { previewId: preview.id });
+  await assert.rejects(f.gate.decide(f.owner, { previewId: preview.id, decision: 'send-analysis' }), { code: 'AI_SEND_CONSENT' });
   assert.equal(f.current().phase, 'awaiting-confirmation'); assert.equal(calls, 0); assert.equal(f.gate.list(f.other).operations.length, 0);
   assert.deepEqual(Object.keys(f.current()).sort(), ['endedAt', 'id', 'kind', 'phase', 'stage', 'startedAt', 'status', 'title', 'usage'].sort());
   assert.doesNotMatch(JSON.stringify(f.current()), /PRIVATE raw evidence|Authorization|Bearer/);
   f.gate.cancel(operation); await outcome;
+});
+
+test('approval is local to the workspace run; every automatic batch rechecks destination and entitlement', async t => {
+  let entitled = true, checks = 0, sent = 0;
+  const f = setup(t, { membership: async () => ({ activated: entitled, scope: entitled ? 'vip' : 'free' }),
+    validateDestination: async () => { checks++; } });
+  const scope = { kind: 'summary', contentFormat: 'workspace-json',
+    analysisPlan: { sourceCount: 1, requestCount: 3, initialBatchCount: 3, needsSummary: true } };
+  const send = op => f.gate.submit(op, f.gate.batch(op, 'part', 1), body('part'), async () => { sent++; });
+  const op = f.gate.begin(f.owner, scope), second = f.gate.begin(f.owner, scope);
+  const first = send(op), other = send(second).catch(error => error);
+  await until(() => f.gate.list(f.owner).pending.length === 2);
+  const previewId = f.gate.list(f.owner).pending.find(p => p.operationId === op.id).id;
+  f.gate.get(f.owner, { previewId });
+  await assert.rejects(f.gate.decide(f.other, { previewId, decision: 'send-analysis' }), { code: 'AI_SEND_EXPIRED' });
+  assert.ok((await f.gate.decide(f.owner, { previewId, decision: 'send-analysis' })).ok);
+  await first;
+  await send(op);
+  assert.equal(checks, 2);
+  assert.deepEqual(f.gate.list(f.owner).pending.map(p => p.operationId), [second.id]);
+  entitled = false;
+  await assert.rejects(send(op), { code: 'AI_SEND_VIP' });
+  f.gate.finishProducer(op, true);
+  f.gate.cancel(second);
+  assert.equal((await other).code, 'AI_SEND_CANCELLED');
+  assert.equal(sent, 2);
+  assert.equal(f.current().status, 'failed');
 });

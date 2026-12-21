@@ -1,8 +1,10 @@
 'use strict';
+const {roundOutcome}=require('./rs232-task-outcomes.mjs');
 const { readRows } = require('./task-stress-checkpoint.cjs');
 const { classify } = require('./task-round-actions.cjs');
 const { copyTransaction } = require('./task-protocol-review.cjs');
-const { matchDevices, runDuration } = require('./task-run-comparison.mjs');
+const { stressDifferences, runDuration, baselineAudit } = require('./task-run-comparison.mjs');
+const { newEvidence, observeRound } = require('./comparable-baseline.mjs');
 const { tr } = require('./localization.cjs');
 
 async function* observations(root,record) {
@@ -36,11 +38,14 @@ async function metrics(root,record,visitor) {
   const s=record.stressSummary;
   const reasons={timeout:0,mismatch:0,unverified:0,cancelled:0,other:0};
   const histogram=new Map();
-  let rows=0,failed=0,cancelled=0,success=0,steps=0,transactions=0,latencies=0,sum=0,partial=false;
+  const evidence=newEvidence();
+  let rows=0,failed=0,unverified=0,cancelled=0,success=0,steps=0,transactions=0,latencies=0,sum=0,partial=false;
   for await (const row of observations(root,record)) {
+    observeRound(evidence,row,record.scriptSteps);
     rows++;
     if (row.status==='success') success++;
-    if (row.status==='failed') failed++;
+    if (roundOutcome(row)==='unverified') unverified++;
+    else if (row.status==='failed') failed++;
     if (row.status==='cancelled') cancelled++;
     partial ||= Boolean(row.preview || row.transactionTruncation);
     const linked=new Map();
@@ -50,7 +55,7 @@ async function metrics(root,record,visitor) {
       linked.get(tx.stepId).push(tx);
       if (tx.truncated) partial=true;
       // A timeout or ACK is not an observed final response time.
-      if (!tx.rx || !Number.isSafeInteger(tx.elapsedMs) || tx.elapsedMs<0) continue;
+      if (!tx.rx || tx.transactionStatus==='timeout' || tx.status==='timeout' || !Number.isSafeInteger(tx.elapsedMs) || tx.elapsedMs<0) continue;
       latencies++; sum+=tx.elapsedMs;
       histogram.set(tx.elapsedMs,(histogram.get(tx.elapsedMs)||0)+1);
     }
@@ -70,14 +75,18 @@ async function metrics(root,record,visitor) {
     for (const type of errors) reasons[type]++;
     if (visitor) await visitor(row,items,errors);
   }
-  const complete=!partial && rows===s.totalRounds && success===s.successRounds && failed===s.failedRounds && cancelled===(s.cancelledRounds||0)
+  const complete=!partial && rows===s.totalRounds && success===s.successRounds && failed===s.failedRounds && unverified===(s.unverifiedRounds||0) && cancelled===(s.cancelledRounds||0)
     && (!record.protocolReview?.journal || record.protocolReview.journal.transactions===transactions);
   const interrupted=record.interrupted===true || record.status==='cancelled' || Boolean(s.cancelledRounds);
-  const firmware=[...new Set(record.deviceRuns.map(run=>run.firmwareBuild).filter(Boolean))];
+  const firmware=[...new Set([...record.deviceRuns.map(run=>run.firmwareBuild),record.comparisonContext?.firmware].filter(Boolean))];
+  if (!complete) evidence.issues.push('partial');
+  const original=baselineAudit(record,tr);
+  const checked=baselineAudit({...record,stressSummary:{...s,evidence}},tr);
+  const baselineIssues=[...new Set([...original.issues,...checked.issues])];
   return {id:record.id,name:record.scriptName,startedAt:record.startedAt,status:record.status,elapsed:runDuration(record),firmware,
-    total:s.totalRounds,success:s.successRounds,failed:s.failedRounds,cancelled:s.cancelledRounds||0,
+    total:s.totalRounds,success:s.successRounds,failed:complete?failed:s.failedRounds,unverified:complete?unverified:s.unverifiedRounds||0,notRun:s.notRunRounds||0,cancelled:s.cancelledRounds||0,
     rate:s.totalRounds ? round2(s.successRounds/s.totalRounds*100) : null,rows,steps,transactions,complete,interrupted,
-    reasons,latencies,...durationStats(histogram,latencies,sum)};
+    reasons,latencies,baselineIssues,...durationStats(histogram,latencies,sum)};
 }
 function difference(before,after) {
   const result={};
@@ -87,17 +96,11 @@ function difference(before,after) {
   result.reasons=Object.fromEntries(Object.keys(after.reasons).map(k=>[k,after.reasons[k]-before.reasons[k]]));
   return result;
 }
-async function compare(root,a,b) {
+async function compare(root,a,b,{firmwareOnly=false}={}) {
   if (!a || !b || a.id===b.id || [a,b].some(r=>r.mode!=='stress' || !r.stressSummary)) throw Error(tr('运行记录无效。'));
   const before=await metrics(root,a), after=await metrics(root,b);
-  const issues=[];
-  if (!a.scriptId || a.scriptId!==b.scriptId || !a.scriptHash || a.scriptHash!==b.scriptHash ||
-      (a.targetPlatform||'android')!==(b.targetPlatform||'android')) issues.push(tr('脚本或运行参数不同'));
-  if (!a.stressPolicyHash || a.stressPolicyHash!==b.stressPolicyHash ||
-      !a.inputHash || a.inputHash!==b.inputHash) issues.push(tr('压测设置或输入文件不同，或缺少快照'));
-  if (!matchDevices(a.deviceRuns,b.deviceRuns,false)) issues.push(tr('设备身份不同或无法确认'));
-  if (!before.complete || !after.complete || !before.total || !after.total) issues.push(tr('逐轮证据不完整'));
-  if (before.interrupted || after.interrupted || [a,b].some(r=>r.protocolReview?.plannedRounds>r.stressSummary.totalRounds)) issues.push(tr('任务中断或提前结束'));
-  return {before,after,issues,comparable:!issues.length,delta:difference(before,after)};
+  const issues=[...new Set([...stressDifferences(a,b,{firmwareOnly,tr}),...before.baselineIssues,...after.baselineIssues])];
+  if (!(Date.parse(a.startedAt)<Date.parse(b.startedAt) && Date.parse(a.endedAt)<=Date.parse(b.startedAt))) issues.push(tr('基准必须先于本次开始并已结束'));
+  return {before,after,issues,firmwareOnly,comparable:!issues.length,delta:issues.length?null:difference(before,after)};
 }
 module.exports={metrics,compare};

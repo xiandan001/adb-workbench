@@ -1,9 +1,11 @@
 const { tr, setLocale, withLocale, normalizeLocale } = require('./localization.cjs');
-const { parentPort, workerData } = require('worker_threads');
+const utilityPort = globalThis.process?.parentPort;
+const { parentPort, workerData } = utilityPort ? { parentPort: utilityPort } : require('worker_threads');
 setLocale(normalizeLocale(workerData?.locale));
 const { execFile } = require('child_process');
 const { isHarmonyDevice } = require('./device-platform.cjs');
 const { collectHarmonySnapshot } = require('./harmony-metrics.cjs');
+const { measureForeground } = require('./performance-fps.mjs');
 
 const DEFAULT_THRESHOLDS = {
   cpu: 85,
@@ -28,12 +30,16 @@ let thresholds = { ...DEFAULT_THRESHOLDS, ...(workerData?.thresholds || {}) };
 
 const monitors = new Map();
 const cpuTicksByDevice = new Map();
+const gfxFrameStatsByDevice = new Map();
 const lastSnapshotByDevice = new Map();
 const snapshotRequestsByDevice = new Map();
 const nativeGenerationByDevice = new Map();
 const looseProcs = new Set();
+let closing = false;
 
-parentPort.on('message', (message) => {
+parentPort.on('message', (event) => {
+  const message = utilityPort ? event.data : event;
+  if (closing) return;
   withLocale(message?.locale, () => handleMessage(message)).catch(error => {
     if (message?.id) {
       parentPort.postMessage({ type: 'response', id: message.id, ok: false, error: error.message });
@@ -44,12 +50,27 @@ parentPort.on('message', (message) => {
 });
 
 async function handleMessage(message) {
+  if (message.action === 'trace') {
+    const summary = require('./performance-trace-parser.cjs').parseTrace(message.bytes,message.options);
+    respond(message.id,{ok:true,summary});
+    return;
+  }
   if (message?.adbPath) adbPath = message.adbPath;
   if (message?.thresholds) thresholds = { ...DEFAULT_THRESHOLDS, ...sanitizeThresholds(message.thresholds) };
 
   if (message.action === 'start') {
     startMonitor(message);
     respond(message.id, { ok: true, deviceId: message.deviceId });
+    return;
+  }
+  if (message.action === 'setInterval') {
+    const monitor = monitors.get(message.deviceId);
+    if (!monitor?.running || monitor.startedAt !== message.startedAt) {
+      respond(message.id, { ok: false });
+      return;
+    }
+    scheduleMonitor(monitor, normalizeInterval(message.intervalMs));
+    respond(message.id, { ok: true });
     return;
   }
   if (message.action === 'stop') {
@@ -61,6 +82,7 @@ async function handleMessage(message) {
     const snapshot = await collectSnapshotForRequest(message.deviceId, {
       includeProcesses: message.includeProcesses === true,
       forceHeavy: message.forceHeavy !== false,
+      captureId: message.captureId,
       deviceRef: message.deviceRef,
       command: message.hdcPath,
       timeoutMs: CORE_TIMEOUT_MS
@@ -74,6 +96,7 @@ async function handleMessage(message) {
     return;
   }
   if (message.action === 'shutdown') {
+    closing = true;
     Array.from(monitors.keys()).forEach(stopMonitor);
     looseProcs.forEach(killProc);
     looseProcs.clear();
@@ -108,7 +131,14 @@ function startMonitor(message) {
   };
   monitors.set(deviceId, monitor);
   runMonitorTick(monitor);
-  monitor.timer = setInterval(() => runMonitorTick(monitor), intervalMs);
+  scheduleMonitor(monitor, intervalMs);
+}
+
+function scheduleMonitor(monitor, intervalMs) {
+  const timer = setInterval(() => runMonitorTick(monitor), intervalMs);
+  if (monitor.timer) clearInterval(monitor.timer);
+  monitor.intervalMs = intervalMs;
+  monitor.timer = timer;
 }
 
 function stopMonitor(deviceId) {
@@ -124,6 +154,7 @@ function stopMonitor(deviceId) {
   monitor.heavyProcs?.clear?.();
   monitors.delete(key);
   cpuTicksByDevice.delete(key);
+  gfxFrameStatsByDevice.delete(key);
   lastSnapshotByDevice.delete(key);
   snapshotRequestsByDevice.delete(key);
   if (isHarmonyDevice(key)) {
@@ -159,7 +190,8 @@ async function runMonitorTick(monitor) {
 }
 
 async function collectCoreSnapshot(deviceId, options = {}) {
-  const monitor = options.monitor || null;
+  const bound = options.deviceRef?.transport === 'adb' && options.deviceRef.transportId;
+  const monitor = options.monitor || (bound ? {bound, captureId:options.captureId, generation:options.deviceRef.generation} : null);
   if (isHarmonyDevice(deviceId)) {
     const snapshot = await collectHarmonySnapshot(deviceId, {
       ...options,
@@ -173,14 +205,14 @@ async function collectCoreSnapshot(deviceId, options = {}) {
     lastSnapshotByDevice.set(deviceId, snapshot);
     return snapshot;
   }
-  const previous = lastSnapshotByDevice.get(deviceId) || null;
+  const previous = bound ? null : lastSnapshotByDevice.get(deviceId) || null;
   const timeoutMs = options.timeoutMs || CORE_TIMEOUT_MS;
   const core = await runAdb(['-s', deviceId, 'shell', buildCoreCommand()], timeoutMs, monitor, 'currentProc');
   const sections = splitCoreSections(core.stdout || '');
   const snapshot = {
     timestamp: Date.now(),
     deviceId,
-    cpu: core.ok ? parseCpu(deviceId, sections.stat) : previous?.cpu || { usage: null },
+    cpu: core.ok ? parseCpu(deviceId, sections.stat, bound ? options.deviceRef.generation : undefined, options.captureId) : previous?.cpu || { usage: null },
     memory: core.ok ? parseMeminfo(sections.meminfo) : previous?.memory || parseMeminfo(''),
     disk: core.ok ? parseDisk(sections.disk) : previous?.disk || [],
     battery: core.ok ? parseBattery(sections.battery) : previous?.battery || parseBattery(''),
@@ -196,7 +228,7 @@ async function collectCoreSnapshot(deviceId, options = {}) {
     snapshot.processes = heavy.processes || snapshot.processes;
   }
   snapshot.warnings = buildWarnings(snapshot, thresholds);
-  lastSnapshotByDevice.set(deviceId, snapshot);
+  if (!bound) lastSnapshotByDevice.set(deviceId, snapshot);
   return snapshot;
 }
 
@@ -210,6 +242,7 @@ async function collectSnapshotForRequest(deviceId, options = {}) {
     nativeGenerationByDevice.set(key, generation);
   }
 
+  if (!harmony && options.deviceRef?.transportId) return collectCoreSnapshot(key, options);
   const monitor = monitors.get(key);
   if (isHarmonyDevice(key) && monitor && options.deviceRef && monitor.deviceRef?.generation !== options.deviceRef.generation) {
     stopMonitor(key);
@@ -262,7 +295,7 @@ async function collectHeavySnapshot(deviceId, includeProcesses, monitor) {
   const fps = await collectFps(deviceId, monitor).catch(error => buildEmptyFps(error.message));
   const top = includeProcesses ? await runTop(deviceId, monitor) : { ok: true, stdout: '' };
   return {
-    processes: includeProcesses ? parseTop(top.stdout) : lastSnapshotByDevice.get(deviceId)?.processes || [],
+    processes: includeProcesses ? parseTop(top.stdout) : monitor?.bound ? [] : lastSnapshotByDevice.get(deviceId)?.processes || [],
     fps
   };
 }
@@ -348,65 +381,31 @@ function parseForegroundWindow(text) {
 }
 
 async function collectForegroundFps(deviceId, foreground, monitor) {
-  if (!foreground.packageName) return { fps: null, ...foreground, source: 'window' };
+  const key = monitor?.bound ? 'capture:' + deviceId : deviceId;
+  if (!foreground.packageName) {
+    gfxFrameStatsByDevice.delete(key);
+    return { fps: null, ...foreground, source: 'window' };
+  }
   const res = await runAdb(['-s', deviceId, 'shell', 'dumpsys', 'gfxinfo', foreground.packageName, 'framestats'], HEAVY_TIMEOUT_MS, monitor, 'heavyProc');
   if (!res.ok) {
+    gfxFrameStatsByDevice.delete(key);
     return { fps: null, ...foreground, source: 'gfxinfo', error: res.error || res.stderr || '' };
   }
+  const scope = [monitor?.captureId, monitor?.generation, monitor?.bound, monitor?.startedAt, foreground.packageName].join('/');
   return {
-    ...parseGfxInfoFps(deviceId, foreground.packageName, res.stdout),
+    ...measureForeground(gfxFrameStatsByDevice, key, scope, res.stdout),
     ...foreground,
     source: 'gfxinfo'
   };
 }
 
-function parseGfxInfoFps(deviceId, packageName, text) {
-  const totalFrames = firstNumber(text, /Total frames rendered:\s*(\d+)/i);
-  const jankyFrames = firstNumber(text, /Janky frames:\s*(\d+)/i);
-  const rows = parseGfxFrameRows(text);
-  const targetFrameNs = getTargetFrameNs(rows);
-  const targetFps = targetFrameNs ? framePeriodToFps(targetFrameNs) : null;
-  return {
-    fps: targetFps,
-    rawFps: targetFps,
-    targetFps,
-    frames: 0,
-    state: 'low_frequency',
-    totalFrames,
-    jankyFrames,
-    jankPercent: totalFrames ? Number(((jankyFrames || 0) / totalFrames * 100).toFixed(1)) : null
-  };
-}
-
-function parseGfxFrameRows(text) {
-  const lines = String(text || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const headerIndex = lines.findIndex(line => line.startsWith('Flags,') && line.includes('IntendedVsync'));
-  if (headerIndex < 0) return [];
-  const header = lines[headerIndex].split(',');
-  const intendedIndex = header.indexOf('IntendedVsync');
-  const intervalIndex = header.indexOf('FrameInterval');
-  const rows = [];
-  for (const line of lines.slice(headerIndex + 1)) {
-    if (line.startsWith('---PROFILEDATA---')) break;
-    const parts = line.split(',');
-    const flags = Number(parts[0]);
-    if (flags !== 0) continue;
-    const intended = Number(parts[intendedIndex]);
-    const frameInterval = Number(parts[intervalIndex]);
-    if (Number.isFinite(intended) && intended > 0) {
-      rows.push({ intended, frameInterval: Number.isFinite(frameInterval) && frameInterval > 0 ? frameInterval : null });
-    }
-  }
-  return rows;
-}
-
 async function collectSurfaceFlingerFps(deviceId, monitor) {
   const layer = '';
   const res = await runAdb(['-s', deviceId, 'shell', 'dumpsys', 'SurfaceFlinger', '--latency'], HEAVY_TIMEOUT_MS, monitor, 'heavyProc');
-  const framePeriodNs = parseFramePeriod(res.stdout);
+  const framePeriodNs = res.ok ? parseFramePeriod(res.stdout) : null;
   const refreshRate = framePeriodToFps(framePeriodNs);
   return {
-    fps: refreshRate,
+    fps: null,
     layer,
     refreshRate,
     framePeriodMs: framePeriodNs ? Number((framePeriodNs / 1e6).toFixed(2)) : null,
@@ -416,15 +415,16 @@ async function collectSurfaceFlingerFps(deviceId, monitor) {
   };
 }
 
-function parseCpu(deviceId, text) {
+function parseCpu(deviceId, text, generation, captureId) {
   const line = String(text || '').split(/\r?\n/).find(item => item.startsWith('cpu '));
   if (!line) return { usage: null };
   const parts = line.trim().split(/\s+/).slice(1).map(value => Number(value) || 0);
   const idle = (parts[3] || 0) + (parts[4] || 0);
   const total = parts.reduce((sum, value) => sum + value, 0);
-  const prev = cpuTicksByDevice.get(deviceId);
-  cpuTicksByDevice.set(deviceId, { idle, total });
-  if (!prev) return { usage: null };
+  const key = generation === undefined ? deviceId : 'capture:' + deviceId;
+  const prev = cpuTicksByDevice.get(key);
+  cpuTicksByDevice.set(key, { idle, total, generation, captureId });
+  if (!prev || prev.generation !== generation || prev.captureId !== captureId) return { usage: null };
   const totalDelta = total - prev.total;
   const idleDelta = idle - prev.idle;
   const usage = totalDelta > 0 ? Math.max(0, Math.min(100, (1 - idleDelta / totalDelta) * 100)) : null;
@@ -513,14 +513,19 @@ function buildWarnings(snapshot, value) {
   const warnings = [];
   if (snapshot.cpu.usage != null && snapshot.cpu.usage >= value.cpu) warnings.push({ type: 'cpu', label: `CPU ${snapshot.cpu.usage}%` });
   if (snapshot.memory.usage != null && snapshot.memory.usage >= value.memory) warnings.push({ type: 'memory', label: tr("内存 {0}%", { 0: snapshot.memory.usage }) });
-  const temperature = snapshot.battery.temperature ?? snapshot.thermal.hottest;
-  if (temperature != null && temperature >= value.batteryTemp) warnings.push({ type: 'batteryTemp', label: tr("温度 {0}°C", { 0: temperature }) });
+  const temperature = snapshot.battery?.present === false ? null : snapshot.battery?.temperature;
+  if (Number.isFinite(temperature) && temperature >= value.batteryTemp) warnings.push({ type: 'batteryTemp', label: tr("电池温度达到 {0}°C", { 0: temperature }) });
   const highDisk = snapshot.disk.find(item => item.mount === '/data' && item.usage >= value.dataUsed);
   if (highDisk) warnings.push({ type: 'disk', label: tr("存储空间 {0}%", { 0: highDisk.usage }) });
   return warnings;
 }
 
 function runAdb(args, timeoutMs, monitor, procKey) {
+  if (closing || monitor?.running === false) return Promise.resolve({ ok: false, error: 'cancelled' });
+  if (monitor?.bound) {
+    args = ['-t', String(monitor.bound), ...args.slice(2)];
+    monitor = null;
+  }
   return new Promise((resolve) => {
     const proc = execFile(adbPath, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: MAX_BUFFER }, (error, stdout, stderr) => {
       if (monitor && monitor[procKey] === proc) monitor[procKey] = null;
@@ -571,12 +576,6 @@ function sanitizeThresholds(value) {
 function normalizeActivityName(packageName, activityName) {
   const value = String(activityName || '');
   return value.startsWith('.') ? `${packageName}${value}` : value;
-}
-
-function getTargetFrameNs(rows) {
-  const values = rows.map(row => row.frameInterval).filter(value => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
-  if (!values.length) return null;
-  return values[Math.floor(values.length / 2)];
 }
 
 function parseFramePeriod(text) {

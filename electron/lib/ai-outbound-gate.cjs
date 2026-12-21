@@ -23,19 +23,29 @@ function createOutboundGate({ prepare, membership, resolveDestination, validateD
     if (operation.status !== 'running' || !operation.producerDone || operation.tasks.size) return;
     operation.status = operation.controller.signal.aborted ? 'cancelled' : operation.failed ? 'failed' : 'completed';
     operation.endedAt = now();
-    activity.finish?.(operation.id, { status: operation.status, detail: operation.error || tr('AI 请求已结束。') });
+    if (!operation.workspaceActivity) activity.finish?.(operation.id, { status: operation.status, detail: operation.error || tr('AI 请求已结束。') });
     const terminal = [...operations.values()].filter(item => item.status !== 'running').sort((a, b) => b.endedAt - a.endedAt);
     for (const item of terminal.slice(12)) operations.delete(item.id);
     notice(operation.owner);
   }
-  function begin(owner, { title = tr('AI 日志分析'), kind = 'analysis', deviceId = '', locale, contentFormat } = {}) {
+  function begin(owner, { title = tr('AI 日志分析'), kind = 'analysis', deviceId = '', locale, contentFormat, analysisPlan, estimate, onCancel, onApproved } = {}) {
     if (closed) throw cancelled();
     if (!live(owner)) throw fail('AI_SEND_OWNER', tr('AI 发送窗口已关闭，未发送。'));
     if ([...operations.values()].filter(item => item.status === 'running').length >= 16) throw fail('AI_SEND_QUEUE', tr('待处理 AI 请求过多，请先取消或完成现有请求。'));
     const operation = { id: randomUUID(), owner, title, kind, locale, contentFormat: contentFormat === 'workspace-json' ? contentFormat : undefined, startedAt: now(), status: 'running', stage: tr('准备发送预览'), phase: 'preparing',
       controller: new AbortController(), tasks: new Set(), batches: new Set(), producerDone: false, failed: false,
       actual: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, observed: 0, sent: 0, estimated: 0 };
-    activity.begin?.({ id: operation.id, kind: 'ai', title, deviceId, target: { page: kind === 'summary' ? 'ai-workspace' : 'logs' }, cancel: () => cancel(operation) });
+    // Only the main-process workspace planner creates this scope. A renderer
+    // preview id, request body or model selection can never opt into it.
+    operation.workspaceActivity = kind === 'summary' && contentFormat === 'workspace-json';
+    if (estimate && operation.workspaceActivity) operation.estimate = estimate;
+    if (analysisPlan && operation.workspaceActivity) {
+      operation.analysisPlan = Object.freeze({ ...analysisPlan });
+      operation.onCancel = onCancel;
+      operation.onApproved = onApproved;
+    }
+    // The workspace owns one cancellable activity spanning all batches and reductions.
+    if (!operation.workspaceActivity) activity.begin?.({ id: operation.id, kind: 'ai', title, deviceId, target: { page: kind === 'summary' ? 'ai-workspace' : 'logs' }, cancel: () => cancel(operation) });
     operations.set(operation.id, operation);
     notice(owner);
     return operation;
@@ -70,24 +80,37 @@ function createOutboundGate({ prepare, membership, resolveDestination, validateD
       task.started = true; value.active++; operation.sent++;
       operation.stage = tr('正在发送已确认的 AI 请求');
       operation.phase = 'sending';
-      activity.update?.(operation.id, { stage: operation.stage }); notice(operation.owner);
+      // Small, fast replies should not refresh the whole activity UI twice
+      // per request. First send, errors, cancellation and completion are immediate.
+      if (!operation.analysisPlan || operation.sent === 1 || now() - operation.lastProgress >= 100) {
+        operation.lastProgress = now();
+        if (!operation.workspaceActivity) activity.update?.(operation.id, { stage: operation.stage });
+        notice(operation.owner);
+      }
       Promise.resolve().then(() => {
         if (!live(operation.owner) || operation.controller.signal.aborted) throw cancelled();
-        return task.run(task.prepared.body, operation.controller.signal);
+        const body = task.prepared.body;
+        task.prepared = null;
+        return task.run(body, operation.controller.signal);
       }).then(result => {
         if (result?.usage) {
           operation.observed++;
           for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) operation.actual[key] += result.usage[key];
         }
-        if (result?.ok === false) operation.failed = true;
+        if (result?.ok === false) {
+          operation.failed = true;
+          if (operation.analysisPlan) rejectBatch(value, fail('AI_SEND_CHANGED', tr('AI 请求未完成，请稍后手动重试。')));
+        }
         settle(task, null, result);
       }, error => {
         operation.failed = error.name !== 'AbortError'; operation.error = error.message;
+        if (operation.analysisPlan) rejectBatch(value, error);
         settle(task, error);
       }).finally(() => {
         value.active--;
         if (value.tasks.every(task => task.done)) { value.state = 'completed'; operation.batches.delete(value); }
-        drain(value); maybeFinish(operation); notice(operation.owner);
+        drain(value); maybeFinish(operation);
+        if (!operation.analysisPlan) notice(operation.owner);
       });
     }
   }
@@ -96,8 +119,10 @@ function createOutboundGate({ prepare, membership, resolveDestination, validateD
     const operation = value.operation;
     try {
       if (operation.controller.signal.aborted || !live(operation.owner)) throw cancelled();
-      if (previews.size >= LIMITS.pendingBatches) throw fail('AI_SEND_QUEUE', tr('待处理 AI 请求过多，请先取消或完成现有请求。'));
-      previews.set(value.id, value);
+      if (!operation.analysisApproved) {
+        if (previews.size >= LIMITS.pendingBatches) throw fail('AI_SEND_QUEUE', tr('待处理 AI 请求过多，请先取消或完成现有请求。'));
+        previews.set(value.id, value);
+      }
       value.destination = await resolveDestination?.(operation) ?? null;
       if (operation.controller.signal.aborted || !live(operation.owner)) throw cancelled();
       const prepared = await prepare(value.tasks.map(task => task.body), { locale: operation.locale, signal: operation.controller.signal, contentFormat: operation.contentFormat });
@@ -107,16 +132,22 @@ function createOutboundGate({ prepare, membership, resolveDestination, validateD
       value.prepared = prepared;
       value.tasks.forEach((task, index) => { task.prepared = prepared.requests[index]; task.body = null; });
       operation.estimated += prepared.estimatedInputTokens;
+      if (operation.analysisApproved) {
+        await authorize(value);
+        return;
+      }
       value.state = 'waiting'; value.expiresAt = now() + LIMITS.previewMs;
       operation.stage = tr('等待确认 AI 发送预览');
       operation.phase = 'awaiting-confirmation';
       value.timer = setTimeout(() => rejectBatch(value, fail('AI_SEND_EXPIRED', tr('AI 发送预览已过期，请重新准备。'))), LIMITS.previewMs);
       value.timer.unref?.();
-      activity.update?.(operation.id, { stage: operation.stage }); notice(operation.owner);
+      if (!operation.workspaceActivity) activity.update?.(operation.id, { stage: operation.stage });
+      notice(operation.owner);
     } catch (error) { rejectBatch(value, error); }
   }
   function submit(operation, selectedBatch, body, run) {
     if (operations.get(operation?.id) !== operation || operation.status !== 'running' || operation.controller.signal.aborted) return Promise.reject(cancelled());
+    if (operation.analysisPlan && (!selectedBatch || operation.failed || operation.producerDone)) return Promise.reject(cancelled());
     const value = selectedBatch || batch(operation);
     if (value.operation !== operation || value.sealed || value.state !== 'preparing') return Promise.reject(fail('AI_SEND_CHANGED', tr('AI 请求批次已冻结，新增内容需要新的预览。')));
     if (typeof body !== 'string' || Buffer.byteLength(body) > LIMITS.requestBytes || value.tasks.length >= LIMITS.requests
@@ -147,6 +178,8 @@ function createOutboundGate({ prepare, membership, resolveDestination, validateD
   }
   function metadata(value) {
     return { id: value.id, operationId: value.operation.id, title: value.title, expiresAt: value.expiresAt,
+      ...(value.operation.analysisPlan && { analysisPlan: value.operation.analysisPlan }),
+      ...(value.operation.estimate && { estimate: value.operation.estimate }),
       requestCount: value.prepared.requests.length, bytes: value.prepared.bytes, redactions: value.prepared.redactions,
       estimatedInputTokens: value.prepared.estimatedInputTokens };
   }
@@ -165,30 +198,51 @@ function createOutboundGate({ prepare, membership, resolveDestination, validateD
       digest: request.digest, bytes: request.bytes, redactions: request.redactions,
       estimatedInputTokens: request.estimatedInputTokens } };
   }
+  async function authorize(value) {
+    const operation = value.operation;
+    value.state = 'deciding';
+    if (!await usesExternalModel?.(operation) && !canUseMembershipFeature(await membership(), 'ai-analysis')) {
+      throw fail('AI_SEND_VIP', tr('AI 分析需要有效会员授权。'));
+    }
+    await validateDestination?.(operation);
+    if (operation.controller.signal.aborted || !live(operation.owner) || value.state !== 'deciding'
+      || (value.expiresAt !== undefined && now() >= value.expiresAt)) throw cancelled();
+    if (operation.analysisPlan && !operation.analysisApproved) {
+      operation.analysisApproved = true;
+      operation.onApproved?.();
+      operation.onApproved = undefined;
+    }
+    value.state = 'authorized'; previews.delete(value.id); clearTimeout(value.timer); releaseReview(value);
+    value.prepared = null;
+    drain(value);
+  }
   async function decide(owner, { previewId, decision } = {}) {
     const value = owned(owner, previewId);
     if (decision === 'cancel') { cancel(value.operation); return { ok: true, cancelled: true }; }
-    if (decision !== 'send') throw fail('AI_SEND_CONSENT', tr('请明确确认完整发送预览。'));
-    if (value.viewed?.size !== value.prepared.requests.length) throw fail('AI_SEND_CONSENT', tr('请明确确认完整发送预览。'));
-    value.state = 'deciding';
+    const consent = value.operation.analysisPlan
+      ? decision === 'send-analysis' && value.viewed?.size > 0
+      : decision === 'send' && value.viewed?.size === value.prepared.requests.length;
+    if (!consent) throw fail('AI_SEND_CONSENT', tr('请明确确认完整发送预览。'));
     try {
-      if (!await usesExternalModel?.(value.operation) && !canUseMembershipFeature(await membership(), 'ai-analysis')) {
-        throw fail('AI_SEND_VIP', tr('AI 分析需要有效会员授权。'));
-      }
-      await validateDestination?.(value.operation);
-      if (value.operation.controller.signal.aborted || !live(owner) || now() >= value.expiresAt) throw cancelled();
-      value.state = 'authorized'; previews.delete(value.id); clearTimeout(value.timer); releaseReview(value);
-      drain(value); notice(owner); return { ok: true, operationId: value.operation.id };
+      await authorize(value);
+      return { ok: true, operationId: value.operation.id };
     } catch (error) { rejectBatch(value, error); return { ok: false, code: error.code, error: error.message }; }
   }
   function cancel(operation) {
-    if (!operation || operation.status !== 'running') return { ok: true };
+    if (!operation || operation.status !== 'running' || operation.controller.signal.aborted) return { ok: true };
     operation.controller.abort(); operation.producerDone = true;
+    operation.onCancel?.();
     for (const value of operation.batches) rejectBatch(value, cancelled());
     for (const task of [...operation.tasks]) settle(task, cancelled());
     maybeFinish(operation); notice(operation.owner); return { ok: true };
   }
-  function finishProducer(operation, failed = false) { operation.producerDone = true; operation.failed ||= failed; maybeFinish(operation); }
+  function finishProducer(operation, failed = false) {
+    operation.producerDone = true;
+    operation.onCancel = undefined;
+    operation.onApproved = undefined;
+    operation.failed ||= failed;
+    maybeFinish(operation);
+  }
   return { begin, batch, submit, list, get, decide, cancel, finishProducer,
     cancelOwned(owner, kinds) { for (const operation of operations.values()) if (operation.owner === owner && (!kinds || kinds.includes(operation.kind))) cancel(operation); },
     discardOwner(owner) { for (const operation of operations.values()) if (operation.owner === owner) { cancel(operation); operations.delete(operation.id); } },

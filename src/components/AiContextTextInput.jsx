@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { tr, useLocale } from '../shared/i18n.js';
-import { contextTextBytes, plainTextWindow, TEXT_WINDOW_UNITS } from '../shared/aiContextTextWindow.js';
+import { materialTextBytes, plainTextWindow, TEXT_WINDOW_UNITS } from '../shared/aiContextTextWindow.js';
 
 export default function AiContextTextInput({ value, onChange, disabled, className, placeholder, label }) {
   useLocale(); const id = useId(), alive = useRef(true), sequence = useRef(0), inFlight = useRef(0), latest = useRef(null);
@@ -14,7 +14,7 @@ export default function AiContextTextInput({ value, onChange, disabled, classNam
     if (next.length <= TEXT_WINDOW_UNITS) { latest.current.onChange(next); setPart(0); setReplacing(false); setError(''); return; }
     const original = latest.current.value, token = ++sequence.current; inFlight.current = token; setBusy(true); setError('');
     try {
-      await contextTextBytes(next);
+      await materialTextBytes(next);
       if (!alive.current || inFlight.current !== token || latest.current.disabled || latest.current.value !== original) return;
       latest.current.onChange(next); setPart(0); setReplacing(false);
     } catch (failure) { if (alive.current && inFlight.current === token) setError(failure.message); }
@@ -44,10 +44,7 @@ export default function AiContextTextInput({ value, onChange, disabled, classNam
         className={`${className} resize-y font-mono text-xs leading-5`} placeholder={placeholder} />
       {replacing && <button type="button" disabled={busy} onClick={() => setReplacing(false)} className="text-xs underline">{tr('取消替换，保留原文')}</button>}
     </>}
-    <div className="flex flex-wrap items-center gap-2 text-[11px]">
-      <span>{tr('补充正文最多 20 MiB；来源信息计入最终完整上下文上限。')}</span>
-      {value && <button type="button" disabled={disabled || busy} onClick={() => { onChange(''); setPart(0); setError(''); }} className="underline disabled:opacity-40">{tr('清空补充文本')}</button>}
-    </div>
+    {value && <button type="button" disabled={disabled || busy} onClick={() => { onChange(''); setPart(0); setError(''); }} className="text-[11px] underline disabled:opacity-40">{tr('清空补充文本')}</button>}
     {busy && <p role="status" className="text-xs">{tr('正在本机检查完整文本大小，尚未替换原文或发送。')}</p>}
     {error && <p role="alert" className="break-words text-xs text-red-500">{error}</p>}
   </div>;

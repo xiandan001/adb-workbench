@@ -3,7 +3,7 @@ const { runAdb } = require('./adb-runtime.cjs');
 const { runHdcHost } = require('./hdc-runtime.cjs');
 const { discoverDevices } = require('./device-discovery.cjs');
 const { isHarmonyDevice, deviceTarget, hdcDeviceId } = require('./device-platform.cjs');
-const { resolveDeviceRef } = require('./device-registry.cjs');
+const { resolveDeviceRef, registeredDevice } = require('./device-registry.cjs');
 const { isIP } = require('node:net');
 
 function connectionAddress(value) {
@@ -35,6 +35,12 @@ async function connectDevice(value, options = {}) {
     const result = await adb(['connect', address], { queueGlobal: true, timeoutMs: 6000 });
     if (unauthorized(result)) return authorizationError();
     if (!result.ok || !String(result.stdout || '').split(/\r?\n/).some(line => line.replace(/^already /, '').trim() === `connected to ${address}`)) return rejected;
+    // A previously disconnected address is still fenced by its old generation.
+    // Refresh the inventory instead of bypassing the fence for the new session.
+    const prior = registeredDevice(address);
+    if (prior && prior.status!=='device' && (!options.runAdb || options.discoverDevices)) {
+      await (options.discoverDevices || discoverDevices)({},undefined,true);
+    }
     const state = await adb(['-s', address, 'get-state'], { timeoutMs: 2400 });
     if (!state.ok || String(state.stdout || '').trim() !== 'device') {
       if (unauthorized(state)) return authorizationError();

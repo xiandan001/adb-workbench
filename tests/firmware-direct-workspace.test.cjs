@@ -46,7 +46,7 @@ test('no configured profile rejects direct arm before touching files or hardware
   const f = fixture({ profiles: [] });
   const firmwareId = f.api.rememberFile('mtk', receipt.path, f.frame);
   assert.deepEqual(await f.call('state'), {
-    ok: true, enabled: false, modes: [], code: 'flash-profile-unverified', busy: false, job: null,
+    ok: true, enabled: false, modes: [], code: 'flash-profile-unverified', busy: false, job: null, acceptanceBusy: false, batch: null,
   });
   assert.equal((await f.call('arm', { firmwareId, mode: profile.mode })).code, 'flash-profile-unverified');
   assert.deepEqual(f.reads, []);
@@ -199,7 +199,7 @@ test('a new picker ticket for the same path aborts the old read and explicit arm
   f.reads[1].resolve(approved);
   assert.deepEqual(await next, { ok: true, modes: mtkModes });
   assert.deepEqual(await f.call('arm', { firmwareId: previousId, mode: mtk.mode }), { ok: false, code: 'flash-firmware-unavailable' });
-  assert.deepEqual(await f.call('arm', { firmwareId: newId, mode: mtk.mode }), { ok: true });
+  assert.deepEqual(await f.call('arm', { firmwareId: newId, mode: mtk.mode }), { ok: true, acceptanceBusy: false, batch: null });
   assert.equal(f.arms.length, 1);
   assert.equal(f.arms[0].request.firmwareId, newId);
   assert.equal(f.arms[0].request.filePath, path);
@@ -241,7 +241,7 @@ test('superseded validation, an invalid picker selection, and owner loss never p
 
 test('the enrolled board offers all three MTK modes without a host-specific target identity', async () => {
   assert.deepEqual(await fixture().call('state'), { ok: true, enabled: true, modes: mtkModes,
-    sessionReviewRequired: true, powerOnOnly: true, mtkAutoPowerOn: true, busy: false, job: null });
+    sessionReviewRequired: true, powerOnOnly: true, powerBoard:'IFPD-G520', mtkAutoPowerOn: true, busy: false, job: null, acceptanceBusy: false, batch: null });
   assert.deepEqual(acceptedFlashProfiles.map(row => [row.product, row.mode]), [
     ...mtkModes.map(mode => ['IFPD-G520', mode]), ['IFPD3576_Pro', 'upgrade'],
   ]);
@@ -286,12 +286,12 @@ for (const platform of ['rk', 'mtk']) test(platform + ' new package review is ti
     assert.match(prompts[1].detail, /格式化后下载.*清除存储/s);
     assert.deepEqual(await arm(modes[2]), { ok: false, code: 'flash-firmware-review-required' });
   }
-  assert.deepEqual(await arm(modes[0]), { ok: true });
+  assert.deepEqual(await arm(modes[0]), { ok: true, acceptanceBusy: false, batch: null });
   if (platform === 'mtk') {
     answer = { response: 1, checkboxChecked: true };
     assert.deepEqual(await review(modes[2]), { ok: true, mode: modes[2] });
     assert.deepEqual(await arm(modes[0]), { ok: false, code: 'flash-firmware-review-required' });
-    assert.deepEqual(await arm(modes[2]), { ok: true });
+    assert.deepEqual(await arm(modes[2]), { ok: true, acceptanceBusy: false, batch: null });
   }
   await validateSessionPackage(f, platform, firmwareId, path);
   assert.deepEqual(await arm(modes.at(-1)), { ok: false, code: 'flash-firmware-review-required' });
@@ -486,7 +486,7 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
   const inventory = () => ({ ok: true, adb: [], rk, mtk });
   let scan, observe, vendor, stopped = false, mtk = [], rk = [], reservations = [], reserveReads = 0, releases = 0, registrations = 0;
   let quickStages = 0, usbReads = 0;
-  const call = (verb, payload) => handlers.get('firmware:direct:' + verb)({ senderFrame: frame }, 'mtk', payload);
+  const call = (verb, payload, button) => handlers.get('firmware:direct:' + verb)({ senderFrame: frame }, 'mtk', payload, button);
   const api = registerFirmwareDirectWorkspace({ handle: (key, value) => handlers.set(key, value) }, {
     profiles,
     ownerFor: () => owner, getOwnerFrame: () => frame, isWindows: true,
@@ -568,6 +568,8 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
   const id = api.rememberFile('mtk', 'C:/input/flash.xml', frame);
   const controls = {
     api, call, confirmations, writes, reads, preloader,
+    click: patch => call('arm',{firmwareId:id,coldStart:true,mode},
+      {platform:'mtk',firmwareId:id,mode,board:profile.board,file:'flash.xml',...patch}),
     vendor: () => vendor,
     registrations: () => registrations,
     releases: () => releases,
@@ -591,6 +593,34 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
   };
   return controls;
 }
+
+test('MTK trusted local click authorizes this exact selection only, retaining USB, file and formatting checks',async()=>{
+  for (const mode of ['download-only','firmware-upgrade','format-all-download']) {
+    const f=coldMtkFixture({mode,quick:true,sessionReview:true,watchdog:false,holdWriter:true});
+    assert.equal((await f.click()).code,'flash-firmware-review-required');
+    await f.validateFile();
+    assert.equal((await f.click()).ok,true);
+    await flush();
+    assert.equal(f.confirmations.length,mode==='format-all-download'?1:0);
+    assert.equal(f.quickStages(),1);
+    assert.equal(f.usbReads(),2);
+    assert.equal(f.writes.length,1);
+    f.vendor().settle({transferCompleted:false,code:'mtk-wait-expired'});
+    await flush();
+  }
+  for(const patch of [{platform:'rk'},{firmwareId:'other'},{mode:'other'},{board:'other'},{file:'else.xml'}]){
+    const f=coldMtkFixture({quick:true,sessionReview:true,watchdog:false,confirmResponse:0});
+    await f.validateFile();await f.click(patch);await flush();
+    assert.equal(f.confirmations.length,1);
+    assert.equal(f.writes.length,0);
+  }
+  const lost=coldMtkFixture({quick:true,sessionReview:true,watchdog:false,quickLeaseActive:false});
+  await lost.validateFile();await lost.click();await flush();
+  assert.equal(lost.writes.length,0);
+  const rejected=coldMtkFixture({quick:true,sessionReview:true,watchdog:false});
+  await rejected.validateFile();
+  assert.equal((await rejected.arm({localStart:true})).code,'flash-invalid-request');
+});
 
 test('MTK pins eligible XML quickly and requires just one real job confirmation before protected dispatch', async () => {
   const mode = 'format-all-download';
@@ -971,6 +1001,8 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = fal
   const call = (verb, payload) => handlers.get('firmware:direct:' + verb)({ senderFrame: frame }, 'rk', payload);
   const id = api.rememberFile('rk', 'C:/update.img', frame);
   return { call, calls, prompts, rk, select: name => api.rememberFile('rk', name, frame),
+    click: () => handlers.get('firmware:direct:arm')({senderFrame:frame},'rk',{firmwareId:id,mode:'upgrade',coldStart:true},
+      {platform:'rk',firmwareId:id,mode:'upgrade',board:'IFPD3576_Pro',file:'update.img'}),
     loseOwner: () => { owner.isDestroyed = () => true; },
     setIntact: (source, sealed) => { sourceCurrent = source; sealCurrent = sealed; },
     arm: extra => call('arm', { firmwareId: id, mode: 'upgrade', coldStart: true, ...extra }),
@@ -1020,6 +1052,25 @@ for (const platform of ['mtk', 'rk']) test(platform + ' production IPC cannot ar
   assert.equal(state.job, null);
   assert.deepEqual(platform === 'mtk' ? f.confirmations : f.prompts, []);
   assert.equal(platform === 'mtk' ? f.writes.length : f.calls.filter(v => v === 'write').length, 0);
+});
+
+test('RK trusted button skips both dialogs, retaining source integrity and post-arm single-board detection',async()=>{
+  for (const scenario of ['good','source-changed','staged-changed','connected']) {
+    const f=coldRkFixture({fastRk:true,writeOk:true});
+    await f.validateFile();
+    if(scenario==='connected')f.attach('rk');
+    if(scenario.endsWith('changed'))f.setIntact(scenario!=='source-changed',scenario!=='staged-changed');
+    await f.click();await flush();
+    assert.equal(f.prompts.length,0);
+    if(scenario==='good'){
+      assert.equal((await f.call('state')).job.phase,'waiting');
+      f.setRows([f.rk],[f.rk]);await f.tick();
+      assert.equal(f.calls.filter(item=>item==='write').length,1);
+    } else {
+      assert.equal((await f.call('state')).job.phase,'failed',scenario);
+      assert.ok(!f.calls.includes('write'));
+    }
+  }
 });
 
 test('RK never arms on a pre-existing Windows or vendor target, or a target powered on while confirming', async () => {

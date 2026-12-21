@@ -10,6 +10,15 @@ export function sshWorkspaceReducer(state, action) {
   if (action.type === 'select-session') return { ...state, selectedSessionId: action.sessionId || '' };
   if (!action.sessionId || typeof action.sessionId !== 'string') return state;
   const current = state.sessions[action.sessionId] || initialSession();
+  if (action.type === 'restore-draft') {
+    const file = current.documents.find(row => row.documentId === action.documentId);
+    if (!file || file.path !== action.path || file.kind !== 'text' || file.dirty || file.saving ||
+        file.readOnly || file.remoteMissing || typeof action.text !== 'string') return state;
+    const restored = { ...file, draft: action.text, dirty: action.text !== file.savedText };
+    const documents = current.documents.map(row => row === file ? restored : row);
+    const selected = { ...current, documents, activeDocumentId: file.documentId, editorHidden: false };
+    return { ...state, selectedSessionId: action.sessionId, sessions: { ...state.sessions, [action.sessionId]: selected } };
+  }
   let next = current;
   if (action.type === 'open-document' || action.type === 'replace-document') {
     const source = action.document;
@@ -62,7 +71,8 @@ export function sshWorkspaceReducer(state, action) {
       if (action.type === 'edit-document') return document.readOnly || document.kind !== 'text' ? document
         : { ...document, draft: action.text, dirty: action.text !== document.savedText };
       if (action.type === 'save-started') return { ...document, saving: true, error: '', errorCode: '' };
-      if (action.type === 'save-succeeded') return { ...document, saving: false, savedText: action.text, revision: action.revision, dirty: document.draft !== action.text, error: '', errorCode: '' };
+      if (action.type === 'save-succeeded') return { ...document, saving: false, previousText: document.savedText,
+        savedText: action.text, text: action.text, revision: action.revision, dirty: document.draft !== action.text, error: '', errorCode: '' };
       return { ...document, saving: false, error: action.error, errorCode: action.code || '' };
     }) };
   } else return state;

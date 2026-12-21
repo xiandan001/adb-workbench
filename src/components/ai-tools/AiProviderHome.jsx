@@ -60,10 +60,10 @@ export default function AiProviderHome({ active, revision, ready = true, choice,
     return [accountLabel(row.toolId), ...row.accounts.map(account => account.label || '')].join(' ').toLowerCase().includes(needle);
   }) : [];
   const visible = providers.filter(provider => `${provider.name} ${provider.baseUrl} ${provider.model}`.toLowerCase().includes(needle));
-  return <section aria-label={tr("AI 供应商首页")} className="space-y-3">
+  return <section aria-label={tr("AI 供应商首页")} className="@container space-y-3">
     <div className={`rounded-xl border p-4 ${theme.card}`}>
-      <div className="flex flex-wrap items-end gap-3">{member && <div className="w-52"><label htmlFor={`${id}-tool`} className="text-xs">{tr("当前使用的工具")}</label><SelectMenu id={`${id}-tool`} value={toolId} options={available.map(tool => ({ value: tool.id, label: tool.label }))} onChange={onToolChange} disabled={Boolean(using)} isDark={isDark} className="mt-1" /></div>}
-        <input aria-label={tr("搜索 AI 供应商")} value={search} onChange={event => setSearch(event.target.value)} placeholder={tr("搜索供应商、账户、地址或模型")} className={`min-w-40 flex-1 rounded-lg border px-3 py-2 text-xs ${theme.input}`} />
+      <div className="flex flex-wrap items-end gap-3">{member && <div className="min-w-0 flex-[1_1_12rem] max-w-64"><label htmlFor={`${id}-tool`} className="text-xs">{tr("当前使用的工具")}</label><SelectMenu id={`${id}-tool`} value={toolId} options={available.map(tool => ({ value: tool.id, label: tool.label }))} onChange={onToolChange} disabled={Boolean(using)} isDark={isDark} className="mt-1" /></div>}
+        <input aria-label={tr("搜索 AI 供应商")} value={search} onChange={event => setSearch(event.target.value)} placeholder={tr("搜索供应商、账户、地址或模型")} className={`min-w-0 flex-[2_1_17rem] ${theme.input}`} />
         {member && <button type="button" disabled={isChecking || !active || !ready || !canRead || !selected?.configSupported} onClick={loadStatus} className={button}>{isChecking ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}{tr("刷新使用状态")}</button>}
         {canListAccounts && <button type="button" disabled={!active || local.loading} onClick={() => local.refresh(true)} className={button}>{local.loading ? <Loader2 size={13} aria-hidden="true" className="animate-spin" /> : <RefreshCw size={13} aria-hidden="true" />}{tr("刷新本机账户")}</button>}
         {canSaveProvider && <button type="button" onClick={() => onAdd(member ? toolId : undefined)} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:opacity-40 ${theme.button.primary}`}><Plus size={14} />{tr("添加供应商")}</button>}
@@ -72,7 +72,7 @@ export default function AiProviderHome({ active, revision, ready = true, choice,
       {local.error && <p role="alert" className="mt-2 text-xs text-amber-500">{tr("无法读取本机 AI 账户，请刷新重试。")}</p>}
       {checkError?.context === context && <p role="alert" className="mt-2 text-xs text-amber-500">{tr(checkError.message)}</p>}
     </div>
-    <div className="items-start grid gap-3 xl:grid-cols-2">
+    <div className="items-start grid gap-3 @min-[58rem]:grid-cols-2">
       {showChatGpt && <AiChatGptAccountCard active={active} needle={needle} onMatch={setChatGptMatches} can={can} onRequest={onRequest} appModel={appModel} appModelBusy={appModelBusy} onApply={onApplyChatGpt} onSessionChanged={onChatGptSessionChanged} theme={theme} isDark={isDark} />}
       {accountRows.map(row => <AiLocalAccountCard key={JSON.stringify([row.toolId, local.checkedAt])} row={row} label={accountLabel(row.toolId)} disabled={!active || local.loading} can={can} onRequest={onRequest} onConfigureApi={canSaveProvider && Object.hasOwn(NATIVE_ACCOUNT_PRESETS, row.toolId) ? onConfigureAccount : undefined} theme={theme} isDark={isDark} />)}
       {visible.map(provider => {
@@ -105,7 +105,7 @@ export default function AiProviderHome({ active, revision, ready = true, choice,
             <KeyRound size={12} />{provider.hasCredential ? tr("已保存密钥") : tr("缺少密钥")}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="wb-actions wb-compact">
           {compatible && selected?.configSupported && !inUse && !configured && <button type="button" disabled={!active || !ready || Boolean(using) || blocked || !can('config_preview') || !can('config_apply')} title={blocked ? tr("先配置密钥和默认模型") : tr(result?.message) || tr("预览并确认后应用到当前工具")} onClick={() => use(provider)} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs disabled:opacity-50 ${theme.button.primary}`}>{using === provider.id ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}{tr("使用")}</button>}
           {can('app_model_apply') && <button type="button" disabled={!active || !ready || blocked || appliedToApp || Boolean(appModelBusy)} title={blocked ? tr("先配置密钥和默认模型") : undefined} onClick={() => onAppModelApply(provider.id, provider.model)} className={button}>{applyingToApp ? <Loader2 size={13} className="animate-spin" /> : appliedToApp ? <CheckCircle2 size={13} /> : null}{appliedToApp ? tr("已用于本应用") : tr("应用于本应用")}</button>}
           {compatible && selected?.launchSupported && <button type="button" onClick={onProjects} className={button}><Play size={13} />{tr("项目启动")}</button>}
@@ -113,8 +113,8 @@ export default function AiProviderHome({ active, revision, ready = true, choice,
           <button type="button" disabled={!can('provider_save')} onClick={() => onModels(provider)} className={button}><SlidersHorizontal size={13} />{tr("配置模型")}</button>
           <button type="button" disabled={!can('provider_probe') || Boolean(busy[provider.id])} title={tr("确认后发送一次最小模型测试；也可选择只读检查")} onClick={() => networkAction(provider, 'provider_probe')} className={button}>{busy[provider.id] === 'provider_probe' ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}{busy[provider.id] === 'provider_probe' ? tr("测试中…") : tr("测试连接")}</button>
           <div className="ml-auto flex items-center gap-1">
-            <button type="button" aria-label={tr("编辑 AI 供应商 {0}", { 0: provider.name })} disabled={!can('provider_save') || Boolean(busy[provider.id])} onClick={() => onEdit(provider)} title={tr("编辑 AI 供应商 {0}", { 0: provider.name })} className={`rounded-lg p-2 hover:bg-slate-400/15 disabled:opacity-40 ${theme.textMuted}`}><Pencil size={14} /></button>
-            <button type="button" aria-label={tr("删除 AI 供应商 {0}", { 0: provider.name })} disabled={!can('provider_remove') || Boolean(busy[provider.id])} onClick={() => onRemove(provider)} title={tr("删除 AI 供应商 {0}", { 0: provider.name })} className={`rounded-lg p-2 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-40 ${theme.textMuted}`}><Trash2 size={14} /></button>
+            <button type="button" aria-label={tr("编辑 AI 供应商 {0}", { 0: provider.name })} disabled={!can('provider_save') || Boolean(busy[provider.id])} onClick={() => onEdit(provider)} title={tr("编辑 AI 供应商 {0}", { 0: provider.name })} className="wb-icon-btn wb-ghost"><Pencil size={14} /></button>
+            <button type="button" aria-label={tr("删除 AI 供应商 {0}", { 0: provider.name })} disabled={!can('provider_remove') || Boolean(busy[provider.id])} onClick={() => onRemove(provider)} title={tr("删除 AI 供应商 {0}", { 0: provider.name })} className="wb-icon-btn wb-danger"><Trash2 size={14} /></button>
           </div>
         </div>
         {compatible && blocked && <p className="mt-2 text-xs text-amber-500">{provider.hasCredential ? tr("请先配置默认模型，再点击使用。") : tr("请先编辑并保存 API 密钥。")}</p>}

@@ -9,16 +9,46 @@ function makeFeed(api, activity, feeds) {
   const listeners = new Set();
   let state = null, off, reading = false, closed = false, missed = 0, observed = false, retryTimer, retried = false;
   const queued = new Map();
-  const notify = event => {
-    state = event;
+  const page = globalThis.document;
+  const view = page?.defaultView;
+  let frame = null, dirty = false;
+  const cancelFrame = () => {
+    if (frame !== null) view.cancelAnimationFrame(frame);
+    frame = null;
+  };
+  const flush = () => {
+    cancelFrame();
+    if (!dirty || closed) return;
+    dirty = false;
     for (const cb of listeners) {
       try { cb(state); } catch (error) { console.error('Task update listener failed:', error); }
     }
   };
+  const visibility = () => {
+    if (page.hidden) cancelFrame();
+    else {
+      if (missed || queued.size) sync();
+      flush();
+    }
+  };
+  // Advance every cursor, but paint progress only once per visible frame.
+  // Full snapshots (including completion) and failures bypass throttling.
+  const notify = (event, progressOnly = false) => {
+    state = event;
+    dirty = true;
+    if (!progressOnly || !view?.requestAnimationFrame) flush();
+    else if (!page.hidden && frame === null) frame = view.requestAnimationFrame(flush);
+  };
   function patch(event) {
     const rows = new Map(state.activeTasks.map(item => [item.id, item]));
-    for (const row of event.upserts) rows.set(row.id, row);
-    notify({ revision: event.revision, activeTasks: Array.from(rows.values()), history: state.history });
+    let progressOnly = true;
+    for (const row of event.upserts) {
+      const previous = rows.get(row.id);
+      if (row.status !== 'running' || row.failedSteps > (previous?.failedSteps || 0)
+        || row.deviceRuns?.some((run, index) => run.failedRounds > (previous?.deviceRuns?.[index]?.failedRounds || 0))) progressOnly = false;
+      rows.set(row.id, row);
+    }
+    notify({ revision: event.revision, activeTasks: Array.from(rows.values()), history: state.history }, progressOnly);
   }
   function drain() {
     if (!state) return;
@@ -63,19 +93,25 @@ function makeFeed(api, activity, feeds) {
       if (Math.max(missed, ...queued.keys(), 0) > wanted) sync();
       else if (!state && !retried) {
         retried = true; retryTimer = setTimeout(sync, 250);
+      } else if (state && !state.progressGap && (missed || queued.size)) {
+        notify({ revision:state.revision, activeTasks:state.activeTasks, history:state.history, progressGap:true });
       }
     });
   }
   return {
+    refresh: sync,
     add(cb) {
       listeners.add(cb);
       if (listeners.size === 1) {
+        page?.addEventListener?.('visibilitychange', visibility);
         off = subscribe?.(accept);
         sync();
       } else if (state) cb(state);
       return () => {
         listeners.delete(cb);
         if (!listeners.size) {
+          page?.removeEventListener?.('visibilitychange', visibility);
+          cancelFrame();
           closed = true; clearTimeout(retryTimer); off?.(); queued.clear(); feeds.delete(api);
           if (!activity) void api.taskObserve?.(false)?.catch(() => {});
         }
@@ -90,4 +126,8 @@ export function subscribeTaskState(api, callback, activityOnly = false) {
   const feeds = activity ? summaries : details;
   if (!feeds.has(api)) feeds.set(api, makeFeed(api, activity, feeds));
   return feeds.get(api).add(callback);
+}
+
+export function refreshTaskState(api) {
+  details.get(api)?.refresh();
 }

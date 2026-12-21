@@ -23,7 +23,7 @@ function NameDialog({ operation, theme, onSubmit, onClose }) {
   };
   return <dialog ref={ref} aria-labelledby={id} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} className={`m-auto w-[min(480px,calc(100vw-32px))] rounded-xl border p-4 backdrop:bg-black/50 ${theme.card} ${theme.text}`}>
     <h3 id={id} className="font-semibold">{operation.type === 'createfile' ? tr("新建远端文件") : operation.type === 'mkdir' ? tr("新建远端目录") : operation.type === 'move' ? tr("移动远端项") : tr("重命名远端项")}</h3><p className={`mt-2 break-all text-xs ${theme.textMuted}`}>{operation.path}</p>
-    <form onSubmit={submit} className="mt-3 space-y-3"><label className="block space-y-1 text-xs">{operation.type === 'move' ? tr("目标绝对路径") : tr("远端名称")}<input aria-label={operation.type === 'move' ? tr("远端目标路径") : tr("远端名称")} autoFocus value={name} maxLength={operation.type === 'move' ? 4096 : 255} onChange={event => setName(event.target.value)} disabled={busy} className={`w-full rounded-lg border px-3 py-2 text-sm ${theme.input}`} /></label>{error && <p role="alert" className="text-xs text-red-500">{tr(error)}</p>}<div className="flex justify-end gap-2"><button type="button" disabled={busy} onClick={onClose} className={`rounded-lg px-3 py-2 text-xs ${theme.button.secondary}`}>{tr("取消")}</button><button type="submit" disabled={busy || !name} className={`rounded-lg px-3 py-2 text-xs ${theme.button.primary}`}>{busy ? tr("处理中…") : tr("确认")}</button></div></form>
+    <form onSubmit={submit} className="mt-3 space-y-3"><label className="block space-y-1 text-xs">{operation.type === 'move' ? tr("目标绝对路径") : tr("远端名称")}<input aria-label={operation.type === 'move' ? tr("远端目标路径") : tr("远端名称")} autoFocus value={name} maxLength={operation.type === 'move' ? 4096 : 255} onChange={event => setName(event.target.value)} disabled={busy} className="wb-field w-full" /></label>{error && <p role="alert" className="text-xs text-red-500">{tr(error)}</p>}<div className="flex justify-end gap-2"><button type="button" disabled={busy} onClick={onClose} className="wb-btn">{tr("取消")}</button><button type="submit" disabled={busy || !name} className="wb-btn wb-primary">{busy ? tr("处理中…") : tr("确认")}</button></div></form>
   </dialog>;
 }
 
@@ -32,6 +32,7 @@ export default function SshFileTree({ session, active, path, directoryRevision =
   const [query,setQuery] = useState('');
   const [paths,setPaths] = useState([]);
   const [detailsPath,setDetailsPath] = useState('');
+  const detailsId = useId(), detailsButton = useRef(null);
   const [error, setError] = useState('');
   const [operation, setOperation] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -46,7 +47,7 @@ export default function SshFileTree({ session, active, path, directoryRevision =
   const { rootPath, nodes, expanded, recent, load } = useSshDirectory({
     sessionId:session.id, connected, active, path, directoryRevision, refreshKey, onPath, onNavigate:navigate, setError,
   });
-  const button = `inline-flex size-6 shrink-0 items-center justify-center rounded enabled:hover:bg-slate-400/15 disabled:opacity-35 ${theme.textMuted}`;
+  const button = 'wb-icon-btn wb-compact wb-ghost';
   const rows=useMemo(()=>directoryRows(rootPath,nodes,expanded,sort,showHidden,query),[rootPath,nodes,expanded,sort,showHidden,query]);
   const selectedPaths=useMemo(()=>new Set(paths),[paths]);
   const selection=useMemo(()=>paths.length ? rows.filter(item=>!item.hint && selectedPaths.has(item.path)) : [],[rows,selectedPaths,paths.length]);
@@ -165,8 +166,8 @@ export default function SshFileTree({ session, active, path, directoryRevision =
         <input type="search" aria-label={tr('搜索当前目录')} placeholder={tr('搜索当前目录')} maxLength={255} value={query}
           onChange={event=>{resetSelection();setQuery(event.target.value);}}
           onKeyDown={event=>{if (event.key==='Escape' && !event.nativeEvent.isComposing) {event.preventDefault();navigate();}}}
-          className={`h-7 w-full min-w-0 rounded-md border px-7 text-xs outline-none focus:border-emerald-500 [&::-webkit-search-cancel-button]:hidden ${theme.input}`}/>
-        {query && <button type="button" aria-label={tr('清空搜索')} className={`absolute right-0.5 top-0.5 ${button}`} onClick={navigate}><X size={13}/></button>}
+          className="wb-field wb-compact w-full min-w-0 pl-7 pr-8 [&::-webkit-search-cancel-button]:hidden"/>
+        {query && <button type="button" aria-label={tr('清空搜索')} className={`absolute right-0 top-1/2 -translate-y-1/2 ${button}`} onClick={navigate}><X size={13}/></button>}
       </div>
       {filtering && <span role="status" className={`shrink-0 text-xs tabular-nums ${theme.textMuted}`}>{rootNode?.loading?'…':count}</span>}
       <button type="button" aria-label={tr('SSH 文件排序')} title={tr('SSH 文件排序')} className={button} aria-haspopup="menu" onClick={event=>openMenu(event,null,'sort')}><ListFilter size={14}/></button>
@@ -182,7 +183,8 @@ export default function SshFileTree({ session, active, path, directoryRevision =
           className="inline-flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-1 text-emerald-500 enabled:hover:bg-emerald-500/10 disabled:opacity-50" onClick={()=>fileAction('download')}>
           <ArrowDownToLine size={14} className="shrink-0"/><span className="truncate">{tr('下载已选 {0} 项',{0:selection.length})}</span>
         </button> : <>
-          <button type="button" aria-label={tr('SSH 选中项属性')} aria-expanded={detailsPath===selected.path} title={selected.path}
+          <button type="button" ref={detailsButton} aria-controls={detailsId} aria-label={tr('SSH 选中项属性')} aria-expanded={detailsPath===selected.path} title={selected.path}
+            onKeyDown={event=>{ if (event.key==='Escape' && detailsPath===selected.path) { event.preventDefault(); event.stopPropagation(); setDetailsPath(''); } }}
             className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left hover:bg-slate-400/10"
             onClick={()=>setDetailsPath(detailsPath===selected.path?'':selected.path)}>
             <ChevronDown size={12} className={`shrink-0 ${detailsPath===selected.path?'':'-rotate-90'}`}/>
@@ -194,7 +196,9 @@ export default function SshFileTree({ session, active, path, directoryRevision =
         <button type="button" className={button} onClick={resetSelection} aria-label={tr('取消选择')} title={tr('取消选择')}><X size={13}/></button>
       </div>
       {selection.length>100 && <p className="text-amber-500">{tr('每次最多下载 100 项，请分批选择。')}</p>}
-      {selected && detailsPath===selected.path && <div className="max-h-24 space-y-1 overflow-auto break-all px-1 py-1">
+      {selected && detailsPath===selected.path && <div id={detailsId} tabIndex={0} role="region" aria-label={tr('SSH 选中项属性')}
+        onKeyDown={event=>{ if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setDetailsPath('');detailsButton.current?.focus({preventScroll:true});} }}
+        className="max-h-24 space-y-1 overflow-auto break-all px-1 py-1">
         <p>{selected.path}</p>
         <p>{tr("{0} · {1} · 权限 {2}", { 0: selected.type === 'directory' ? tr("目录") : selected.type === 'symlink' ? tr("符号链接") : tr("文件"), 1: formatSshBytes(selected.size), 2: typeof selected.mode === 'number' ? (selected.mode & 0o7777).toString(8).padStart(4, '0') : selected.mode || '—' })}</p>
         <p>{tr("修改：{0}", { 0: selected.mtime ? new Date(typeof selected.mtime === 'number' && selected.mtime < 1e12 ? selected.mtime * 1000 : selected.mtime).toLocaleString(getLocale()) : '—' })}</p>

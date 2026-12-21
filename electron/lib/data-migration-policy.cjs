@@ -282,6 +282,7 @@ function sanitizeConnections(value) {
     if (!['usb', 'wifi'].includes(entry.type)) invalid(tr("连接类型"));
     return { id: text(entry.id, 200, tr("连接 ID"), false), deviceId: text(entry.deviceId, 300, tr("设备 ID"), false),
       deviceName: text(entry.deviceName, 300, tr("设备名称"), false), ip: entry.ip === null ? null : text(entry.ip, 300, tr("连接地址")),
+      ...(/^asset:[\da-f]{64}$/.test(entry.assetKey) && typeof entry.assetKey==='string' && { assetKey:entry.assetKey }),
       ...(entry.transport || String(entry.deviceId || '').startsWith('hdc:') ? { transport: String(entry.deviceId || '').startsWith('hdc:') ? 'hdc' : 'adb' } : {}),
       type: entry.type, timestamp: date(entry.timestamp, tr("连接时间")) };
   });

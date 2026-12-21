@@ -13,6 +13,10 @@ const statusText = () => ({
   unsupported: tr('当前系统不支持安装串口驱动'),
 });
 
+export function SerialDriverLabel({ state }) {
+  return statusText()[state] || tr('尚未检测');
+}
+
 const installError = code => ({
   'untrusted-package': tr('未通过签名或硬件匹配检查。请选择完整解压的原厂 FTDI 驱动包。'),
   'signature-check-unavailable': tr('Windows 暂时无法验证驱动签名，未安装驱动。'),
@@ -32,8 +36,6 @@ export default function SerialDriverCheck({ theme, isDark, blocked, onRefreshPor
   const needsAttention = ['missing', 'partial', 'problem', 'unknown'].includes(state);
   const label = pending === 'check' ? tr('正在检测驱动…') : pending === 'install' ? tr('正在安装串口驱动…')
     : statusText()[state] || tr('尚未检测');
-  const actionClass = 'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-50';
-  const secondary = `${actionClass} ${theme.button.secondary}`;
 
   async function read() {
     if (lock.current) return;
@@ -68,7 +70,7 @@ export default function SerialDriverCheck({ theme, isDark, blocked, onRefreshPor
     <button type="button" aria-expanded={open} onClick={() => {
       setOpen(!open);
       if (!open && !status && !pending) void read();
-    }} className="flex w-full min-w-0 flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-left focus-visible:outline-2 focus-visible:outline-emerald-500">
+    }} className="flex w-full min-w-0 flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-[var(--control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--control-accent)]">
       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-500/10 text-emerald-500"><Cable size={15} aria-hidden="true" /></span>
       <span className="text-sm font-semibold">{tr('串口驱动检测')}</span>
       <span role="status" className={`inline-flex min-w-0 flex-wrap items-center gap-1.5 text-xs ${ready ? (isDark ? 'text-emerald-300' : 'text-emerald-800') :
@@ -94,8 +96,8 @@ export default function SerialDriverCheck({ theme, isDark, blocked, onRefreshPor
         {note && <p role={note.error ? 'alert' : 'status'} className={`break-words text-xs ${note.error ? (isDark ? 'text-amber-300' : 'text-amber-800') : theme.textMuted}`}>{note.text}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={secondary} disabled={Boolean(pending)} onClick={() => void read()}><RotateCw size={13} aria-hidden="true" />{tr('重新检测')}</button>
-        {status?.canInstall && <button type="button" className={`${actionClass} ${theme.button.primary}`} disabled={Boolean(pending) || blocked}
+        <button type="button" className="wb-btn wb-compact" disabled={Boolean(pending)} onClick={() => void read()}><RotateCw size={13} aria-hidden="true" />{tr('重新检测')}</button>
+        {status?.canInstall && <button type="button" className="wb-btn wb-primary wb-compact" disabled={Boolean(pending) || blocked}
           onClick={() => void install()}><Download size={13} aria-hidden="true" />{status.installed ? tr('重新安装驱动') : tr('安装驱动')}</button>}
       </div>
     </div>}

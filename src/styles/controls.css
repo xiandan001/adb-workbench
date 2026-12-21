@@ -1,0 +1,241 @@
+/* One geometry scale for normal forms and compact toolbars. No rules on
+   unmarked buttons (e.g. title bar, tabs, canvas, terminal, tree items). */
+:root {
+  --control-height:36px;
+  --control-radius:9px;
+  --control-padding:12px;
+  --control-font:13px;
+  --control-gap:7px;
+}
+:root, [data-palette], [data-workbench-tone="light"], [data-dark="false"] {
+  --control-text:var(--wb-ink,#253449);
+  --control-muted:var(--wb-muted,#526278);
+  --control-accent:var(--wb-accent,#00775d);
+  --control-solid:var(--wb-accent,#00775d);
+  --control-solid-hover:var(--wb-active,#00694f);
+  --control-on-solid:#fff;
+  --control-bg:#fff;
+  --control-field:color-mix(in srgb,var(--wb-page,#f8fafc) 50%,white);
+  --control-border:color-mix(in srgb,var(--wb-line,#dce3eb) 90%,var(--control-muted));
+  --control-hover:var(--wb-page,#f1f5f9);
+  --control-tint:color-mix(in srgb,var(--control-accent) 9%,var(--control-bg));
+  --control-danger:#b42336;
+  --control-menu-shadow:0 8px 24px #1930441a,0 2px 6px #1930440a;
+}
+html[data-workbench-theme="graphite"], [data-workbench-tone="dark"], [data-dark="true"] {
+  --control-text:#e5e5e5;
+  --control-muted:#b0b0b0;
+  --control-accent:#49d7ae;
+  --control-solid:#00ba83;
+  --control-solid-hover:#11cf98;
+  --control-on-solid:#0b1511;
+  --control-bg:#292929;
+  --control-field:#242424;
+  --control-border:#474747;
+  --control-hover:#343434;
+  --control-tint:#193630;
+  --control-danger:#ff9399;
+  --control-menu-shadow:0 10px 28px #0004,0 2px 6px #0002;
+}
+.wb-compact {
+  --control-height:30px;
+  --control-radius:7px;
+  --control-padding:9px;
+  --control-font:12px;
+  --control-gap:6px;
+}
+.wb-actions {display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:8px}
+
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn), button.wb-select-trigger,
+:is(input,textarea,select).wb-field:where(:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="hidden"])) {
+  min-width:0;
+  min-height:var(--control-height);
+  border:1px solid var(--control-border);
+  border-radius:var(--control-radius);
+  color:var(--control-text);
+  font-size:var(--control-font);
+  line-height:1.45;
+  transition:color .14s, background-color .14s, border-color .14s, box-shadow .14s;
+}
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn), button.wb-select-trigger {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:var(--control-gap);
+  padding:5px var(--control-padding);
+  background-color:var(--control-bg);
+  font-weight:500;
+  text-align:center;
+  overflow-wrap:anywhere;
+  cursor:pointer;
+}
+button.wb-icon-btn {
+  flex:none;
+  width:var(--control-height);
+  padding:0;
+}
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn)>svg {flex:none;width:16px;height:16px}
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn):hover:where(:not(:disabled)) {
+  background-color:var(--control-hover);
+  border-color:color-mix(in srgb,var(--control-muted) 38%,var(--control-border));
+}
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn).wb-primary {
+  background-color:var(--control-solid);
+  border-color:transparent;
+  color:var(--control-on-solid);
+  font-weight:600;
+}
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn).wb-primary:hover:where(:not(:disabled)) {
+  background-color:var(--control-solid-hover);
+}
+:is(button,a).wb-btn.wb-outline {background-color:transparent}
+:is(button,a):is(.wb-btn,.wb-icon-btn).wb-ghost {
+  background-color:transparent;
+  border-color:transparent;
+  color:var(--control-muted);
+}
+:is(button,a):is(.wb-btn,.wb-icon-btn).wb-ghost:hover:where(:not(:disabled)) {
+  color:var(--control-text);
+  background-color:var(--control-hover);
+}
+:is(button,a):is(.wb-btn,.wb-icon-btn).wb-danger {
+  color:var(--control-danger);
+  border-color:color-mix(in srgb,currentColor 30%,transparent);
+  background-color:color-mix(in srgb,currentColor 6%,transparent);
+}
+:is(button,a):is(.wb-btn,.wb-icon-btn).wb-danger:hover:where(:not(:disabled)) {
+  background-color:color-mix(in srgb,currentColor 12%,transparent);
+}
+button:is(.wb-btn,.wb-icon-btn):not(.wb-primary,.wb-danger)[aria-pressed="true"] {
+  color:var(--control-accent);
+  background-color:var(--control-tint);
+  border-color:color-mix(in srgb,currentColor 36%,transparent);
+}
+button:is(.wb-btn,.wb-icon-btn)[aria-pressed="true"]:disabled {
+  opacity:.75;
+  cursor:not-allowed;
+}
+button:is(.wb-btn,.wb-icon-btn):disabled,
+button.wb-select-trigger:disabled,
+:is(input,textarea,select).wb-field:disabled {
+  opacity:1;
+  cursor:not-allowed;
+  background-color:color-mix(in srgb,var(--control-muted) 8%,var(--control-bg));
+  border-color:color-mix(in srgb,var(--control-border) 75%,transparent);
+  color:color-mix(in srgb,var(--control-muted) 80%,var(--control-bg));
+}
+
+/* Keep inline prefix/suffix space, textarea heights and monospace fonts from the caller. */
+@layer base {
+  :is(input,textarea,select).wb-field {padding:5px var(--control-padding)}
+}
+:is(input,textarea,select).wb-field:where(:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="hidden"])),
+button.wb-select-trigger {background-color:var(--control-field)}
+:is(input,textarea).wb-field::placeholder {color:var(--control-muted);opacity:.82}
+:is(input,textarea,select).wb-field:enabled:hover,
+button.wb-select-trigger:enabled:hover {border-color:color-mix(in srgb,var(--control-muted) 55%,var(--control-border))}
+:is(input,textarea,select).wb-field:focus,button.wb-select-trigger[aria-expanded=true] {
+  border-color:var(--control-accent);
+  outline:none;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--control-accent) 14%,transparent);
+}
+:is(input,textarea,select).wb-field[aria-invalid=true] {border-color:var(--control-danger)}
+:is(button,a,label,summary):is(.wb-btn,.wb-icon-btn,.wb-select-trigger):focus-visible {
+  outline:2px solid var(--control-accent);
+  outline-offset:2px;
+}
+button.wb-select-trigger[data-accent=cyan],.wb-select-menu[data-accent=cyan] {
+  --control-accent:#087a90;
+  --control-tint:#e4f8fb;
+}
+:is(button.wb-select-trigger,.wb-select-menu)[data-dark=true][data-accent=cyan] {
+  --control-accent:#67e8f9;
+  --control-tint:#15383f;
+}
+button.wb-select-trigger {
+  width:100%;
+  text-align:start;
+  justify-content:space-between;
+  font-weight:400;
+}
+.wb-select-trigger>svg {width:15px;height:15px;flex:none;color:var(--control-muted)}
+.wb-select-trigger[aria-expanded=true]>svg {transform:rotate(180deg);color:var(--control-accent)}
+.wb-select-menu {
+  z-index:240;
+  padding:4px;
+  border:1px solid var(--control-border);
+  border-radius:12px;
+  box-shadow:var(--control-menu-shadow);
+  background:var(--control-bg);
+  color:var(--control-text);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+:is(.wb-select-menu,.wb-select-list) > button:is([role=option],[role=menuitem]) {
+  display:flex;
+  width:100%;
+  align-items:center;
+  gap:8px;
+  min-height:34px;
+  padding:6px 10px;
+  border:0;
+  border-radius:7px;
+  text-align:start;
+  font-size:13px;
+  line-height:1.45;
+  cursor:pointer;
+  background:transparent;
+  color:var(--control-text);
+}
+:is(.wb-select-menu,.wb-select-list) > button:is([role=option],[role=menuitem])[aria-selected=true] {
+  background:var(--control-tint);
+  color:var(--control-accent);
+  font-weight:600;
+}
+:is(.wb-select-menu,.wb-select-list) > button:is([role=option],[role=menuitem])[data-active=true] {
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--control-accent) 48%,transparent);
+}
+:is(.wb-select-menu,.wb-select-list) > button:is([role=option],[role=menuitem])[data-active=true]:not([aria-selected=true]) {background:var(--control-hover)}
+:is(.wb-select-menu,.wb-select-list) > button:is([role=option],[role=menuitem]):disabled {cursor:not-allowed;color:var(--control-muted);opacity:.6}
+
+/* Search fields with embedded actions keep a single focus ring. */
+.wb-input-group {
+  display:flex;
+  align-items:center;
+  gap:var(--control-gap);
+  min-height:var(--control-height);
+  min-width:0;
+  padding-inline:10px;
+  border:1px solid var(--control-border);
+  border-radius:var(--control-radius);
+  color:var(--control-text);
+  background:var(--control-field);
+}
+.wb-input-group:focus-within {
+  border-color:var(--control-accent);
+  outline:none;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--control-accent) 14%,transparent);
+}
+.wb-input-group > input {min-width:0;flex:1;background:transparent;outline:none;font-size:var(--control-font)}
+.wb-input-group > input::placeholder {color:var(--control-muted);opacity:.82}
+.wb-input-group > svg {flex:none;width:16px;height:16px;color:var(--control-muted)}
+.wb-select-popup {
+  border-radius:12px;
+  border:1px solid var(--control-border);
+  background:var(--control-bg);
+  color:var(--control-text);
+  box-shadow:var(--control-menu-shadow);
+}
+.wb-select-list {padding:4px}
+.wb-select-list > button[role=option]:hover,
+.wb-select-menu > button[role=menuitem]:is(:hover,:focus-visible) {background:var(--control-hover)}
+.wb-select-menu > button[role=menuitem][data-danger=true] {color:var(--control-danger)}
+.wb-select-menu > button[role=menuitem]:focus-visible {outline:2px solid var(--control-accent);outline-offset:-2px}
+
+button.wb-btn.wb-danger-solid {background:#be3245;border-color:transparent;color:#fff}
+button.wb-btn.wb-danger-solid:enabled:hover {background:#a51f33}
+button.wb-btn.wb-warning-solid {background:#fac163;border-color:transparent;color:#341e03}
+button.wb-btn.wb-warning-solid:enabled:hover {background:#f8b541}
+button.wb-btn:is(.wb-warning-solid,.wb-danger-solid):disabled {opacity:.6}
+input.wb-field:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden]) {padding-block:5px}
+.wb-btn.wb-compact,.wb-icon-btn.wb-compact {flex-shrink:0}

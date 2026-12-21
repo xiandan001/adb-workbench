@@ -1,0 +1,31 @@
+.tp-compare {display:grid;gap:14px;min-width:0;container-type:inline-size;overflow-wrap:anywhere}
+.tp-compare-picker {flex:1 1 240px;min-width:0}
+.tp-compare-meta,.tp-compare-pair {display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.tp-compare-meta span,.tp-compare-history button span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tp-compare-chart,.tp-compare-history {border:1px solid var(--trace-edge);border-radius:10px;padding:12px}
+.tp-compare-chart {display:grid;gap:7px}
+.tp-compare-scale {display:flex;justify-content:space-between;color:var(--trace-muted);font-size:11px}
+.tp-compare-lane>div {position:relative;overflow:hidden;border-radius:5px;height:24px;background:var(--trace-subtle);text-align:center}
+.tp-compare-lane>div>i {position:absolute;top:0;bottom:0;border-left:1px dashed var(--trace-muted);pointer-events:none;z-index:2}
+.tp-compare-lane button {position:absolute;top:3px;height:18px;min-width:3px;min-height:0;padding:0;border:0;border-radius:2px;background:var(--trace-accent)}
+.tp-compare-lane [data-track="scheduling"] button {background:#c88025}
+.tp-compare-lane [data-track="methods"] button {background:#6280cc}
+.tp-compare-lane button[data-alert="true"] {background:var(--trace-alert-bar);z-index:1}
+.tp-compare-lane button:hover,.tp-compare-lane button:focus-visible {filter:brightness(1.28);z-index:3}
+.tp-compare-table {overflow:auto;font-variant-numeric:tabular-nums}
+.tp-compare-table table {width:100%;min-width:520px;margin-bottom:8px}
+.tp-compare-table :is(th,td){text-align:right;padding:7px;border-bottom:1px solid var(--trace-edge)}
+.tp-compare-table th:first-child {text-align:left}
+.tp-compare [data-result="regression"],.tp-compare [data-result="worse"] {color:var(--trace-alert)}
+.tp-compare [data-result="better"] {color:var(--trace-accent)}
+.tp-compare [data-result="reference"] {color:var(--trace-muted)}
+.tp-compare-history {display:grid;gap:6px}
+.tp-compare-history>button {display:grid;grid-template-columns:auto minmax(60px,2fr) 1fr 7em;gap:8px;align-items:center;text-align:left}
+.tp-compare-history>button b {text-align:right}
+.tp-compare-trend {display:block;height:7px;border-radius:3px;background:var(--trace-subtle)}
+.tp-compare-trend i {display:block;height:100%;border-radius:inherit;background:var(--trace-accent)}
+@container (max-width:560px) {
+  .tp-compare-meta,.tp-compare-pair {grid-template-columns:minmax(0,1fr)}
+  .tp-compare-history>button {grid-template-columns:1fr minmax(0,2fr) auto}
+  .tp-compare-trend {display:none}
+}

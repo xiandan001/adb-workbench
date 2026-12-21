@@ -36,6 +36,8 @@ test('SSH delayed save acknowledgement does not mark newer edits clean or anothe
   assert.equal(state.sessions.A.documents[0].dirty, true);
   assert.equal(state.sessions.A.documents[0].draft, 'typed while saving');
   assert.equal(state.sessions.A.documents[0].savedText, 'submitted');
+  assert.equal(state.sessions.A.documents[0].previousText, 'original');
+  assert.equal(state.sessions.B.documents[0].previousText, undefined);
   assert.equal(state.sessions.A.documents[0].revision, 'r2');
   assert.equal(state.sessions.B.documents[0].revision, 'r1');
 });

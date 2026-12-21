@@ -1,13 +1,17 @@
 import { tr, useLocale, getLocale } from '../shared/i18n';
-import { subscribeTaskState } from '../shared/taskStateFeed.js';
+import { refreshTaskState, subscribeTaskState } from '../shared/taskStateFeed.js';
+import { repairReturnView, reviewTargets } from '../shared/inlineRepair.js';
 // 任务中心：复现脚本、多设备批量执行和运行历史。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isConfirmSuppressed, rememberConfirmSuppressed } from '../shared/confirmMemory';
 import { isDarkTheme } from '../shared/theme';
-import { draftFingerprint, readTaskDraft, writeTaskDraft, resolveScriptAfterSave } from '../shared/taskCenterWorkspace';
+import { draftFingerprint, readTaskDraft, writeTaskDraft, resolveScriptAfterSave, targetNames } from '../shared/taskCenterWorkspace';
+import { checkpoint } from '../shared/deskRecovery.js';
 import { appendRecorderGesturePoint, classifyRecorderGesture, decodeRecordedSwipePath, mergeRecordedStepPatch, recorderPreviewPoint } from '../shared/taskRecorderGesture.js';
+import { addUiConditions } from '../shared/recordingAssist.js';
+import { privateNode, sensitiveText, mapGesture } from '../../electron/lib/task-recording-guard.mjs';
 import { taskPlatformForDevice, taskPlatformMismatch, adaptPristineBuiltin, createHarmonyTaskTemplate } from '../shared/taskPlatform';
 import {
   advanceOnboardingStage,
@@ -18,20 +22,24 @@ import {
   ONBOARDING_STAGES
 } from '../shared/taskCenterOnboarding';
 import TaskCenterOnboarding from './TaskCenterOnboarding';
-import TaskCenterQuickStart, { targetNames } from './TaskCenterQuickStart';
+import TaskCenterQuickStart from './TaskCenterQuickStart';
 import TaskSavedRunDialog from './TaskSavedRunDialog';
+import TaskStationQueue from './TaskStationQueue';
+import TaskCenterFlow from './TaskCenterFlow';
 import TaskRs232QueryFields from './TaskRs232QueryFields.jsx';
 import TaskIpQueryFields from './TaskIpQueryFields.jsx';
 import TaskSerialConnection from './TaskSerialConnection.jsx';
 import { isSerialOnlyTask, prepareSavedTaskRun } from '../shared/taskQuickRun';
-import { getTaskReadiness, getTaskRequiredFields, TASK_PACKAGE_PLACEHOLDER } from '../shared/taskLibrary.js';
+import { getTaskReadiness, getTaskRequiredFields, prefillTaskApplication, taskApplicationTarget, TASK_PACKAGE_PLACEHOLDER } from '../shared/taskLibrary.js';
 import TaskCenterRecordingWorkspace from './TaskCenterRecordingWorkspace';
 import TaskCenterResultDrawer from './TaskCenterResultDrawer';
+import { taskOutcomeLabel, outcomeStatus } from '../shared/taskOutcomeLabels.js';
 import TaskStressProgress from './TaskStressProgress';
 import TaskAiTargets from './TaskAiTargets';
 import TaskCenterDraftDialog from './TaskCenterDraftDialog';
 import TaskRunComparisonDialog from './TaskRunComparisonDialog';
 import SelectMenu from './SelectMenu';
+import './WorkbenchTabs.css';
 import {
   AlertCircle,
   ArrowLeft,
@@ -45,6 +53,7 @@ import {
   FolderOpen,
   Gauge,
   HelpCircle,
+  History,
   Loader2,
   Maximize2,
   Package,
@@ -158,7 +167,7 @@ const QUICK_TEMPLATES = () => ([
   }
 ]);
 
-function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevices, activeDeviceId, onActiveDeviceChange, initialScriptId = '', incomingTaskId = '', incomingTaskRequestId = 0, onOpenAnalysis, onTaskRequestHandled, onOpenSerial, repairing = false }) {
+function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevices, activeDeviceId, onActiveDeviceChange, initialScriptId = '', incomingTaskId = '', incomingTaskRequestId = 0, incomingDeviceIds, onDeviceRequestHandled, incomingFile, onFileHandled, onOpenAnalysis, onTaskRequestHandled, onOpenSerial, onOpenDevices, onReviewOpen, repairing = false, stationRef, queueRequested, onQueueOpened }) {
   const initialScriptIdRef = useRef(initialScriptId);
   const incomingTaskRef = useRef('');
   const locale = useLocale();
@@ -168,6 +177,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const [scripts, setScripts] = useState([]);
   const [selectedScriptId, setSelectedScriptId] = useState('');
   const [draft, setDraft] = useState(createEmptyScript());
+  const [previousScript,rememberScript]=useState(null);
   const [savedFingerprint, setSavedFingerprint] = useState('');
   const [draftStorageError, setDraftStorageError] = useState('');
   const [draftStorageBlocked, setDraftStorageBlocked] = useState(false);
@@ -175,10 +185,31 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const [selectedTaskId, setSelectedTaskId] = useState('');
   const [starting, setStarting] = useState(false);
   const [savedRun, setSavedRun] = useState(null);
+  const reviewOrigin = useRef(null);
+  const reviewOpen = Boolean(savedRun);
+  const targetKey = savedRun ? reviewTargets(savedRun.deviceIds, devices, activeDeviceId) : '';
+  const openReview = request => {
+    const trigger = document.activeElement, main = trigger?.closest('main');
+    reviewOrigin.current = { trigger, main, scrollTop:main?.scrollTop };
+    setSavedRun({ ...request, targetKey:reviewTargets(request.deviceIds, devices, activeDeviceId) });
+  };
+  useLayoutEffect(() => {
+    onReviewOpen?.(reviewOpen);
+    if (reviewOpen || !reviewOrigin.current) return;
+    const { trigger, main, scrollTop } = reviewOrigin.current;
+    reviewOrigin.current = null;
+    if (trigger?.isConnected && trigger.getClientRects().length && document.activeElement === document.body) {
+      if (main) main.scrollTop = scrollTop;
+      trigger.focus({ preventScroll:true });
+    }
+  }, [reviewOpen, onReviewOpen]);
   const editReviewOrigin = useRef(null);
   const runInFlightRef = useRef(false);
   const [selectedDeviceIds, setSelectedDeviceIds] = useState([]);
+  const [ideTarget, setIdeTarget] = useState(null);
+  const taskTarget = selectedDeviceIds.length === 1 && selectedDeviceIds[0] === ideTarget?.deviceId ? ideTarget : null;
   const [activeTasks, setActiveTasks] = useState([]);
+  const [progressGap, setProgressGap] = useState(false);
   const [history, setHistory] = useState([]);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonSelection, setComparisonSelection] = useState({});
@@ -304,6 +335,24 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     return () => { alive = false; };
   }, []);
 
+  const appliedDevices = useRef(null);
+  useEffect(() => {
+    if (loading || !incomingDeviceIds?.requestId || appliedDevices.current === incomingDeviceIds.requestId) return;
+    const { requestId, deviceIds } = incomingDeviceIds;
+    appliedDevices.current = requestId;
+    // Preserve disconnected targets as explicit blockers rather than replacing
+    // them with another online device. Existing tasks own separate snapshots.
+    if (Array.isArray(deviceIds) && deviceIds.length && deviceIds.every(id => typeof id === 'string' && id.trim())) {
+      defaultTargetChosen.current = true;
+      const ids = [...new Set(deviceIds)];
+      setSelectedDeviceIds(ids);
+      const target = taskApplicationTarget(ids, incomingDeviceIds.packageName);
+      setIdeTarget(target);
+      if (target && lastDraftView.current === 'editor') setDraft(current => prefillTaskApplication(current, target));
+    }
+    onDeviceRequestHandled?.(requestId);
+  }, [loading, incomingDeviceIds, onDeviceRequestHandled]);
+
   useEffect(() => {
     if (loading || !activeDeviceId || defaultTargetChosen.current) return;
     defaultTargetChosen.current = true;
@@ -332,6 +381,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
 
   useEffect(() => {
     return subscribeTaskState(window.electronAPI, (event) => {
+      setProgressGap(Boolean(event?.progressGap));
       if (Array.isArray(event?.activeTasks)) setActiveTasks(event.activeTasks);
       if (Array.isArray(event?.history)) setHistory(event.history);
     });
@@ -347,6 +397,18 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     if (next) { setDraft(next); setSelectedScriptId(next.id); setSavedFingerprint(draftFingerprint(next)); }
   }, [activeDeviceId, draft, draftDirty, loading]);
   const selectedTask = [...activeTasks, ...history].find(task => task.id === selectedTaskId);
+  useEffect(() => {
+    window.electronAPI?.taskReviewSelection?.(selectedTaskId);
+    return () => window.electronAPI?.taskReviewSelection?.('');
+  }, [selectedTaskId]);
+  useEffect(() => {
+    if (!queueRequested || loading || repairing) return;
+    const frame = requestAnimationFrame(() => {
+      setWorkspaceView('home');
+      setOnboardingOpen(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [queueRequested, loading, repairing]);
   useEffect(() => {
     const requestKey = `${incomingTaskId}:${incomingTaskRequestId}`;
     if (!incomingTaskId || loading) { incomingTaskRef.current = ''; return; }
@@ -544,9 +606,10 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     replaceDraft((savedScript) => {
       const next = resolveScriptAfterSave(script, savedScript);
       setSelectedScriptId(next.id);
-      setDraft(cloneScript(next));
+      const editable = prefillTaskApplication(cloneScript(next), taskTarget);
+      setDraft(editable);
       setSavedFingerprint(draftFingerprint(next));
-      onSelected?.(next);
+      onSelected?.(editable);
     });
   };
 
@@ -597,18 +660,20 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       return;
     }
     replaceDraft(() => {
-      const next = createTemplateScript(templateId, taskPlatformForDevice(activeDeviceId || selectedDeviceIds[0]));
+      const template = createTemplateScript(templateId, taskPlatformForDevice(taskTarget?.deviceId || activeDeviceId || selectedDeviceIds[0]));
+      const next = prefillTaskApplication(template, taskTarget);
       setSelectedScriptId(next.id);
       setDraft(next);
       setSavedFingerprint('');
       setEditorMode(templateId === 'rs232-stress' ? 'advanced' : 'simple');
       if (templateId === 'record') showToast?.(tr("已创建录制流程，选择设备后读取界面即可开始"));
-      if (templateId === 'launch') showToast?.(tr("已创建启动应用压测模板，请先填写应用包名"));
-      if (templateId === 'compare') showToast?.(tr("已创建截图比对模板，请设置基准图后运行"));
-      if (templateId === 'install-launch') showToast?.(next.targetPlatform === 'harmony' ? tr('已创建鸿蒙安装启动流程，请选择 HAP/HSP 并填写 Bundle 名称。') : tr("已创建安装后启动验证模板，请先选择 APK 并填写包名"));
-      if (templateId === 'crash-capture') showToast?.(tr("已创建崩溃复现采集模板，请填写目标应用包名"));
-      if (templateId === 'smoke') showToast?.(tr("已创建基础冒烟检查模板，可直接选择设备运行"));
-      if (templateId === 'performance-watch') showToast?.(tr("已创建性能观察模板，请填写目标应用包名"));
+      if (next !== template) showToast?.(tr('已预填应用包名，请核对参数后运行。'));
+      else if (templateId === 'launch') showToast?.(tr("已创建启动应用压测模板，请先填写应用包名"));
+      else if (templateId === 'compare') showToast?.(tr("已创建截图比对模板，请设置基准图后运行"));
+      else if (templateId === 'install-launch') showToast?.(next.targetPlatform === 'harmony' ? tr('已创建鸿蒙安装启动流程，请选择 HAP/HSP 并填写 Bundle 名称。') : tr("已创建安装后启动验证模板，请先选择 APK 并填写包名"));
+      else if (templateId === 'crash-capture') showToast?.(tr("已创建崩溃复现采集模板，请填写目标应用包名"));
+      else if (templateId === 'smoke') showToast?.(tr("已创建基础冒烟检查模板，可直接选择设备运行"));
+      else if (templateId === 'performance-watch') showToast?.(tr("已创建性能观察模板，请填写目标应用包名"));
       if (afterApply) afterApply();
       else {
         setWorkspaceView('editor');
@@ -630,7 +695,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     if (!readiness.ready) { openScriptEditor(script, readiness.issue); return; }
     const targets = isSerialOnlyTask(script) ? [] : [...selectedDeviceIds];
     const adapted = targets.length && targets.every(id => taskPlatformForDevice(id) === 'harmony') ? adaptPristineBuiltin(script, targets[0]) : null;
-    setSavedRun({ script: cloneScript(adapted || script), deviceIds: targets, error: '' });
+    openReview({ script: cloneScript(adapted || script), deviceIds: targets, error: '' });
   };
 
   const startRecording = () => {
@@ -657,6 +722,10 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     try {
       const res = await window.electronAPI?.taskScriptSave?.({ script: draft });
       if (res?.ok) {
+        if(selectedScript?.id===res.script.id && draftFingerprint(selectedScript)!==draftFingerprint(res.script)){
+          rememberScript(selectedScript);
+          checkpoint('script',selectedScript.name,selectedScript);
+        }
         setScripts(res.scripts || []);
         setSelectedScriptId(res.script.id);
         setDraft(cloneScript(res.script));
@@ -691,6 +760,8 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           showToast?.(tr("删除失败：{0}", { 0: res?.error || tr("未知错误") }));
           return false;
         }
+        rememberScript(scriptToDelete);
+        checkpoint('script',scriptToDelete.name,scriptToDelete);
         const nextScripts = res.scripts || [];
         setScripts(nextScripts);
         const next = nextScripts[0] || createEmptyScript();
@@ -719,8 +790,8 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     return false;
   };
 
-  const importStressScript = () => replaceDraft(async () => {
-    const dialog = await window.electronAPI?.showOpenDialog?.({
+  const importStressScript = file => replaceDraft(async () => {
+    const dialog = typeof file === 'string' ? {filePaths:[file]} : await window.electronAPI?.showOpenDialog?.({
       title: tr("导入任务或外部脚本"),
       properties: ['openFile'],
       filters: [
@@ -736,6 +807,23 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       return;
     }
     await completeStressScriptImport(filePath);
+  });
+
+  const importedDrop = useRef(null);
+  useEffect(()=>{
+    if(!incomingFile?.requestId||loading||importedDrop.current===incomingFile.requestId)return;
+    importedDrop.current=incomingFile.requestId;
+    onFileHandled?.(incomingFile.requestId);
+    if(incomingFile.recovery){
+      const original=incomingFile.recovery;
+      replaceDraft(()=>{
+        const row=scripts.find(script=>script.id===original.id);
+        setDraft({...cloneScript(original),id:row?.id||createEmptyScript().id});
+        setSavedFingerprint(row?draftFingerprint(row):'');
+        setSelectedScriptId(row?.id||'');
+        setWorkspaceView('editor');setEditorMode('advanced');
+      });
+    }else importStressScript(incomingFile.path);
   });
 
   const confirmExternalScriptImport = async () => {
@@ -774,8 +862,11 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     try { request = prepareSavedTaskRun({ script, deviceIds, devices, outputBaseDir: taskCenterPath }); }
     catch (failure) { showToast?.(failure.message); return { ok: false, error: failure.message }; }
     if (review.fingerprint) request.preflightFingerprint = review.fingerprint;
+    if (review.parallel && !review.stationId && !review.queueTaskId && request.deviceIds.length > 1) request.concurrency = 2;
+    if (review.queueTaskId) request.queueTaskId = review.queueTaskId;
     if (review.serialSessionId) request.serialSessionId = review.serialSessionId;
     if (review.stationId) { request.stationId = review.stationId; request.stationSerialConfirmation = review.stationSerialConfirmation; }
+    if (review.boardProof) request.boardProof = review.boardProof;
     if (review.rs232ReviewId) {
       request.rs232ReviewId = review.rs232ReviewId;
       request.confirmedRs232StepIds = review.confirmedRs232StepIds;
@@ -811,24 +902,26 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     const readiness = getTaskReadiness(draft, selectedDeviceIds, devices);
     if (!readiness.ready) { setConfigurationFocus({ key: readiness.issue.key }); return; }
     editReviewOrigin.current = null;
-    setSavedRun({ script: cloneScript(draft), deviceIds: isSerialOnlyTask(draft) ? [] : [...selectedDeviceIds], kind: 'draft',
+    openReview({ script: cloneScript(draft), deviceIds: isSerialOnlyTask(draft) ? [] : [...selectedDeviceIds], kind: 'draft',
       ...(origin && { returnView: { stationId: origin.stationId } }), error: '' });
   };
   const confirmSavedRun = async review => {
-    if (!savedRun || !review?.fingerprint || savedRun.preflightChanged) return;
+    if (!savedRun || !review?.fingerprint || savedRun.preflightChanged || savedRun.targetKey !== targetKey) return;
     const request = savedRun;
-    const result = request.kind === 'recording' ? await executeRecordingReplay(request, review) : await executeRun(request.script, request.deviceIds, review);
-    if (result?.ok) setSavedRun(null);
+    const result = request.kind === 'recording' ? await executeRecordingReplay(request, review)
+      : await executeRun(request.script, request.deviceIds, {...review,queueTaskId:request.queueTaskId});
+    if (result?.ok) setSavedRun(current => current === request ? null : current);
     else if (result) setSavedRun(current => current === request ? { ...current, error: result.error, preflightChanged: result.changed, latestPreflight: result.preflight } : current);
   };
   const fixTaskPreflight = (issue, returnView) => {
     if (runInFlightRef.current || recordingRunInFlightRef.current || !savedRun) return;
-    if (issue.section === 'ip' || issue.section === 'serial') {
-      if (!onOpenSerial) return;
+    if (['ip','serial','targets'].includes(issue.section)) {
+      if (issue.section === 'targets' ? !onOpenDevices : !onOpenSerial) return;
       // Only the editor and the non-authorizing review inputs survive the detour. The dialog unmounts;
       // runtime checks, per-write approvals and the adapter confirmation must be acquired again.
-      const { script, deviceIds, kind, tutorial } = savedRun;
-      setSavedRun({ script, deviceIds, kind, tutorial, returnView: { stationId: returnView?.stationId || '', scrollTop: returnView?.scrollTop || 0 } });
+      const { script, deviceIds, kind, tutorial, targetKey, queueTaskId } = savedRun;
+      setSavedRun({ script, deviceIds, kind, tutorial, targetKey, queueTaskId, returnView: repairReturnView(returnView) });
+      if (issue.section === 'targets') { onOpenDevices({ name:script.name }); return; }
       onOpenSerial(issue.section === 'ip' ? 'ip-control' : 'rs232', { name: script.name }); return;
     }
     const key = issue.section === 'stress' ? 'stress' : Number.isInteger(issue.stepIndex) ? `edit-step-${issue.stepIndex}` : 'steps';
@@ -864,6 +957,12 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       const res = await window.electronAPI?.taskStressUiSnapshot?.({ deviceId });
       if (!isCurrent()) return false;
       if (res?.ok) {
+        if(res.protectedInput) {
+          setRecorder(prev=>prev.deviceId===deviceId?{...prev,nodes:[],selectedNodeIndex:'',snapshotId:'',inputText:'',
+            screenshotDataUrl:'',screenshotWidth:0,screenshotHeight:0,protectedInput:true,
+            error:res.screenshotError,loading:false,backgroundLoading:false}:prev);
+          return false;
+        }
         const screenshotDataUrl = res.screenshotDataUrl || recorder.screenshotDataUrl;
         const screenshotWidth = res.screenshotWidth || recorder.screenshotWidth;
         const screenshotHeight = res.screenshotHeight || recorder.screenshotHeight;
@@ -871,6 +970,8 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         setRecorder(prev => prev.deviceId === deviceId ? ({
           ...prev,
           nodes: res.nodes || [],
+          protectedInput:false,
+          captureBinding:onlineDevices.find(item=>item.id===deviceId),
           snapshotId: res.snapshotId || '',
           selectedNodeIndex: '',
           screenshotDataUrl: res.screenshotDataUrl || prev.screenshotDataUrl,
@@ -957,16 +1058,24 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     const isCurrent = () => recorderMountedRef.current && recorderContextRef.current === context && context.deviceId === deviceId;
     const selectedNode = recorder.nodes.find(item => String(item.index) === String(recorder.selectedNodeIndex));
     const node = Object.prototype.hasOwnProperty.call(extra, 'node') ? extra.node : selectedNode;
+    if(recorder.protectedInput || (node && privateNode(node)) || (action==='input' &&
+      (!node?.resourceId||!node?.packageName||sensitiveText(extra.text)))){
+      setRecorder(prev=>({...prev,inputText:'',error:tr('输入控件无法核验或内容敏感，未输入。请在设备上完成此操作。')}));
+      return null;
+    }
+    const target=recorder.captureBinding?.id===deviceId?recorder.captureBinding:onlineDevices.find(item=>item.id===deviceId);
     let shouldRefreshSnapshot = false;
     let recordedStep = null;
     recorderActionInFlightRef.current = true;
-    setRecorder(prev => ({ ...prev, recording: true, error: '' }));
+    setRecorder(prev => ({ ...prev, recording: true, error: '', ...(action==='input'?{inputText:''}:{}) }));
     try {
       const res = await window.electronAPI?.taskStressRecordAction?.({
         deviceId,
         action,
         node,
-        ...extra
+        ...extra,
+        binding:{id:deviceId,generation:target.generation,transportId:target.transportId,serverSession:target.serverSession},
+        gestureSource:{width:recorder.screenshotWidth,height:recorder.screenshotHeight}
       });
       if (!isCurrent()) return null;
       if (res?.ok && res.step) {
@@ -1016,7 +1125,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const recordingHarmony = taskPlatformForDevice(recorder.deviceId) === 'harmony';
   const recordingTapOnly = onboardingOpen && onboardingStage === ONBOARDING_STAGES.RECORD_TAP;
   const recordFromRecordingWorkspace = async (action, extra = {}) => {
-    const step = await recordAction(action, extra, { skipRefresh: true });
+    const step = await recordAction(action, extra, { skipRefresh: recordingTapOnly });
     if (step && action === 'tap' && onboardingOpen && onboardingStage === ONBOARDING_STAGES.RECORD_TAP) {
       setOnboardingStage(current => advanceOnboardingStage(current, ONBOARDING_EVENTS.TAP_RECORDED));
     }
@@ -1041,7 +1150,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       setConfigurationFocus({ key: readiness.issue.key });
       return false;
     }
-    setSavedRun({ script: replayScript, deviceIds: [deviceId], kind: 'recording', tutorial, error: '' });
+    openReview({ script: replayScript, deviceIds: [deviceId], kind: 'recording', tutorial, error: '' });
     return true;
   };
 
@@ -1062,6 +1171,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         preflightFingerprint: review.fingerprint,
         ...(review.serialSessionId ? { serialSessionId: review.serialSessionId } : {}),
         ...(review.stationId ? { stationId: review.stationId, stationSerialConfirmation: review.stationSerialConfirmation } : {}),
+        ...(review.boardProof && {boardProof:review.boardProof}),
         ...(review.rs232ReviewId ? { rs232ReviewId: review.rs232ReviewId, confirmedRs232StepIds: review.confirmedRs232StepIds } : {})
       });
       if (!res?.ok || !res.task?.id) {
@@ -1216,17 +1326,24 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const selectedRecordingStepIndex = draft.steps.findIndex(step => step.id === selectedRecordingStepId);
   const navigation = (
     <div className="flex flex-wrap items-center gap-2">
-      <div className={`inline-flex rounded-lg border p-0.5 ${panelClass}`} aria-label={tr('任务中心')}>
-        {[['home', tr('任务库')], ['runs', tr('运行记录')]].map(([view, label]) => (
-          <button key={view} type="button" aria-pressed={workspaceView === view} onClick={() => setWorkspaceView(view)}
-            className={`min-h-9 rounded-md px-3 py-2 text-sm ${workspaceView === view ? 'bg-emerald-500/12 font-semibold text-emerald-600 dark:text-emerald-400' : `${muted} hover:bg-slate-500/10`}`}>
-            {label}{view === 'runs' && activeCount > 0 ? ` · ${activeCount}` : ''}
+      <div className="workbench-tabs" data-dark={isDark} role="group" aria-label={tr('任务中心')}>
+        {[['home', tr('任务库'), ClipboardList], ['runs', tr('运行记录'), History]].map(([view, label, Icon]) => (
+          <button key={view} type="button" aria-pressed={workspaceView === view} onClick={() => setWorkspaceView(view)}>
+            {Icon && <Icon aria-hidden="true" />}<span>{label}{view === 'runs' && activeCount > 0 ? ` · ${activeCount}` : ''}</span>
           </button>
         ))}
       </div>
       <button type="button" onClick={openOnboarding} className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 py-2 text-sm hover:bg-slate-500/10 ${muted}`}>
         <HelpCircle size={15} />{tr('新手教程')}
       </button>
+      {previousScript&&<button type="button" title={previousScript.name} className={`max-w-60 truncate rounded-lg px-3 py-2 text-xs ${t.button.secondary}`}
+        onClick={()=>replaceDraft(()=>{
+          const current=scripts.find(row=>row.id===previousScript.id);
+          setSelectedScriptId(current?.id||'');
+          setDraft({...cloneScript(previousScript),id:current?.id||createEmptyScript().id});
+          setSavedFingerprint(current?draftFingerprint(current):'');
+          setWorkspaceView('editor');rememberScript(null);
+        })}>{tr('恢复上一版草稿')} · {previousScript.name}</button>}
     </div>
   );
   const targetPicker = (
@@ -1264,6 +1381,17 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
 
   return (
     <div className="space-y-4">
+      {progressGap && <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 p-3 text-sm">
+        <span>{tr("任务进度记录有缺口，当前显示上次读取的结果。重新读取不会重复执行任务。")}</span>
+        <button type="button" onClick={() => refreshTaskState(window.electronAPI)} className={`rounded-lg border px-3 py-1.5 ${t.button.secondary}`}>{tr("重新读取进度")}</button>
+      </div>}
+      <div hidden={reviewOpen} className="space-y-4">
+      {taskTarget&&workspaceView==='home'&&<p className={`text-xs break-all ${muted}`}>{tr('目标应用')} · {taskTarget.packageName}</p>}
+      {workspaceView === 'home' && <TaskStationQueue focusQueue={queueRequested && !loading && !repairing} onQueueOpened={onQueueOpened}
+        theme={t} scripts={scripts} onReview={(job,station,script)=>openReview({
+        script:cloneScript(script),deviceIds:isSerialOnlyTask(script)?[]:[station.deviceId],queueTaskId:job.taskId,
+        returnView:{stationId:station.id},error:'',
+      })}/>}
       {workspaceView === 'home' ? (
         <TaskCenterQuickStart
           theme={t}
@@ -1329,6 +1457,12 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           onReplay={runRecordingReplay}
           onCancel={cancelRecordingReplay}
           onClearSteps={clearRecordedSteps}
+          onAddWaits={()=>{
+            const updated=addUiConditions(draft.steps);
+            if(!updated.changes){showToast?.(tr('未找到需要添加等待的控件。'));return;}
+            setDraft(previous=>previous===draft?{...previous,steps:updated.steps}:previous);
+            showToast?.(tr('已为 {0} 个操作添加控件等待。',{0:updated.changes}));
+          }}
           onOpenAdvanced={openAdvancedEditor}
           selectedStepIndex={selectedRecordingStepIndex}
           onSelectStep={index => setSelectedRecordingStepId(draft.steps[index]?.id || '')}
@@ -1360,13 +1494,13 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
             <button type="button" onClick={() => setWorkspaceView('home')} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${t.button.secondary}`}><ArrowLeft size={15} />{tr('返回任务库')}</button>
             <div className="flex flex-wrap gap-2">
               {draft.mode === 'stress' && <button type="button" onClick={exportStressScript} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${t.button.secondary}`}><Download size={15} />{tr('导出')}</button>}
-              {selectedScript && <button type="button" onClick={deleteScript} className="flex items-center gap-2 rounded-lg border border-red-500/25 px-3 py-2 text-sm text-red-500 hover:bg-red-500/10"><Trash2 size={15} />{tr('删除')}</button>}
+              {selectedScript && <button type="button" onClick={deleteScript} className="wb-btn wb-danger"><Trash2 size={15} />{tr('删除')}</button>}
             </div>
           </div>
           <section className={`rounded-xl border p-4 sm:p-5 ${panelClass}`}>
             <FieldLabel label={tr('任务名称')} isDark={isDark} />
-            <input aria-label={tr('任务名称')} value={draft.name} onChange={event => setDraft(prev => ({ ...prev, name: event.target.value }))} className={`max-w-xl font-semibold ${fieldClass(isDark)}`} />
-            <input aria-label={tr('任务描述')} value={draft.description} onChange={event => setDraft(prev => ({ ...prev, description: event.target.value }))} placeholder={tr('描述这个脚本的用途')} className={`mt-2 block max-w-xl ${fieldClass(isDark)}`} />
+            <input aria-label={tr('任务名称')} value={draft.name} onChange={event => setDraft(prev => ({ ...prev, name: event.target.value }))} className="max-w-xl font-semibold wb-field w-full" />
+            <input aria-label={tr('任务描述')} value={draft.description} onChange={event => setDraft(prev => ({ ...prev, description: event.target.value }))} placeholder={tr('描述这个脚本的用途')} className="mt-2 block max-w-xl wb-field w-full" />
             {!isSerialOnlyTask(draft) && <p className={`mt-3 text-xs ${muted}`}>{draft.targetPlatform === 'harmony' ? tr('任务平台：Harmony/OpenHarmony') : tr('任务平台：Android（旧脚本默认）')}</p>}
           </section>
           <section className={`space-y-4 rounded-xl border p-4 sm:p-5 ${panelClass}`}>
@@ -1401,6 +1535,9 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
                 <SelectMenu ariaLabel={tr('添加步骤')} placeholder={tr('添加步骤')} value="" onChange={addStep} isDark={isDark} compact options={STEP_TYPES(draft.targetPlatform)} />
               </div>
             </div>
+            <TaskCenterFlow key={draft.id} draft={draft} scripts={scripts} theme={t} summary={getStepSummary}
+              update={steps => setDraft(current => current.steps === draft.steps ? { ...current, steps } : current)}
+              edit={index => setConfigurationFocus({ key:'edit-step-'+index })}/>
             {draft.steps.length ? <div className="mt-4 space-y-2">{draft.steps.map((step, index) => {
               const summary = getStepSummary(step);
               const Icon = summary.icon;
@@ -1471,10 +1608,19 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         onOpenAnalysis={onOpenAnalysis}
         onCompareParent={task => { setComparisonSelection({ beforeId: task.parentTaskId, afterId: task.id }); setSelectedTaskId(''); setComparisonOpen(true); }}
         onRerun={task => { if (task) { setActiveTasks(items => [task, ...items.filter(item => item.id !== task.id)]); setSelectedTaskId(task.id); } }} />}
+      </div>
       {savedRun && !repairing && <TaskSavedRunDialog request={savedRun} devices={devices} busy={starting} error={savedRun.error} theme={t}
+        targetKey={targetKey} targetChanged={savedRun.targetKey !== targetKey}
+        stationRef={stationRef}
         onCancel={() => { if (!runInFlightRef.current && !recordingRunInFlightRef.current) setSavedRun(null); }} onConfirm={confirmSavedRun} onFix={fixTaskPreflight}
         onRecheck={() => setSavedRun(current => current ? { ...current, error: '', preflightChanged: false, latestPreflight: undefined } : current)}
-        onTargetsChange={(deviceIds, options) => { if (runInFlightRef.current) return; if (!options?.fromStation) setSelectedDeviceIds(deviceIds); setSavedRun(current => current ? { ...current, deviceIds, error: '', preflightChanged: false, latestPreflight: undefined } : current); }} />}
+        onTargetsChange={(deviceIds, options) => {
+          if (runInFlightRef.current || recordingRunInFlightRef.current) return;
+          if (!options?.fromStation && !options?.confirmConnection) setSelectedDeviceIds(deviceIds);
+          setSavedRun(current => current ? { ...current, deviceIds, targetKey:reviewTargets(deviceIds, devices, activeDeviceId),
+            ...(options?.confirmConnection && { returnView:{ stationId:options.stationId } }),
+            error: '', preflightChanged:false, latestPreflight:undefined } : current);
+        }} />}
       {comparisonOpen && <TaskRunComparisonDialog history={history} theme={t} initialAfterId={comparisonSelection.afterId} initialBeforeId={comparisonSelection.beforeId} onClose={() => setComparisonOpen(false)} onOpenPath={openTaskPath} />}
       {pendingDraftAction && (
         <TaskCenterDraftDialog
@@ -1556,7 +1702,6 @@ function ConfirmDialog({ dialog, theme, loading, onRememberChoiceChange, onCance
   const titleClass = isDark ? 'text-[#E8EAED]' : 'text-slate-900';
   const textClass = isDark ? 'text-[#BDC1C6]' : 'text-slate-600';
   const detailClass = isDark ? 'bg-[#2D2F33] border-[#3E4145] text-[#9AA0A6]' : 'bg-slate-50 border-slate-200 text-slate-500';
-  const cancelClass = isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-50';
 
   return createPortal(
     <div
@@ -1605,13 +1750,13 @@ function ConfirmDialog({ dialog, theme, loading, onRememberChoiceChange, onCance
             autoFocus
             disabled={loading}
             onClick={onCancel}
-            className={`px-4 py-2 text-sm rounded-lg border transition-colors disabled:opacity-60 ${cancelClass}`}
+            className="wb-btn"
           >{tr("取消")}</button>
           <button
             type="button"
             disabled={loading}
             onClick={onConfirm}
-            className="px-4 py-2 text-sm rounded-lg bg-red-500 text-white hover:bg-red-600 transition-colors disabled:opacity-70 flex items-center justify-center gap-2"
+            className="wb-btn wb-danger"
           >
             {loading && <Loader2 size={14} className="animate-spin" />}
             {loading ? tr("处理中...") : dialog.confirmLabel || tr("确定")}
@@ -1643,7 +1788,6 @@ function ExternalScriptImportDialog({ dialog, theme, loading, onChange, onCancel
   const titleClass = isDark ? 'text-[#E8EAED]' : 'text-slate-900';
   const textClass = isDark ? 'text-[#BDC1C6]' : 'text-slate-600';
   const pathClass = isDark ? 'bg-[#2D2F33] border-[#3E4145] text-[#9AA0A6]' : 'bg-slate-50 border-slate-200 text-slate-500';
-  const cancelClass = isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-50';
 
   return createPortal(
     <div
@@ -1683,7 +1827,7 @@ function ExternalScriptImportDialog({ dialog, theme, loading, onChange, onCancel
             disabled={loading}
             onChange={(event) => onChange(event.target.value)}
             placeholder="-s {deviceId} -n 20"
-            className={`${fieldClass(isDark, 'font-mono')} mt-2 disabled:opacity-60`}
+            className="wb-field mt-2 w-full font-mono"
           />
           <span className={`mt-2 block text-xs leading-5 ${textClass}`}>{tr("可留空。如脚本需要指定设备，请按脚本规范填写参数，可使用 ")}{'{deviceId}'}{tr(" 等占位符。")}</span>
         </label>
@@ -1692,12 +1836,12 @@ function ExternalScriptImportDialog({ dialog, theme, loading, onChange, onCancel
             type="button"
             disabled={loading}
             onClick={onCancel}
-            className={`px-4 py-2 text-sm rounded-lg border transition-colors disabled:opacity-60 ${cancelClass}`}
+            className="wb-btn"
           >{tr("取消")}</button>
           <button
             type="submit"
             disabled={loading}
-            className="px-4 py-2 text-sm rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-70 flex items-center justify-center gap-2"
+            className="wb-btn wb-primary"
           >
             {loading && <Loader2 size={14} className="animate-spin" />}
             {loading ? tr("导入中...") : tr("导入脚本")}
@@ -1877,7 +2021,10 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
       onChange({ swipe: { ...recorder.swipe, x, y, endX, endY, durationMs, points } });
     } else {
       const node = findNodeAtPoint(recorder.nodes, end);
-      if (node) onChange({ selectedNodeIndex: node.index });
+      if (node) {
+        onChange({ selectedNodeIndex: node.index });
+        if(node.resourceId||node.text||node.contentDesc)args.node=node;
+      }
       if (action === 'longPress') onChange({ longPress: { ...recorder.longPress, x: args.x, y: args.y,
         ...(args.durationMs !== null ? { durationMs: args.durationMs } : {}) } });
     }
@@ -1953,7 +2100,7 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
                   disabled={recorderBusy}
                   onClick={() => {
                     closeDetachedPreview();
-                    onChange({ deviceId: device.id, nodes: [], selectedNodeIndex: '', screenshotDataUrl: '', screenshotWidth: 0, screenshotHeight: 0, loading: false, recording: false, backgroundLoading: false, error: '' });
+                    onChange({ deviceId: device.id, nodes: [], selectedNodeIndex: '', screenshotDataUrl: '', screenshotWidth: 0, screenshotHeight: 0, loading: false, recording: false, backgroundLoading: false, error: '', inputText:'',protectedInput:false,captureBinding:null });
                   }}
                   className={`px-3 py-2 rounded-lg border text-xs flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50 ${selected ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' : isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-white'}`}
                 >
@@ -2075,28 +2222,28 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
               </>
             )}
             <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('tap')} className={recorderButtonClass(isDark)}>
+              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('tap')} className="wb-btn">
                 <Smartphone size={13} />{tr("点击")}</button>
-              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('longPress', harmony ? { longPressMode: 'native', durationMs: null } : { durationMs: recorder.longPress.durationMs })} className={recorderButtonClass(isDark)}>
+              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('longPress', harmony ? { longPressMode: 'native', durationMs: null } : { durationMs: recorder.longPress.durationMs })} className="wb-btn">
                 <Smartphone size={13} />{tr("长按")}</button>
-              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('waitText', { timeoutMs: recorder.timeoutMs })} className={recorderButtonClass(isDark)}>
+              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('waitText', { timeoutMs: recorder.timeoutMs })} className="wb-btn">
                 <Clock3 size={13} />{tr("等待")}</button>
-              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('assertText', { timeoutMs: recorder.timeoutMs })} className={recorderButtonClass(isDark)}>
+              <button disabled={!selectedNode || recorderBusy} onClick={() => onRecord('assertText', { timeoutMs: recorder.timeoutMs })} className="wb-btn">
                 <CheckCircle2 size={13} />{tr("断言")}</button>
             </div>
           </div>
 
           <div className={`grid gap-3 ${simpleMode ? 'lg:grid-cols-1' : 'lg:grid-cols-2'}`}>
             <div className={`rounded-lg border p-3 space-y-2 ${isDark ? 'border-[#3E4145] bg-[#202124]' : 'border-slate-200 bg-white'}`}>
-              <TextField label={tr("输入文本")} value={recorder.inputText} onChange={(value) => onChange({ inputText: value })} placeholder={tr("输入到当前焦点")} isDark={isDark} />
-              <button disabled={!recorder.inputText || recorderBusy} onClick={() => onRecord('input', { text: recorder.inputText })} className={recorderButtonClass(isDark, true)}>
+              <TextField label={tr("输入文本")} value={recorder.inputText} onChange={(value) => onChange({ inputText: value })} placeholder={tr('仅限非敏感测试文字，先选中输入框')} isDark={isDark} />
+              <button disabled={!recorder.inputText || recorderBusy || recorder.protectedInput || !selectedNode?.resourceId} onClick={() => onRecord('input', { text: recorder.inputText })} className="wb-btn w-full">
                 <Terminal size={13} />{tr("输入并记录")}</button>
             </div>
 
             {!simpleMode && (
               <div className={`rounded-lg border p-3 space-y-2 ${isDark ? 'border-[#3E4145] bg-[#202124]' : 'border-slate-200 bg-white'}`}>
                 <TextField label="KeyCode" value={keyValue} onChange={(value) => onChange({ keyCode: value })} placeholder={harmony ? 'Home / Back / Power / native:2072' : tr("例如：66")} isDark={isDark} />
-                <button disabled={!keyValue || recorderBusy} onClick={() => onRecord('keyevent', { keyCode: keyValue })} className={recorderButtonClass(isDark, true)}>
+                <button disabled={!keyValue || recorderBusy} onClick={() => onRecord('keyevent', { keyCode: keyValue })} className="wb-btn w-full">
                   <Terminal size={13} />{tr("按键并记录")}</button>
               </div>
             )}
@@ -2110,7 +2257,7 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
             {harmony && <p className="mt-1 text-xs text-amber-500">{tr('鸿蒙 UITest 不能保持曲线手势，请改用直线滑动步骤。')}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <button disabled={recorderBusy} onClick={() => onRecord('delay', { durationMs: recorder.delayMs })} className={recorderButtonClass(isDark)}>
+            <button disabled={recorderBusy} onClick={() => onRecord('delay', { durationMs: recorder.delayMs })} className="wb-btn">
               <Clock3 size={13} />{tr("追加等待步骤")}</button>
           </div>
         </div>
@@ -2127,12 +2274,12 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
               <NumberField label={tr("终点X")} value={recorder.swipe.endX} onChange={(value) => onChange({ swipe: { ...recorder.swipe, endX: value, points: [] } })} isDark={isDark} />
               <NumberField label={tr("终点Y")} value={recorder.swipe.endY} onChange={(value) => onChange({ swipe: { ...recorder.swipe, endY: value, points: [] } })} isDark={isDark} />
               <NumberField label={tr("滑动时长(ms)")} value={recorder.swipe.durationMs} onChange={(value) => onChange({ swipe: { ...recorder.swipe, durationMs: value, points: [] } })} isDark={isDark} />
-              <button disabled={recorderBusy} onClick={() => onRecord('swipe', recorder.swipe)} className={`${recorderButtonClass(isDark, true)} lg:col-span-5`}>
+              <button disabled={recorderBusy} onClick={() => onRecord('swipe', recorder.swipe)} className="wb-btn w-full lg:col-span-5">
                 <Smartphone size={13} />{tr("按手动坐标滑动并记录")}</button>
               <NumberField label={tr("长按X")} value={recorder.longPress.x} onChange={(value) => onChange({ longPress: { ...recorder.longPress, x: value } })} isDark={isDark} />
               <NumberField label={tr("长按Y")} value={recorder.longPress.y} onChange={(value) => onChange({ longPress: { ...recorder.longPress, y: value } })} isDark={isDark} />
               {harmony ? <p className="text-xs text-amber-500">{tr('使用设备原生长按时长')}</p> : <NumberField label={tr("长按时长(ms)")} value={recorder.longPress.durationMs} onChange={(value) => onChange({ longPress: { ...recorder.longPress, durationMs: value } })} isDark={isDark} />}
-              <button disabled={recorderBusy || recorder.longPress.x === '' || recorder.longPress.y === ''} onClick={() => onRecord('longPress', harmony ? { x: recorder.longPress.x, y: recorder.longPress.y, longPressMode: 'native', durationMs: null } : recorder.longPress)} className={`${recorderButtonClass(isDark, true)} lg:col-span-2`}>
+              <button disabled={recorderBusy || recorder.longPress.x === '' || recorder.longPress.y === ''} onClick={() => onRecord('longPress', harmony ? { x: recorder.longPress.x, y: recorder.longPress.y, longPressMode: 'native', durationMs: null } : recorder.longPress)} className="wb-btn w-full lg:col-span-2">
                 <Smartphone size={13} />{tr("按手动坐标长按并记录")}</button>
             </div>
           </details>
@@ -2143,10 +2290,6 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
       {detachedPreview}
     </div>
   );
-}
-
-function recorderButtonClass(isDark, full = false) {
-  return `${full ? 'w-full ' : ''}inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs disabled:opacity-50 disabled:cursor-not-allowed ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`;
 }
 
 function RecorderPreviewSurface({ recorder, previewRef, gesture, selectedStep, busy = false, busyLabel = tr("正在读取设备画面..."), isDark = false, tapOnly = false, guideTarget, showNodeOverlays = true, className, style, onPointerDown, onPointerMove, onPointerUp, onPointerCancel }) {
@@ -2243,6 +2386,7 @@ function formatSvgPoints(points) {
 }
 
 function getSelectedRecorderPath(step, { screenshotWidth, screenshotHeight }) {
+  if(step?.gestureSource)step=mapGesture(step,{width:screenshotWidth,height:screenshotHeight});
   if (!step || !['tap', 'longPress', 'swipe'].includes(step.type)) return [];
   const stored = step.points || step.curvePoints || step.pathPoints;
   let points = step.type === 'swipe' ? decodeRecordedSwipePath(stored) : [];
@@ -2376,7 +2520,7 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
         width: menuStyle.width,
         maxHeight: menuStyle.maxHeight
       }}
-      className={`z-[120] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}
+      className="wb-select-menu" data-dark={isDark}
     >
       {STEP_TYPES(platform).map((type, index) => {
         const Icon = type.icon;
@@ -2393,16 +2537,16 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
               onChange(type.value);
               setOpen(false);
             }}
-            className={`w-full rounded-lg px-3 py-2.5 text-left transition-colors flex items-start gap-3 ${active ? 'bg-emerald-500/10' : isDark ? 'hover:bg-[#2D2F33]' : 'hover:bg-slate-50'}`}
+            data-active={active}
           >
-            <span className={`mt-0.5 h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${selectedOption ? 'bg-emerald-500 text-white' : 'bg-emerald-500/10 text-emerald-400'}`}>
+            <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--control-tint)] text-[var(--control-accent)]">
               <Icon size={15} />
             </span>
             <span className="min-w-0 flex-1">
-              <span className={`block text-sm font-medium ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{type.label}</span>
-              <span className={`block text-xs mt-0.5 leading-snug ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{type.description}</span>
+              <span className="block font-medium">{type.label}</span>
+              <span className="mt-0.5 block text-xs text-[var(--control-muted)]">{type.description}</span>
             </span>
-            {selectedOption && <Check size={15} className="mt-1 text-emerald-400 shrink-0" />}
+            {selectedOption && <Check size={15} className="shrink-0" />}
           </button>
         );
       })}
@@ -2411,11 +2555,11 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
   ) : null;
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative w-44 max-w-full">
       <button
         type="button"
         onClick={() => setOpen(prev => !prev)}
-        className={`min-w-[160px] px-3 py-2 rounded-lg border text-sm transition-colors flex items-center justify-between gap-3 ${isDark ? 'bg-[#2D2F33] border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+        className="wb-select-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
       >
@@ -2423,7 +2567,7 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
           <SelectedIcon size={15} className="text-emerald-400 shrink-0" />
           <span className="truncate">{selected.label}</span>
         </span>
-        <ChevronDown size={15} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={15} className="transition-transform" />
       </button>
       {menu}
     </div>
@@ -2433,7 +2577,6 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
 function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, onMoveDown, platform = 'android', mode }) {
   useLocale();
   const t = theme;
-  const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const selectedType = STEP_TYPES(platform).find(type => type.value === step.type) || STEP_TYPES(platform)[0];
   const Icon = selectedType.icon;
@@ -2445,11 +2588,11 @@ function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, 
         <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0">
           <Icon size={16} />
         </div>
-        <div className="flex-1 min-w-[240px]">
+        <div className="min-w-0 flex-[1_1_15rem]">
           <input
             value={step.label}
             onChange={(e) => onChange({ label: e.target.value })}
-            className={`w-full font-medium bg-transparent outline-none ${text}`}
+            className="wb-field w-full font-medium"
             placeholder={tr("步骤名称")}
           />
           <div className={`text-xs mt-0.5 ${muted}`}>{tr("步骤 {0}", { 0: index + 1 })}</div>
@@ -2460,15 +2603,15 @@ function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, 
           isDark={isDark}
           onChange={(value) => onChange({ ...createStep(value, platform), id: step.id, label: getTypeLabel(value, platform) })}
         />
-        <button type="button" onClick={() => onChange({ critical: step.critical !== true })} aria-pressed={step.critical === true} className={`rounded-lg border px-2 py-2 text-xs ${step.critical === true ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500' : t.button.secondary}`}>{tr('验收点')}</button>
+        <button type="button" onClick={() => onChange({ critical: step.critical !== true })} aria-pressed={step.critical === true} className="wb-btn">{tr('验收点')}</button>
         <button onClick={onMoveUp} className={`px-2 py-2 rounded-lg border text-xs ${t.button.secondary}`}>{tr("上移")}</button>
         <button onClick={onMoveDown} className={`px-2 py-2 rounded-lg border text-xs ${t.button.secondary}`}>{tr("下移")}</button>
-        <button onClick={onRemove} className="p-2 rounded-lg border border-red-500/30 text-red-400 hover:bg-red-500/10" title={tr("删除步骤")}>
+        <button onClick={onRemove} className="wb-btn wb-icon-btn wb-danger" title={tr("删除步骤")}>
           <Trash2 size={14} />
         </button>
       </div>
 
-      <div className="mt-4 grid gap-3 lg:grid-cols-2">
+      <div className="mt-4 grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))]">
         {renderStepFields(step, onChange, isDark, platform, mode, theme)}
         {unlimitedScriptTimeout ? (
           <div>
@@ -2500,7 +2643,7 @@ function renderStepFields(step, onChange, isDark, platform = 'android', mode, th
           onChange={(e) => onChange({ command: e.target.value })}
           rows={3}
           placeholder={harmony ? 'param get const.product.model' : tr("例如：dumpsys window | grep mCurrentFocus")}
-          className={fieldClass(isDark, 'font-mono')}
+          className="wb-field w-full font-mono"
         />
       </label>
     );
@@ -2670,7 +2813,7 @@ function TaskCard({ task, theme, onCancel, onOpenTask }) {
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
   const timed = task.mode === 'stress' && task.stressDurationMs > 0;
   const timeOnly = task.mode === 'stress' && !task.totalSteps;
-  const progress = task.totalSteps ? Math.min(100, Math.round(((task.completedSteps + task.failedSteps) / task.totalSteps) * 100)) : 0;
+  const progress = task.totalSteps ? Math.min(100, Math.round(((task.completedSteps + task.failedSteps + (task.unverifiedSteps || 0) + (task.cancelledSteps || 0)) / task.totalSteps) * 100)) : 0;
   const running = task.status === 'running' || task.status === 'queued';
   return (
     <div className={`rounded-lg border p-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
@@ -2679,13 +2822,12 @@ function TaskCard({ task, theme, onCancel, onOpenTask }) {
           <button type="button" onClick={() => onOpenTask(task)} className={`max-w-full truncate text-left font-medium hover:text-emerald-500 ${text}`}>{task.scriptName}</button>
           <div className={`text-xs mt-1 ${muted}`}>{formatTime(task.startedAt || task.createdAt)} · {task.deviceRuns?.length || 0}{tr(" 台设备")}</div>
         </div>
-        <StatusPill status={task.interrupted ? 'interrupted' : task.status} />
+        <StatusPill status={task.interrupted ? 'interrupted' : outcomeStatus(task)} />
       </div>
       {timed && <TaskStressProgress task={task} />}
-      {running && !timed && !timeOnly && <div className={`mt-3 h-2 rounded-full overflow-hidden ${isDark ? 'bg-[#2D2F33]' : 'bg-slate-200'}`}>
-        <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progress}%` }} />
-      </div>}
-      <div className={`mt-2 text-xs ${muted}`}>{tr("完成 ")}{task.completedSteps || 0}{tr("，失败 ")}{task.failedSteps || 0}{!timeOnly && <>{tr("，总计 ")}{task.totalSteps || 0}</>}</div>
+      {running && !timed && !timeOnly && <progress className="wb-meter mt-3" aria-label={task.scriptName}
+        value={task.totalSteps ? progress : undefined} max={100}/>}
+      <div className={`mt-2 text-xs ${muted}`}>{taskOutcomeLabel(task)}{running && !timeOnly && <>{tr("，总计 ")}{task.totalSteps || 0}</>}</div>
       {task.error && <p className="mt-2 text-xs text-red-500 break-words">{tr(task.error)}</p>}
       <button type="button" onClick={() => onOpenTask?.(task)} className="mt-2 text-xs text-emerald-500 hover:underline">{tr("查看设备、步骤与日志")}</button>
       {!timed && task.mode === 'stress' && task.stressSummary && (
@@ -2704,6 +2846,7 @@ function StatusPill({ status, compact }) {
   useLocale();
   const map = {
     queued: [tr("等待中"), 'bg-slate-500/10 text-slate-400 border-slate-500/20', Clock3],
+    unverified: [tr('未验证'), 'bg-amber-500/10 text-amber-500 border-amber-500/20', Clock3],
     running: [tr("执行中"), 'bg-blue-500/10 text-blue-400 border-blue-500/20', Loader2],
     success: [tr("成功"), 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20', CheckCircle2],
     failed: [tr("失败"), 'bg-red-500/10 text-red-400 border-red-500/20', AlertCircle],
@@ -2724,7 +2867,7 @@ function TextField({ label, value, onChange, placeholder, isDark }) {
   return (
     <label className="block">
       <FieldLabel label={label} isDark={isDark} />
-      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={fieldClass(isDark)} />
+      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className="wb-field w-full" />
     </label>
   );
 }
@@ -2734,7 +2877,7 @@ function TextAreaField({ label, value, onChange, placeholder, isDark }) {
   return (
     <label className="block lg:col-span-2">
       <FieldLabel label={label} isDark={isDark} />
-      <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} rows={3} className={fieldClass(isDark, 'font-mono')} />
+      <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} rows={3} className="wb-field w-full font-mono" />
     </label>
   );
 }
@@ -2744,7 +2887,7 @@ function NumberField({ label, value, onChange, isDark }) {
   return (
     <label className="block">
       <FieldLabel label={label} isDark={isDark} />
-      <input type="number" value={value} onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))} className={fieldClass(isDark)} />
+      <input type="number" value={value} onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))} className="wb-field w-full" />
     </label>
   );
 }
@@ -2752,10 +2895,6 @@ function NumberField({ label, value, onChange, isDark }) {
 function FieldLabel({ label, isDark }) {
   useLocale();
   return <span className={`block text-xs font-medium mb-1 ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{label}</span>;
-}
-
-function fieldClass(isDark, extra = '') {
-  return `w-full px-3 py-2 rounded-lg border text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${isDark ? 'bg-[#2D2F33] border-[#5F6368] text-[#E8EAED] placeholder-slate-500' : 'bg-white border-slate-200 text-slate-700 placeholder-slate-400'} ${extra}`;
 }
 
 function createTemplateScript(templateId, platform = 'android') {

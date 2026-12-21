@@ -8,25 +8,33 @@ const parser = require('@babel/parser');
 const traverse = require('@babel/traverse').default;
 
 const source = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
-test('Windows 11 switches the compositor before startup without disabling GPU rendering', () => {
-  for (const [platform, release, expected] of [
-    ['win32', '10.0.22621', ['disable-direct-composition']],
-    ['win32', '10.0.22000', ['disable-direct-composition']],
-    ['win32', '10.0.19045', []], ['linux', '6.8.0', []], ['darwin', '23.4.0', []],
+test('Windows 11 applies only a matching compositor preference before startup, never disabling GPU rendering', () => {
+  for (const [platform, release, enabled] of [
+    ['win32', '10.0.22621', true], ['win32', '10.0.22621', false],
+    ['win32', '10.0.22000', true], ['win32', '10.0.19045', false], ['linux', '6.8.0', false], ['darwin', '23.4.0', false],
   ]) {
     const switches = [];
-    const stop = new Error('stop before opening any user data');
-    const app = {commandLine:{appendSwitch:key=>switches.push(key)}, getPath(){ throw stop; }};
+    const stop = new Error('stop before setting up services');
+    const app = Object.assign(new EventEmitter(), { commandLine:{appendSwitch:key=>switches.push(key)}, getPath:()=>__dirname,
+      setPath() {}, getAppPath:()=>__dirname });
+    const version = '8086:ABCD:32.0.101.10';
+    const redirect = require('node:crypto').createHash('sha256').update(release + ':' + version).digest('hex');
+    const storage = { readFileSync: () => JSON.stringify({ redirect:enabled ? redirect : '' }) };
     assert.throws(() => vm.runInNewContext(source, {
       process:{platform},
       require(name) {
         if (name === 'electron') return { app };
-        if (name === 'node:os') return { release:()=>release };
+        if (name === 'path') return path;
+        if (name === 'fs') return { existsSync:()=>true };
+        if (name === './lib/main-titlebar.cjs') return { loadMainCaption:()=>({ displaySignature:()=>version }) };
+        if (name === './lib/desktop-graphics.cjs') return { configureDesktopGraphics: options =>
+          require('../electron/lib/desktop-graphics.cjs').configureDesktopGraphics({ ...options, platform, release, storage }) };
+        if (name === './lib/application-log.cjs') throw stop;
         if (name === './lib/installer-startup-guard.cjs') return {runUnlessInstalling:(_ctx,start)=>start()};
         return {};
       },
     }), err=>err===stop);
-    assert.deepEqual(switches, expected);
+    assert.deepEqual(switches, enabled ? ['disable-direct-composition'] : []);
   }
 });
 const ast = parser.parse(source, { sourceType: 'script' });
@@ -45,7 +53,7 @@ function harness() {
   const calls = []; const windows = []; const presentations = [];
   class Window extends EventEmitter {
     constructor(options) {
-      super(); this.options = options; this.webContents = new EventEmitter(); windows.push(this);
+      super(); this.options = options; this.webContents = new EventEmitter(); this.webContents.setWindowOpenHandler=handler=>{this.panelHandler=handler;}; windows.push(this);
       this.menuVisible = true; this.menuVisibilityCalls = []; this.menuReplacements = [];
       this.webContents.getURL = () => 'file:///app/dist/index.html';
       this.webContents.openDevTools = () => calls.push('devtools');
@@ -64,8 +72,16 @@ function harness() {
   const context = { BrowserWindow: Window, path, __dirname: path.resolve('electron'), ctx, isDev: false,
     localization: require('../electron/lib/localization.cjs'), tr: require('../electron/lib/localization.cjs').tr,
     feedback: { record() {}, cleanup() {} }, applicationLog: { cleanup: async () => {} }, setTimeout, clearTimeout,
+    flashJournal: { flush: async () => {} },
     directFirmware: { isProtected: () => false, cancelPending: () => calls.push('flash-wait-cancelled') },
-    require(name) { assert.equal(name, './lib/harmony-media-window.cjs'); return { shutdownAll: async () => { calls.push('harmony-media'); } }; },
+    require(name) {
+      if (name === './lib/workbench-bounds.cjs') return require('../electron/lib/workbench-bounds.cjs');
+      if (name === './lib/desk-ide.cjs') return {cleanup:async()=>{}};
+      if (name === './lib/workbench-resources.cjs') return {shutdown:async()=>{}};
+      if (name === './lib/lab-network.cjs') return { close() {} };
+      assert.equal(name, './lib/harmony-media-window.cjs');
+      return { shutdownAll: async () => { calls.push('harmony-media'); } };
+    },
     startupPresentation: null, startupPresented: false, ipcMain: {},
     mainTitleBar: {
       windowOptions: () => ({ titleBarStyle: 'hidden' }),
@@ -191,7 +207,7 @@ test('normal quit awaits owned Harmony media cleanup before clearing runtime res
   const h = harness(); h.create(); const order = []; let finish;
   Object.assign(h.context, { appMessageDialog: { cleanup() {} }, aiTools: { cleanup: async () => {} },
     serial: { cleanup: async () => order.push('serial') }, ssh: { cleanup: async () => order.push('ssh') },
-    require(name) { assert.equal(name, './lib/harmony-media-window.cjs'); return { shutdownAll: () => new Promise(resolve => { order.push('harmony-start'); finish = resolve; }) }; },
+    require(name) { if(name==='./lib/desk-ide.cjs')return {cleanup:async()=>{}};assert.equal(name, './lib/harmony-media-window.cjs'); return { shutdownAll: () => new Promise(resolve => { order.push('harmony-start'); finish = resolve; }) }; },
     cleanupRuntimeResources: () => order.push('runtime'), cleanupAndroidToolProcesses: async () => order.push('android') });
   const pending = vm.runInContext(beforeQuitSource, h.context)();
   await new Promise(resolve => setImmediate(resolve));
@@ -205,13 +221,14 @@ test('a stalled optional diagnostic flush cannot block starting device cleanup o
   const h = harness(); h.create(); let deadline; const cleaned = [];
   Object.assign(h.context, { feedback: { record() {}, cleanup: () => new Promise(() => {}) }, appMessageDialog: { cleanup() {} },
     applicationLog: { cleanup: () => new Promise(() => {}) },
+    flashJournal: { flush: () => { cleaned.push('journal'); return new Promise(() => {}); } },
     aiTools: { cleanup: async () => cleaned.push('ai') }, serial: { cleanup: async () => cleaned.push('serial') }, ssh: { cleanup: async () => cleaned.push('ssh') },
     cleanupRuntimeResources: h.cleanup, cleanupAndroidToolProcesses: async () => cleaned.push('android'),
     setTimeout: (fn, ms) => { assert.equal(ms, 1000); deadline = fn; return 1; }, clearTimeout() {},
   });
   const pending = vm.runInContext(beforeQuitSource, h.context)();
   await new Promise(resolve => setImmediate(resolve));
-  assert.ok(cleaned.includes('serial') && cleaned.includes('ssh') && cleaned.includes('ai'));
+  assert.ok(cleaned.includes('serial') && cleaned.includes('ssh') && cleaned.includes('ai') && cleaned.includes('journal'));
   assert.equal(typeof deadline, 'function'); deadline(); await pending;
   assert.equal(cleaned.includes('android'), false, 'Diagnostic timeout must not fall back to sweeping shared ADB processes');
 });

@@ -3,7 +3,7 @@ const FILE_NAME = 'workbench-worksets.json';
 const MAX_BYTES = 256 * 1024, MAX_ITEMS = 20;
 const UI_WORKSPACE_KEY = 'adb-workbench.ui-workspace.v1';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const PAGES = ['devices', 'serial', 'ssh', 'troubleshoot', 'quality', 'tasks', 'performance', 'ai-workspace'];
+const PAGES = ['home', 'devices', 'serial', 'ssh', 'troubleshoot', 'quality', 'tasks', 'performance', 'perfetto', 'ai-workspace'];
 const FILTER_KEYS = ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'domain', 'minLevel', 'pid'];
 const BUFFERS = ['main', 'system', 'radio', 'events', 'crash', 'kernel', 'app', 'core', 'init', 'kmsg'];
 const fail = () => { throw new Error(tr('工作集数据无效，原文件已保留。')); };
@@ -44,15 +44,21 @@ function normalizeContext(value) {
   shape(value, ['application', 'logs', 'ssh', 'serial']);
   return Object.fromEntries(Object.keys(emptyContext()).map(part => [part, normalizePart(part, value[part])]));
 }
+function stationLink(value) {
+  if (value === undefined) return {};
+  shape(value,['id','revision']);
+  if (!UUID.test(value.id) || !Number.isSafeInteger(value.revision) || value.revision<1) fail();
+  return {stationRef:{id:value.id,revision:value.revision}};
+}
 function normalizeWorkset(value) {
-  shape(value, ['id', 'name', 'deviceId', 'packageName', 'page', 'logs', 'ssh', 'serial', 'createdAt', 'updatedAt']);
+  shape(value, ['id', 'name', 'deviceId', 'packageName', 'page', 'logs', 'ssh', 'serial', 'createdAt', 'updatedAt'], ['stationRef']);
   if (!UUID.test(value.id) || !PAGES.includes(value.page)) fail();
   const name = text(value.name, 80, false).trim();
   for (const key of ['createdAt', 'updatedAt']) if (typeof value[key] !== 'string' || value[key].length > 40 || !Number.isFinite(Date.parse(value[key]))) fail();
   const result = { id: value.id, name, deviceId: device(value.deviceId), packageName: packageName(value.packageName), page: value.page,
     logs: normalizePart('logs', value.logs), ssh: normalizePart('ssh', value.ssh), serial: normalizePart('serial', value.serial), createdAt: value.createdAt, updatedAt: value.updatedAt };
   if (result.logs && result.logs.deviceId !== result.deviceId) fail();
-  return result;
+  return { ...result,...stationLink(value.stationRef) };
 }
 const emptyStore = () => ({ version: 1, items: [], context: emptyContext() });
 function normalizeStore(value) {
@@ -65,19 +71,19 @@ function normalizeStore(value) {
   return result;
 }
 function normalizeSave(value) {
-  shape(value, ['name', 'deviceId', 'packageName', 'page'], ['id']);
+  shape(value, ['name', 'deviceId', 'packageName', 'page'], ['id','stationRef']);
   if (!PAGES.includes(value.page) || value.id !== undefined && !UUID.test(value.id)) fail();
-  return { ...(value.id ? { id: value.id } : {}), name: text(value.name, 80, false).trim(), deviceId: device(value.deviceId), packageName: packageName(value.packageName), page: value.page };
+  return { ...stationLink(value.stationRef), ...(value.id ? { id: value.id } : {}), name: text(value.name, 80, false).trim(), deviceId: device(value.deviceId), packageName: packageName(value.packageName), page: value.page };
 }
 function normalizeUiWorkspace(value) {
   const legacy = value?.version === 1;
   shape(value, ['version', 'density', 'expandedDeviceIds', 'deviceQuery', 'scrollPositions', ...(legacy ? [] : ['lastPage'])]);
-  if (![1, 2].includes(value.version) || !['full', 'compact'].includes(value.density) || !Array.isArray(value.expandedDeviceIds) || value.expandedDeviceIds.length > 100) fail();
+  if (![1, 2].includes(value.version) || !['full', 'compact', 'smart'].includes(value.density) || !Array.isArray(value.expandedDeviceIds) || value.expandedDeviceIds.length > 100) fail();
   const expandedDeviceIds = Array.from(value.expandedDeviceIds, id => { if (!device(id)) fail(); return id; });
   if (new Set(expandedDeviceIds).size !== expandedDeviceIds.length) fail();
   shape(value.scrollPositions, [], [...PAGES, 'history', 'settings', 'member', 'artifacts', 'ai-tools']);
   for (const offset of Object.values(value.scrollPositions)) if (!Number.isFinite(offset) || offset < 0 || offset > 10000000) fail();
-  const pages = [...PAGES, 'history', 'settings', 'member', 'artifacts', 'ai-tools'];
+  const pages = [...PAGES, 'history', 'settings', 'member', 'artifacts', 'ai-tools', 'ide'];
   if (!legacy && !pages.includes(value.lastPage)) fail();
   return { version: 2, density: value.density, expandedDeviceIds, deviceQuery: text(value.deviceQuery, 300), scrollPositions: { ...value.scrollPositions }, lastPage: legacy ? 'devices' : value.lastPage };
 }

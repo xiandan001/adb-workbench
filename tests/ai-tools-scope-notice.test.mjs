@@ -9,6 +9,33 @@ import { tr, preloadLanguage } from '../src/shared/i18n.js';
 const message = '选择「应用于本应用」可切换卓控台的 AI 模型。「使用」会应用到当前所选的外部工具。';
 const source = readFileSync(new URL('../src/components/ai-tools/AiToolsWorkspace.jsx', import.meta.url), 'utf8');
 
+test('the AI tools header groups refresh and disable, and the closed view can enable the module again', () => {
+  const component = (code, name) => parse(code, { sourceType: 'module', plugins: ['jsx'] }).program.body
+    .find(node => node.type === 'FunctionDeclaration' && node.id.name === name);
+  const section = component(source, 'AiToolsWorkspace').body.body.find(node => node.type === 'ReturnStatement').argument;
+  const header = section.children.find(node => node.type === 'JSXElement');
+  const markup = source.slice(header.start, header.end);
+  assert.match(markup, /<h2[^>]*>.*AI 工具/);
+  assert.match(markup, /disabled=\{loading\} onClick=\{refresh\}/);
+  assert.match(markup, /onClick=\{onDisable\}[^>]*>.*关闭工具管理模块/);
+
+  const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /关闭工具管理模块/);
+  assert.match(app, /<AiToolsWorkspace[^>]+onDisable=\{toggleTools\}/);
+  assert.match(app, /onClick=\{toggleTools\}[^>]*>\s*\{tr\('启用工具管理模块'\)/);
+  const toggle = component(app, 'App').body.body.flatMap(node => node.declarations || [])
+    .find(node => node.id.name === 'toggleTools').init;
+  const storage = new Map([['account', 'retained']]);
+  const context = { useCallback: fn => fn, toolsEnabled: true, tr, showToast: message => { context.error = message; },
+    localStorage: { setItem: (key, value) => storage.set(key, value) }, setToolsEnabled: next => { context.toolsEnabled = next; } };
+  const click = () => runInNewContext(app.slice(toggle.start, toggle.end), context)();
+  click(); assert.equal(context.toolsEnabled, false); assert.equal(storage.get('ai.optional-tools'), 'off');
+  click(); assert.equal(context.toolsEnabled, true); assert.equal(storage.get('ai.optional-tools'), 'on');
+  context.localStorage.setItem = () => { throw new Error('read-only'); };
+  click(); assert.equal(context.toolsEnabled, true); assert.ok(context.error);
+  assert.equal(storage.get('account'), 'retained');
+});
+
 test('AI tools explains the app model action and the external tool action before all tabs', () => {
   const ast = parse(source, { sourceType: 'module', plugins: ['jsx'] });
   const workspace = ast.program.body.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'AiToolsWorkspace');

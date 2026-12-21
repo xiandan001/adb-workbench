@@ -41,11 +41,27 @@ test('the real layout hook applies and releases the document scope by the resolv
   assert.equal(document.values.get('data-workbench-theme'), 'graphite'); release(); assert.equal(document.values.has('data-workbench-theme'), false);
 });
 
+const luminance = hex => hex.match(/[a-f0-9]{2}/gi).map(value => parseInt(value, 16) / 255).map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+  .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+const contrast = (a, b) => { const left = luminance(a), right = luminance(b); return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05); };
+const color = (classes, prefix) => classes.match(new RegExp('(?:^| )' + prefix + '-\\[#([a-f0-9]{6})\\]', 'i'))?.[1];
+
+test('light color themes retain button contrast on both ends and in hover state', () => {
+  for (const key of ['cute', 'ocean', 'forest', 'sunset']) {
+    const theme = themes[key];
+    for (const [kind, classes] of Object.entries(theme.button)) {
+      assert.doesNotMatch(classes, /gradient/);
+      const text = color(classes, 'text') || (classes.includes('text-white') && 'ffffff');
+      const fill = color(classes, 'bg') || 'ffffff';
+      for (const bg of [fill, color(classes, 'hover:bg') || fill]) {
+        assert.ok(text && contrast(text, bg) >= 4.5, key + ' ' + kind);
+      }
+    }
+    assert.ok(contrast(color(theme.textMuted, 'text'), color(theme.header, 'bg')) >= 4.5, key);
+  }
+});
+
 test('graphite text and brand action colors have readable contrast without changing semantic colors', () => {
-  const luminance = hex => hex.match(/[a-f0-9]{2}/gi).map(value => parseInt(value, 16) / 255).map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-  const contrast = (a, b) => { const left = luminance(a), right = luminance(b); return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05); };
-  const color = (classes, prefix) => classes.match(new RegExp('(?:^| )' + prefix + '-\\[#([a-f0-9]{6})\\]', 'i'))?.[1];
   const theme = themes.graphite;
   assert.ok(contrast(color(theme.text, 'text'), color(theme.card, 'bg')) >= 4.5);
   assert.ok(contrast(color(theme.textMuted, 'text'), color(theme.card, 'bg')) >= 4.5);

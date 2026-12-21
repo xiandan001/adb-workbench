@@ -34,13 +34,6 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
       if (menuRef.current) menuRef.current.scrollTop = Math.max(0, index - 3) * ROW_HEIGHT;
     }
   }
-  const highlight = accent === 'cyan'
-    ? (isDark ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-400' : 'border-cyan-400 bg-cyan-50 text-cyan-700')
-    : (isDark ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300' : 'border-emerald-400 bg-emerald-50 text-emerald-700');
-  const selectedClass = accent === 'cyan'
-    ? (isDark ? 'bg-cyan-500/20 text-cyan-300' : 'bg-cyan-50 text-cyan-700')
-    : (isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-50 text-emerald-700');
-
   function openMenu() {
     if (disabled) return;
     const index = options.findIndex(option => option.value === value && !option.disabled);
@@ -156,16 +149,17 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
         disabled={disabled} onKeyDown={onKeyDown} onClick={() => expanded ? setOpen(false) : openMenu()}
         onBlur={event => { if (!menuRef.current?.contains(event.relatedTarget)) setOpen(false); }}
         title={selected?.label || placeholder}
-        className={`w-full min-w-0 flex items-center justify-between gap-2 rounded-lg border text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed ${compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-sm'} ${expanded ? highlight : isDark ? 'border-[#5F6368] hover:border-[#9AA0A6] bg-[#3E4145] text-[#E8EAED]' : 'border-slate-200 hover:border-slate-400 bg-slate-50 text-slate-700'}`}
+        data-dark={isDark} data-accent={accent}
+        className={compact?'wb-select-trigger wb-compact':'wb-select-trigger'}
       >
         <span className="min-w-0 truncate">{selected?.label || placeholder}</span>
-        <ChevronDown size={compact ? 12 : 14} className={`shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        <ChevronDown size={15} aria-hidden="true" />
       </button>
       {expanded && createPortal(
         <div ref={menuRef} id={listId} role="listbox" aria-labelledby={id}
           style={{ position: 'fixed', ...position, visibility: position ? 'visible' : 'hidden', overflowAnchor:'none' }}
           onScroll={windowed ? event => setFirst(windowStart(Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT), options.length)) : undefined}
-          className={`z-[240] overflow-y-auto overscroll-contain rounded-lg border py-1 shadow-2xl ${isDark ? 'bg-[#2D2F33] border-[#5F6368]' : 'bg-white border-slate-200'}`}
+          className="wb-select-menu" data-dark={isDark} data-accent={accent}
         >
           {!options.length && <p className={`px-3 py-3 text-xs leading-5 ${isDark ? 'text-[#BDC1C6]' : 'text-slate-500'}`}>{emptyText}</p>}
           {start > 0 && <div aria-hidden="true" style={{height:start * ROW_HEIGHT}} />}
@@ -176,14 +170,14 @@ export default function SelectMenu({ id, ariaLabel, value, options, onChange, is
               type="button" role="option" tabIndex={-1} aria-selected={option.value === value} disabled={option.disabled}
               onMouseDown={event => event.preventDefault()} onMouseEnter={() => { if (!option.disabled) setActiveValue(option.value); }}
               onClick={() => selectOption(option)} title={option.label}
-              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${option.value === value ? selectedClass : index === currentIndex ? (isDark ? 'bg-[#3E4145] text-[#E8EAED]' : 'bg-slate-100 text-slate-800') : isDark ? 'hover:bg-[#3E4145] text-[#E8EAED]' : 'hover:bg-slate-50 text-slate-700'}`}
+              data-active={index === currentIndex}
             >
               <span className={windowed ? 'min-w-0 flex-1 truncate' : 'min-w-0 flex-1 break-words'}>{option.label}</span>
               {option.value === value && <Check size={13} className="shrink-0" />}
             </button>;
           })}
           {end < options.length && <div aria-hidden="true" style={{height:(options.length-end) * ROW_HEIGHT}} />}
-        </div>, triggerRef.current?.closest('dialog[open]') || document.body
+        </div>, triggerRef.current?.closest('dialog[open], [popover]:popover-open') || triggerRef.current?.ownerDocument.body || document.body
       )}
     </div>
   );

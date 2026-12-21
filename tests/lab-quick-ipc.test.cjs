@@ -1,0 +1,63 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const ctx=require('../electron/lib/app-context.cjs');
+const lab=require('../electron/lib/lab-network.cjs');
+const quick=require('../electron/lib/lab-quick.cjs');
+const {createStationLeases}=require('../electron/lib/station-leases.cjs');
+
+test('production LAN IPC is local-window only, never auto-starts by default and does not expose key material',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lab-local-ipc-'));
+  const electron=require.resolve('electron'),old=require.cache[electron],oldWindow=ctx.getMainWindow();
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s).reverse(),decryptString:b=>b.reverse().toString()};
+  const network={addresses:()=>['127.0.0.1'],advertise:async()=>()=>{},discover:async()=>[]};
+  const f={},sender={mainFrame:f};
+  let handler;
+  const {createQuick}=quick;
+  const bind=()=>lab.register({handle:(channel,listener)=>{assert.equal(channel,'lab:control');handler=listener;}});
+  const invoke=async(action,payload)=>{
+    const result=await handler({sender,senderFrame:f},action,payload);
+    assert.doesNotMatch(JSON.stringify(result),/BEGIN |PRIVATE KEY|"tls"|"pairTag":"[^a-f0-9]/);
+    return result;
+  };
+  require.cache[electron]={loaded:true,exports:{app:{getPath:()=>root},safeStorage,dialog:{}}};
+  ctx.setMainWindow({webContents:sender,isDestroyed:()=>false});
+  t.mock.method(quick,'createQuick',options=>createQuick({...options,network,port:0,localName:'test-only'}));
+  const queue=createStationLeases({});
+  const station={id:'local1',name:'Desk 1',revision:1};
+  const client=createQuick({root:path.join(root,'client'),safeStorage,network,queue:()=>queue,automatic:false,
+    stations:async()=>[station],scripts:()=>[{scriptId:'smoke',name:'test',digest:'a'.repeat(64)}]});
+  t.after(async()=>{
+    client.close();lab.close();
+    if(old)require.cache[electron]=old;else delete require.cache[electron];
+    ctx.setMainWindow(oldWindow);
+    await fs.rm(root,{recursive:true,force:true});
+  });
+  bind();
+  assert.equal((await handler({sender,senderFrame:{}},'manage')).ok,false);
+  assert.equal((await invoke('state')).enabled,false);
+  assert.deepEqual(await fs.readdir(root),[]);
+  const hub=await invoke('manage');
+  assert.equal(hub.mode,'manager');
+  assert.equal((await invoke('enable')).ok,false);
+  await client.act('join',{address:hub.address,port:hub.port,code:hub.invite.code,stationId:station.id});
+  const check=await invoke('view');
+  assert.equal(client.view().match,check.pending.match);
+  assert.equal((await invoke('approve',{id:'wrong'})).ok,false);
+  assert.equal((await invoke('approve',{id:check.pending.id})).ok,true);
+  await client.act('reconnect');
+  const view=await invoke('view');
+  assert.equal(view.data.peers[0].online,true);
+  assert.equal((await invoke('autoResume',{enabled:true})).autoResume,true);
+  lab.close();
+  bind();
+  const next=await invoke('state');
+  assert.equal(next.mode,'manager');
+  assert.equal(next.data.peers[0].peerId,check.pending.peerId);
+  assert.equal((await invoke('disable')).enabled,false);
+  lab.close();
+  bind();
+  assert.equal((await invoke('state')).enabled,false);
+});

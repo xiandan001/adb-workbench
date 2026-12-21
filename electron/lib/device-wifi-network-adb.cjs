@@ -15,8 +15,11 @@ const IDENTITY = [
 async function readIdentity(adb, selector, id) {
   const reply = await adb([selector, id, 'shell', IDENTITY], { timeoutMs: 2200, maxBuffer: 4096, queue: false });
   if (!reply.ok) return {};
-  const boot = /^boot=([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\r?$/im.exec(reply.stdout)?.[1]?.toLowerCase();
-  const androidId = /^android=([a-f0-9]{16})\r?$/im.exec(reply.stdout)?.[1];
+  return parseIdentity(reply.stdout);
+}
+function parseIdentity(stdout) {
+  const boot = /^boot=([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\r?$/im.exec(stdout)?.[1]?.toLowerCase();
+  const androidId = /^android=([a-f0-9]{16})\r?$/im.exec(stdout)?.[1];
   return { ...deviceComparisonIdentity({ androidId }), ...(boot && !/^[0-]+$/.test(boot) && { boot }) };
 }
 
@@ -62,4 +65,4 @@ function wifiAdbVerifier(address, { source, listDevices = knownDevices, wifiAdap
   return { checkAddress, verify };
 }
 
-module.exports = { wifiAdbVerifier };
+module.exports = { wifiAdbVerifier, parseIdentity, IDENTITY };

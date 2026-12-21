@@ -58,6 +58,18 @@ inline LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp, 
 inline bool Attach(HWND window) {
   UINT border = 0;
   if (FAILED(DwmGetWindowAttribute(window, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, &border, sizeof(border)))) return false;
+  // Electron's external resize targets are part of the HWND, not the page.
+  // A region over the HWND makes those invisible margins opaque. Clipping to
+  // the client instead would also clip the left/right/bottom resize targets.
+  RECT bounds{}, client{};
+  if (!GetWindowRect(window, &bounds) || !GetClientRect(window, &client)) return false;
+  if (bounds.right - bounds.left > client.right - client.left ||
+      bounds.bottom - bounds.top > client.bottom - client.top) {
+    const DWM_WINDOW_CORNER_PREFERENCE preference = DWMWCP_ROUND;
+    return SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
+                                           &preference, sizeof(preference)));
+  }
+  // Only windows whose client fills the HWND need the explicit corner mask.
   if (!SetWindowSubclass(window, WindowProc, kSubclass, 0)) return false;
   Sync(window);
   return true;

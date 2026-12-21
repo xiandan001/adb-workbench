@@ -83,12 +83,12 @@ export default function IpControlTraffic({ theme, isDark, entries, omitted, view
     if (viewMode === 'transactions') setViewMode('raw');
   }
   return <section ref={container} className="ip-control-records serial-records min-w-0 space-y-2" aria-label={tr('收发记录')}>
-    <div className="serial-record-toolbar flex min-w-0 flex-wrap items-center gap-2">
-      <SerialRecordTabs label={tr('IP Control 记录视图')} viewMode={viewMode} wide={wide} responseCount={transactions.length} theme={theme} isDark={isDark}
+    <div className="serial-record-toolbar wb-actions">
+      <SerialRecordTabs label={tr('IP Control 记录视图')} viewMode={viewMode} wide={wide} responseCount={transactions.length} isDark={isDark}
         onViewMode={value => { setViewMode(value); setHighlighted(null); pendingRecord.current = null; }} />
       <span className={`ml-auto rounded-lg border border-slate-400/20 px-2.5 py-1.5 text-xs ${theme.textMuted}`}>HEX</span>
       {entries.length > 0 && extraActions}
-      <IpControlRecordControls view={view} disabled={!active || busy || !entries.length} theme={theme} isDark={isDark} onCleared={onCleared} showToast={showToast}
+      <IpControlRecordControls view={view} disabled={!active || busy || !entries.length} isDark={isDark} onCleared={onCleared} showToast={showToast}
         paused={Boolean(freezeCurrent)} onTogglePause={() => { pendingRecord.current = null; setHighlighted(null); setFrozen(freezeCurrent ? null : liveSnapshot); }} />
     </div>
     <div className="serial-record-panes" data-split={showRaw && showResponses}>

@@ -1,7 +1,7 @@
 const { Worker } = require('node:worker_threads');
 const path = require('node:path');
 const { getLocale, tr } = require('./localization.cjs');
-const queue = [], pending = new Set(); let active = null;
+const queue = [], pending = new Set(), admissions = new Map(); let active = null;
 const cancelled = () => Object.assign(new Error(tr('会话操作已取消；当前内容保持不变。')), { code: 'CANCELLED' });
 function advance() {
   if (active || !queue.length) return;
@@ -18,6 +18,19 @@ function advance() {
   worker.once('exit', code => { if (!job.done) job.finish(new Error(tr('会话处理进程意外结束，请重试。') + ` (${code})`)); });
 }
 function runSessionJob(operation, payload, { signal, maxBytes = 64 * 1024 * 1024 } = {}) {
+  if(admissions.size>=4)return Promise.reject(new Error(tr('会话操作队列已满，请等待当前操作完成。')));
+  const controller=new AbortController();
+  const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+  const completion=require('./workbench-resources.cjs').schedule(operation==='decode'?'interactive':'report',
+    current=>executeSessionJob(operation,payload,current,maxBytes),
+    {source:'logs',signal:combined,interruptible:true}).catch(failure=>{
+      if(failure.code==='CANCELLED')throw cancelled();
+      throw failure;
+    }).finally(()=>admissions.delete(controller));
+  admissions.set(controller,completion);
+  return completion;
+}
+function executeSessionJob(operation,payload,signal,maxBytes) {
   if (signal?.aborted) return Promise.reject(cancelled());
   if (queue.length + Number(Boolean(active)) >= 4) return Promise.reject(new Error(tr('会话操作队列已满，请等待当前操作完成。')));
   const completion = new Promise((resolve, reject) => {
@@ -29,6 +42,7 @@ function runSessionJob(operation, payload, { signal, maxBytes = 64 * 1024 * 1024
       Promise.resolve(termination).then(settle, settle);
     } };
     const abort = job.cancel = () => {
+      if(job.cancelRequested||job.done)return;
       job.cancelRequested = true;
       // ZIP owns a native child. Let its AbortSignal close the child and run cleanup before terminating its worker.
       if (job.operation === 'export' && job.worker && !job.done) job.worker.postMessage({ action: 'cancel' });
@@ -41,7 +55,8 @@ function runSessionJob(operation, payload, { signal, maxBytes = 64 * 1024 * 1024
   return completion;
 }
 async function cleanupSessionJobs() {
+  for(const controller of admissions.keys())controller.abort();
   for (const job of [active, ...queue].filter(Boolean)) job.cancel();
-  await Promise.allSettled([...pending]);
+  await Promise.allSettled([...admissions.values(),...pending]);
 }
 module.exports = { runSessionJob, cleanupSessionJobs };

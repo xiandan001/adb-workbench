@@ -94,6 +94,15 @@ async function readOwnedStepFile(root, file, extension, maxBytes, canTruncate = 
   }
 }
 
+async function hasTaskStepScreenshot(task,input) {
+  const step=findStep(task,input);
+  if (!step) return false;
+  const file=uniquelyOwnedEvidencePath(task,input,step.screenshotArtifact||step.artifact);
+  if (!file || /^[\\/]{2}/.test(file) || /^[\\/]{2}/.test(task.artifactDir)) return false;
+  const header=await readOwnedStepFile(task.artifactDir,file,'.png',PNG_HEADER.length,true);
+  return header?.buffer.equals(PNG_HEADER) === true;
+}
+
 async function readTaskStepEvidence(task, input) {
   const step = findStep(task, input);
   if (!step) return { screenshot: '', logText: '', logTruncated: false };
@@ -118,4 +127,4 @@ function taskEvidenceFileStem(prefix, deviceLabel, stamp) {
   return [prefix, deviceLabel, stamp, randomUUID()].filter(Boolean).join('-');
 }
 
-module.exports = { validTaskStepReference, readTaskStepEvidence, taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell };
+module.exports = { validTaskStepReference, readTaskStepEvidence, hasTaskStepScreenshot, taskStepLogIdentity, taskEvidenceFileStem, escapeTaskTableCell };

@@ -213,7 +213,9 @@ test('all five locales keep sidebar and center labels localized while changelog 
   assert.equal(declaration('.workbench-sidebar-label', 'overflow-wrap'), 'anywhere');
   assert.equal(declaration('.workbench-sidebar-item > svg', 'flex-shrink'), '0');
   const labels = [...side.matchAll(/\['[\w-]+',\s*\w+,\s*\(\) => tr\(['"]([^'"]+)['"]\)\]/g)].map(match => match[1]);
-  assert.equal(labels.length, 10);
+  assert.equal(labels.length, 12);
+  assert.ok(labels.includes('开发调试'));
+  assert.ok(labels.includes('工作台'));
   assert.ok(labels.includes('固件刷机'));
   await Promise.all(locales.map(preloadLanguage));
   for (const locale of locales) for (const label of [...labels, '质量', '任务', '产物', '工具管理', '展开侧栏', '折叠侧栏']) {

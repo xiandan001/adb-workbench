@@ -11,6 +11,32 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
+const digest = value=>crypto.createHash('sha256').update(canonicalJson(value)).digest('hex');
+
+function verifiedStation(station,proof) {
+  if (!station) return null;
+  const { template,targets }=station;
+  const context={stationId:station.id,revision:station.revision,protocol:template?.protocol,
+    ruleVersion:template?.ruleVersion,serial:targets?.serial?.actualConfig || null,ipMode:targets?.ip?.mode || '',
+    policy:template ? digest(template) : ''};
+  if (!station.board && !proof) return context;
+  if (!template || !station.board || !proof || proof.digest!==station.board.digest ||
+      typeof proof.firmware!=='string' || !/^[^\x00-\x1f\x7f]{1,128}$/.test(proof.firmware) || !proof.firmware.trim()) {
+    throw new Error(tr('请重新核对实物板号和固件版本。'));
+  }
+  return {...context,asset:station.board.digest,source:'board-label',verifiedAt:new Date().toISOString(),firmware:proof.firmware.trim()};
+}
+
+function comparisonContext(script,station) {
+  const steps=script.steps || [];
+  const protocol=steps.filter(s=>['rs232Query','ipControlQuery'].includes(s.type));
+  const protocolOnly=protocol.length>0 && steps.every(s=>s.type==='delay'||protocol.includes(s));
+  return {version:1,protocolOnly,planned:script.mode==='stress' ? script.loop?.count || null : null,
+    parameters:digest(protocol.map(s=>s.rs232Readback?.rows || [])),
+    rules:digest(protocol.map(s=>[s.rs232CommandId,s.rs232Command,s.ipCommandId,s.rs232Readback?.queryId,s.rs232Readback?.format])),
+    ...station};
+}
+
 function createRunComparisonIdentity(script, options = {}) {
   const content = {
     mode: script.mode || 'replay',
@@ -30,6 +56,7 @@ function createRunComparisonIdentity(script, options = {}) {
   return {
     ...(script.targetPlatform === 'harmony' ? { targetPlatform: 'harmony' } : {}),
     comparisonVersion: 1,
+    comparisonContext:comparisonContext(script,options.verifiedStation),
     ...(script.mode === 'stress' && { stressPolicyHash: crypto.createHash('sha256').update(canonicalJson({
       loop:script.loop, acceptance:script.acceptance, includePerformance:script.report?.includePerformance === true
     })).digest('hex') }),
@@ -73,6 +100,7 @@ function writeRunManifest(record, { rerunSnapshot } = {}) {
     scriptName: record.scriptName,
     ...(record.targetPlatform === 'harmony' ? { targetPlatform: 'harmony' } : {}),
     comparisonVersion: record.comparisonVersion,
+    ...(record.comparisonContext && {comparisonContext:record.comparisonContext}),
     scriptId: record.scriptId || '',
     scriptHash: record.scriptHash || '',
     ...(record.stressPolicyHash && {stressPolicyHash:record.stressPolicyHash}),
@@ -92,6 +120,8 @@ function writeRunManifest(record, { rerunSnapshot } = {}) {
     error: record.error || '',
     completedSteps: record.completedSteps || 0,
     failedSteps: record.failedSteps || 0,
+    unverifiedSteps:record.unverifiedSteps||0, cancelledSteps:record.cancelledSteps||0,
+    outcomes: require('./rs232-task-outcomes.mjs').outcomeCounts(record),
     totalSteps: record.totalSteps || 0,
     artifactDir: outputDir,
     runResultPath,
@@ -107,4 +137,4 @@ function writeRunManifest(record, { rerunSnapshot } = {}) {
   return manifest;
 }
 
-module.exports = { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity };
+module.exports = { writeRunManifest, createRunComparisonIdentity, deviceComparisonIdentity, verifiedStation };

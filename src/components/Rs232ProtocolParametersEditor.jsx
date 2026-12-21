@@ -9,7 +9,7 @@ const LABEL_LENGTH = 80;
 function ByteParameter({ parameter, theme, disabled, onChange }) {
   const { key, label, options } = parameter;
   const id = useId(), rows = useRef(null), addButton = useRef(null), pendingFocus = useRef(null);
-  const field = `w-full min-w-0 rounded-lg border px-2.5 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${theme.input}`;
+  const field = 'wb-field w-full min-w-0';
   const tokenColor = isDarkTheme(theme) ? 'text-emerald-300' : 'text-emerald-800';
   const optionGrid = 'grid grid-cols-[minmax(0,1fr)_minmax(3.25rem,22%)_2rem] items-center gap-2';
   const setOptions = next => onChange(key, { ...parameter, options: next });
@@ -59,7 +59,7 @@ function ByteParameter({ parameter, theme, disabled, onChange }) {
                   onChange={event => updateOption(index, { hex: event.target.value.toUpperCase() })}
                   className={`${field} px-1 text-center font-mono uppercase aria-[invalid=true]:border-red-500/70`} />
                 <button type="button" data-rs232-option-remove aria-label={tr('删除第 {0} 个选项', { 0: index + 1 })} disabled={disabled}
-                  onClick={() => remove(index)} className="grid size-8 place-items-center rounded-lg text-red-500 transition-colors hover:bg-red-500/10 focus-visible:outline-2 focus-visible:outline-red-500 disabled:opacity-40">
+                  onClick={() => remove(index)} className="wb-icon-btn wb-compact wb-danger">
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
               </div>
@@ -68,7 +68,7 @@ function ByteParameter({ parameter, theme, disabled, onChange }) {
         ) : <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('没有下拉选项时，将直接输入字节值。')}</p>}
         <button type="button" data-rs232-option-add ref={addButton} disabled={disabled || options.length >= MAX_OPTIONS} onClick={add}
           title={options.length >= MAX_OPTIONS ? tr('最多可添加 {0} 个选项。', { 0: MAX_OPTIONS }) : undefined}
-          className={`inline-flex w-fit items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:opacity-40 ${theme.button.secondary}`}>
+          className="wb-btn wb-compact w-fit">
           <Plus size={14} aria-hidden="true" />{tr('添加选项')}
         </button>
       </div>

@@ -5,11 +5,59 @@ const { tr } = require('./localization.cjs');
 const { sanitize } = require('./ai-workspace-evidence.cjs');
 const { parseAnalysis } = require('./ai-workspace-schema.cjs');
 const { normalizeSelection } = require('./ai-workspace-selection.cjs');
+const { materialInfo } = require('./ai-material-manifest.cjs');
 const { CHECK_IDS, normalizeDiagnostic } = require('./ai-workspace-diagnostics.cjs');
 const limits = require('./ai-workspace-limits.cjs');
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const fail = () => Object.assign(new Error(tr('报告无效、已损坏或超过本地保存限制。')), { code: 'AI_REPORT', safe: true });
 const clone = value => JSON.parse(JSON.stringify(value));
+
+// Keep earlier answers independently verifiable without copying a potentially
+// huge evidence payload for every question or reusing another turn's evidence.
+function conversationMessage(report) {
+  const { preview, result } = report;
+  const evidenceLines = preview.entries.map(entry => ({
+    id: entry.id, lineCount: materialInfo(entry)?.lines ?? entry.lineCount ?? (entry.text ? entry.text.split('\n').length : 0),
+  }));
+  const comparison = preview.comparison;
+  return { id: report.turnId || report.id, createdAt: report.createdAt, question: preview.question,
+    summary: result.summary, nextSteps: result.nextSteps, result, usage: report.usage ?? null, evidenceLines,
+    ...(comparison && { comparison: { comparable: comparison.comparable, pairs: comparison.pairs } }) };
+}
+
+function validUsage(usage) {
+  return usage == null || ([usage.inputTokens, usage.outputTokens].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1000000000)
+    && usage.totalTokens === usage.inputTokens + usage.outputTokens);
+}
+
+function validateConversation(messages) {
+  if (!Array.isArray(messages)) throw fail();
+  const ids = new Set();
+  for (const item of messages) {
+    if (!item || !UUID.test(item.id || '') || ids.has(item.id) || typeof item.createdAt !== 'string'
+      || item.createdAt.length > 40 || !Number.isFinite(Date.parse(item.createdAt))
+      || typeof item.question !== 'string' || item.question.length > 4000 || typeof item.summary !== 'string' || item.summary.length > 4000
+      || !Array.isArray(item.nextSteps) || item.nextSteps.length > 12 || item.nextSteps.some(step => typeof step !== 'string' || step.length > 1500)
+      || !validUsage(item.usage) || Object.keys(item).some(key => !['id', 'createdAt', 'question', 'summary', 'nextSteps',
+        'result', 'usage', 'evidenceLines', 'comparison'].includes(key))) throw fail();
+    ids.add(item.id);
+    if (!item.result) {
+      if (item.result !== undefined || item.evidenceLines || item.comparison) throw fail();
+      continue; // Earlier releases saved only summary and next steps.
+    }
+    const lines = item.evidenceLines;
+    if (!Array.isArray(lines) || !lines.length || lines.length > 32 || lines.some(row => !row || Object.keys(row).length !== 2
+      || !/^E[1-9]\d*$/.test(row.id) || !Number.isSafeInteger(row.lineCount) || row.lineCount < 0)) throw fail();
+    const evidence = new Set(lines.map(row => row.id));
+    const comparison = item.comparison;
+    if (evidence.size !== lines.length || (comparison && (Object.keys(comparison).length !== 2
+      || typeof comparison.comparable !== 'boolean' || !Array.isArray(comparison.pairs) || comparison.pairs.length > 256
+      || comparison.pairs.some(pair => !pair || Object.keys(pair).length !== 2 || !evidence.has(pair.beforeId) || !evidence.has(pair.afterId))))) throw fail();
+    const answer = parseAnalysis(JSON.stringify(item.result), lines, comparison);
+    if (answer.summary !== item.summary || JSON.stringify(answer.nextSteps) !== JSON.stringify(item.nextSteps)
+      || answer.verdict !== item.result.verdict) throw fail();
+  }
+}
 
 function validateReport(report) {
   const string = (value, max) => typeof value === 'string' && value.length <= max;
@@ -24,6 +72,9 @@ function validateReport(report) {
     || Buffer.byteLength(JSON.stringify(report)) > limits.reportBytes
     || Buffer.byteLength(JSON.stringify(report.preview)) > limits.evidenceBytes) throw fail();
   if (report.preview.context && (!string(report.preview.context.question, 4000) || !string(report.preview.context.summary, 4000))) throw fail();
+  if (report.conversation !== undefined) validateConversation(report.conversation);
+  if (report.conversationId !== undefined && (!string(report.conversationId, 36) || !UUID.test(report.conversationId))) throw fail();
+  if (report.parentTurnId !== undefined && (!UUID.test(report.parentTurnId) || report.conversation?.at(-1)?.id !== report.parentTurnId)) throw fail();
   const review = report.review === undefined ? undefined : require('./ai-workspace-store-async.cjs').normalizeReview(report.review);
   if (report.preview.context?.caseReview) require('./ai-workspace-store-async.cjs').normalizeReview(report.preview.context.caseReview);
   if (report.preview.context?.caseName !== undefined && !string(report.preview.context.caseName, 80)) throw fail();
@@ -35,9 +86,9 @@ function validateReport(report) {
   if (report.preview.deviceId !== undefined && (!string(report.preview.deviceId, 160) || !report.preview.deviceId
     || /[\u0000-\u001f\u007f]/.test(report.preview.deviceId)
     || report.preview.targetFingerprint && require('node:crypto').createHash('sha256').update(`device:${report.preview.deviceId}`).digest('hex').slice(0, 24) !== report.preview.targetFingerprint)) throw fail();
-  if (report.usage != null && (!integer(report.usage.inputTokens, 1000000000) || !integer(report.usage.outputTokens, 1000000000)
-    || report.usage.totalTokens !== report.usage.inputTokens + report.usage.outputTokens)) throw fail();
+  if (!validUsage(report.usage)) throw fail();
   const ids = new Set();
+  const citationEntries = [];
   for (const entry of report.preview.entries) {
     if (!entry || typeof entry.id !== 'string' || !/^E[1-9]\d*$/.test(entry.id) || ids.has(entry.id)
       || typeof entry.text !== 'string' || Buffer.byteLength(entry.text) > limits.sourceBytes
@@ -62,7 +113,15 @@ function validateReport(report) {
     if (entry.numbered && lineCount && entry.text.split('\n').some((line, i) => !line.startsWith(`[L${i + 1}] `))) throw fail();
     for (const field of ['originalLineCount', 'selectedLineCount', 'retainedLineCount']) if (entry[field] !== undefined && !integer(entry[field])) throw fail();
     if (entry.retainedLineCount !== undefined && entry.retainedLineCount !== lineCount) throw fail();
-    if (entry.originalLineCount !== undefined && entry.originalLineCount < lineCount) throw fail();
+    // A long single line can occupy many manifest rows; conversely thousands
+    // of numbered evidence lines may share a single manifest range.
+    let manifest;
+    try { manifest = materialInfo(entry); } catch { throw fail(); }
+    const evidenceLines = manifest?.lines ?? lineCount;
+    if (entry.originalLineCount !== undefined && entry.originalLineCount < evidenceLines) throw fail();
+    if (manifest && (!entry.numbered || entry.selectedLineCount < evidenceLines ||
+      entry.selectedLineCount > entry.originalLineCount || lineCount !== 1 + Math.ceil(manifest.parts / Math.ceil(manifest.parts / 256)))) throw fail();
+    citationEntries.push({ id: entry.id, lineCount: evidenceLines });
     if (entry.windowInfo && (!integer(entry.windowInfo.originalRecords) || !integer(entry.windowInfo.retainedRecords)
       || entry.windowInfo.originalRecords < entry.windowInfo.retainedRecords || !integer(entry.windowInfo.byteLimit, entry.source === 'ip-control' ? limits.sourceBytes : limits.logcatBufferBytes))) throw fail();
     if (entry.originalLineNumbers !== undefined && (!Array.isArray(entry.originalLineNumbers)
@@ -86,7 +145,7 @@ function validateReport(report) {
     const before = report.preview.entries.find(entry => entry.id === pair.beforeId), after = report.preview.entries.find(entry => entry.id === pair.afterId);
     if (!before.evidenceKind || before.evidenceKind !== after.evidenceKind || !before.targetKey || before.targetKey !== after.targetKey) throw fail();
   }
-  return { ...clone(report), ...(review ? { review } : {}), result: parseAnalysis(JSON.stringify(report.result), report.preview.entries, comparison) };
+  return { ...clone(report), ...(review ? { review } : {}), result: parseAnalysis(JSON.stringify(report.result), citationEntries, comparison) };
 }
 
 function atomicWrite(filename, content, io = fs) {
@@ -208,4 +267,4 @@ function reportText(report) {
   return sections.join('\n\n') + '\n';
 }
 
-module.exports = { createReportHistory, validateReport, reportText, atomicWrite, UUID };
+module.exports = { createReportHistory, validateReport, conversationMessage, reportText, atomicWrite, UUID };

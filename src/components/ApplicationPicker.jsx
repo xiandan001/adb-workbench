@@ -88,19 +88,19 @@ export default function ApplicationPicker({ device, value = '', onChange, theme,
   return <div className="min-w-0">
     <button ref={trigger} type="button" disabled={disabled || !key} aria-label={title} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={() => open ? close(false) : show()} onKeyDown={event => { if (['ArrowDown', 'Enter', ' '].includes(event.key) && !open) { event.preventDefault(); show(); } }}
-      title={triggerText} className={`flex min-h-10 w-full min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-45 ${theme.input}`}>
+      title={triggerText} className="wb-select-trigger" data-dark={dark}>
       <span className="min-w-0 truncate">{triggerText}</span><ChevronDown size={14} className="shrink-0" />
     </button>
     {stored.error && <p role="status" className="mt-1 text-xs text-amber-600">{tr(stored.error)}</p>}
     {open && portalHost && createPortal(<div ref={popup} id={id} role="dialog" aria-label={title} onKeyDown={keyboard} style={{ position: 'fixed', ...position, visibility: position ? 'visible' : 'hidden' }}
       onBlur={event => { if (event.relatedTarget && !popup.current?.contains(event.relatedTarget) && !trigger.current?.contains(event.relatedTarget)) close(false); }}
-      className={`z-[245] flex flex-col overflow-hidden rounded-xl border shadow-2xl ${dark ? 'border-slate-600 bg-[#202124] text-slate-100' : 'border-slate-200 bg-white text-slate-800'}`}>
+      className="wb-select-popup z-[245] flex flex-col overflow-hidden" data-dark={dark}>
       <div className="flex shrink-0 items-center gap-2 border-b border-slate-400/15 p-2"><Search size={15} className="shrink-0" /><input ref={search} role="combobox" aria-label={tr('搜索应用名称或包名')} aria-autocomplete="list" aria-expanded="true" aria-controls={`${id}-options`} aria-activedescendant={filtered[current.active] ? `${id}-option-${current.active}` : undefined}
         value={current.query} onChange={event => change({ query: event.target.value.slice(0, 256), active: 0 })} placeholder={tr('搜索应用名称或包名')} className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm outline-none" />
-        <button type="button" disabled={current.loading || device.status !== 'device'} onClick={() => load(true)} aria-label={tr('重新读取应用列表')} className="rounded-lg p-2 hover:bg-slate-500/10 disabled:opacity-40">{current.loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}</button></div>
-      <div id={`${id}-options`} role="listbox" aria-label={title} className="min-h-0 flex-1 overflow-y-auto py-1">
+        <button type="button" disabled={current.loading || device.status !== 'device'} onClick={() => load(true)} aria-label={tr('重新读取应用列表')} className="wb-icon-btn wb-compact wb-ghost">{current.loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}</button></div>
+      <div id={`${id}-options`} role="listbox" aria-label={title} className="wb-select-list min-h-0 flex-1 overflow-y-auto py-1">
         {allowEmpty && <button type="button" role="option" aria-selected={emptyOption?.selected ?? !value} onClick={() => select('', emptyOption?.onSelect)} className="block w-full px-3 py-2 text-left text-xs hover:bg-slate-500/10">{emptyOption?.label || tr('不指定应用')}</button>}
-        {filtered.map((item, index) => <button key={item.packageName} id={`${id}-option-${index}`} type="button" role="option" tabIndex={-1} aria-selected={value === item.packageName} onMouseEnter={() => change({ active: index })} onClick={() => select(item.packageName)} title={item.packageName}
+        {filtered.map((item, index) => <button key={item.packageName} id={`${id}-option-${index}`} type="button" role="option" data-active={current.active===index} tabIndex={-1} aria-selected={value === item.packageName} onMouseEnter={() => change({ active: index })} onClick={() => select(item.packageName)} title={item.packageName}
           className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs ${current.active === index ? 'bg-emerald-500/10' : 'hover:bg-slate-500/10'}`}><span className="min-w-0 flex-1"><span className="block truncate">{item.label}{recent.includes(item.packageName) && <span className={`ml-2 text-[10px] ${muted}`}>{tr('最近')}</span>}</span>{item.label !== item.packageName && <span className={`mt-0.5 block break-all text-[11px] ${muted}`}>{item.packageName}</span>}</span>{value === item.packageName && <Check size={14} className="shrink-0 text-emerald-500" />}</button>)}
         {!filtered.length && <p role="status" className={`px-3 py-4 text-xs ${muted}`}>{current.loading ? tr('正在读取应用…') : tr('没有匹配的应用，可手动输入包名。')}</p>}
       </div>

@@ -18,7 +18,7 @@ test('the actual budget worker entry measures a 20 MiB material off-thread and r
     worker.once('message', value => { clearTimeout(deadline); resolve(value); }); worker.once('error', reject);
     worker.postMessage({ requestId: 1, caseId: 'case', revision: 1, text, question: 'Test', unknownSources: 2 });
   });
-  clearInterval(timer); assert.equal(result.status, 'over-limit'); assert.equal(result.complete, false); assert.ok(result.minimumBytes > text.length);
+  clearInterval(timer); assert.equal(result.status, 'ready'); assert.equal(result.complete, false); assert.ok(result.minimumBytes > text.length);
   assert.ok(JSON.stringify(result).length < 512); assert.ok(ticks > 2); assert.ok(gap < 1000);
   t.diagnostic(`Native Node-hosted actual worker: ${Math.round(performance.now() - start)}ms, ${ticks} Main heartbeats, maximum gap ${Math.round(gap)}ms. Browser/final-ASAR validation is a separate gate.`);
 });
@@ -39,6 +39,6 @@ test('actual worker messages after a slow question edit contain cached numeric b
   const run = revision => new Promise((resolve, reject) => { const timeout = setTimeout(() => reject(Error('Real budget queue timeout')), 10000); reply = summary => { clearTimeout(timeout); resolve(summary); };
     queue.schedule({ caseId: 'case', revision, text, question: `Question ${revision}`, unknownSources: 1 }); });
   const first = await run(1), second = await run(2);
-  assert.equal(first.status, 'over-limit'); assert.equal(second.minimumBytes, first.minimumBytes);
+  assert.equal(first.status, 'ready'); assert.equal(second.minimumBytes, first.minimumBytes);
   assert.deepEqual(posted.map(value => value.hasText), [true, false]); assert.equal(posted[0].textUnits, 20971520); assert.equal(posted[1].knownTextBytes, first.textBytes);
 });

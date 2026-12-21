@@ -4,7 +4,8 @@ import { createPortal } from 'react-dom';
 import { ArrowLeftRight, Copy, Download, X } from 'lucide-react';
 import { isDarkTheme } from '../shared/theme';
 import { getTaskStatusLabel } from '../shared/taskCenterWorkspace';
-import { compareTaskRuns, recommendTaskComparison, taskComparisonSummary } from '../shared/taskRunComparison';
+import { compareTaskRuns, baselineSelection, taskComparisonSummary } from '../shared/taskRunComparison';
+import TaskBaselineHint from './TaskBaselineHint.jsx';
 import { exportTaskComparison } from '../shared/taskResultDelivery.js';
 import SelectMenu from './SelectMenu';
 import TaskStressTools from './TaskStressTools';
@@ -29,14 +30,21 @@ export default function TaskRunComparisonDialog({ history, theme, onClose, onOpe
   const locale = useLocale();
   const dialogRef = useRef(null);
   const isDark = isDarkTheme(theme);
-  const [beforeId, setBeforeId] = useState(() => initialBeforeId || recommendTaskComparison(history, initialAfterId).beforeId);
-  const [afterId, setAfterId] = useState(() => recommendTaskComparison(history, initialAfterId).afterId);
+  const [manual, setBeforeId] = useState(initialBeforeId || null);
+  const [afterId, setAfterId] = useState(() => initialAfterId || history[0]?.id || '');
+  const [firmwareOnly,setFirmwareOnly] = useState(false);
+  const selection=useMemo(()=>{void locale;return baselineSelection(history,afterId,{tr,firmwareOnly});},[history,afterId,locale,firmwareOnly]);
+  const beforeId=manual || selection.beforeId;
   const [changesOnly, setChangesOnly] = useState(true);
   const [deliveryBusy, setDeliveryBusy] = useState(''), [delivery, setDelivery] = useState(null);
   const base = useTaskHistoryDetail(history.find(run => run.id === beforeId));
   const latest = useTaskHistoryDetail(history.find(run => run.id === afterId));
   const before = base.task, after = latest.task;
-  const comparison = useMemo(() => { void locale; return compareTaskRuns(before, after); }, [before, after, locale]);
+  const comparison = useMemo(() => {
+    void locale;
+    const issues=selection.candidates.find(item=>item.id===beforeId)?.issues;
+    return issues?.length ? {comparable:false,reason:issues.join(' · '),steps:[]} : compareTaskRuns(before, after);
+  }, [before, after, locale, selection, beforeId]);
   const options = history.map(run => ({ value: run.id, label: runLabel(run) }));
   const visibleSteps = comparison.steps.filter(step => !changesOnly || step.change !== 'unchanged');
   const panel = isDark ? 'bg-[#202124] text-[#E8EAED] border-[#3E4145]' : 'bg-white text-slate-800 border-slate-200';
@@ -75,20 +83,31 @@ export default function TaskRunComparisonDialog({ history, theme, onClose, onOpe
         <div className="space-y-4 overflow-auto p-5">
           <fieldset disabled={Boolean(deliveryBusy)} className="grid min-w-0 items-end gap-3 md:grid-cols-[1fr_auto_1fr]">
             <div className="min-w-0"><label htmlFor="compare-before" className={`mb-2 block text-xs ${muted}`}>{tr("基准运行")}</label><SelectMenu id="compare-before" value={beforeId} options={options} onChange={setBeforeId} disabled={Boolean(deliveryBusy)} isDark={isDark} placeholder={tr("选择基准运行")} /></div>
-            <button type="button" onClick={() => { setBeforeId(afterId); setAfterId(beforeId); }} aria-label={tr("交换基准和本次运行")} className={`justify-self-center rounded-lg border p-2.5 ${theme.button.secondary}`}><ArrowLeftRight size={17} /></button>
-            <div className="min-w-0"><label htmlFor="compare-after" className={`mb-2 block text-xs ${muted}`}>{tr("本次运行")}</label><SelectMenu id="compare-after" value={afterId} options={options} onChange={id => { setAfterId(id); setBeforeId(recommendTaskComparison(history, id).beforeId); }} disabled={Boolean(deliveryBusy)} isDark={isDark} placeholder={tr("选择本次运行")} /></div>
+            <button type="button" disabled={!beforeId} onClick={() => { setBeforeId(afterId); setAfterId(beforeId); }} aria-label={tr("交换基准和本次运行")} className={`justify-self-center rounded-lg border p-2.5 ${theme.button.secondary}`}><ArrowLeftRight size={17} /></button>
+            <div className="min-w-0"><label htmlFor="compare-after" className={`mb-2 block text-xs ${muted}`}>{tr("本次运行")}</label><SelectMenu id="compare-after" value={afterId} options={options} onChange={id => { setAfterId(id); setBeforeId(null); setFirmwareOnly(false); }} disabled={Boolean(deliveryBusy)} isDark={isDark} placeholder={tr("选择本次运行")} /></div>
           </fieldset>
+          <TaskBaselineHint selection={selection} selected={beforeId} firmwareOnly={firmwareOnly} disabled={Boolean(deliveryBusy)}
+            onChange={after?.mode==='stress' ? value=>{setFirmwareOnly(value);setBeforeId(null);} : undefined}/>
           {before?.mode === 'stress' && after?.mode === 'stress' && before.id !== after.id
-            ? <TaskStressTools key={before.id+':'+after.id} record={after} fixedBase={before.id} theme={theme} />
+            ? <TaskStressTools key={before.id+':'+after.id+':'+firmwareOnly} record={after} fixedBase={before.id} fixedFirmwareOnly={firmwareOnly} theme={theme} />
             : <>
           <div className="flex flex-wrap gap-2"><button type="button" disabled={!comparison.comparable || Boolean(deliveryBusy)} onClick={() => deliver('copy')} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-40 ${theme.button.secondary}`}><Copy size={14} />{tr('复制对比摘要')}</button><button type="button" disabled={!comparison.comparable || Boolean(deliveryBusy)} onClick={() => deliver('export')} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-40 ${theme.button.secondary}`}><Download size={14} />{deliveryBusy === 'export' ? tr('正在导出…') : tr('导出对比证据')}</button></div>
           {delivery && <div role={delivery.error ? 'alert' : 'status'} className={`rounded-lg border border-current/10 p-3 text-sm ${delivery.error ? 'text-red-500' : 'text-emerald-500'}`}><p>{delivery.error || delivery.message}</p>{delivery.path && <button type="button" onClick={() => onOpenPath(delivery.path)} className="mt-2 hover:underline">{tr('打开已导出的证据包')}</button>}</div>}
-          {after?.parentTaskId && <p className={`text-xs ${muted}`}>{tr('已优先选择本次复跑的原运行；比较只读取已有结果，不会执行任务。')}</p>}
           {base.loading || latest.loading ? <p role="status" className={muted}>{tr('加载中…')}</p>
             : base.error || latest.error ? <p role="alert">{tr('运行记录不存在或已移除。')} <button type="button" className="underline" onClick={() => {
               if (base.error) base.retry(); if (latest.error) latest.retry();
             }}>{tr('重试')}</button></p>
-            : !comparison.comparable ? <p role="status" className={`rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>{comparison.reason}</p> : (
+            : !comparison.comparable ? <>
+              <p role="status" className={`rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>{comparison.reason}</p>
+              {before && after && before.id!==after.id && <div className="grid gap-3 sm:grid-cols-2">
+                {[before,after].map(run=><div className="rounded-xl border border-current/10 p-3 text-sm" key={run.id}>
+                  <strong className="break-all">{runLabel(run)}</strong>
+                  {run.deviceRuns?.map(target=><p key={target.deviceId} className="mt-1 break-all text-xs">
+                    {target.deviceId} · {getTaskStatusLabel(target.status || run.status)}
+                  </p>)}
+                </div>)}
+              </div>}
+            </> : (
             <>
               <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-current/10 p-3 text-sm">
                 <span className="text-red-500">{tr("新增失败 {0}", { 0: comparison.newFailures })}</span><span className="text-emerald-500">{tr("恢复 {0}", { 0: comparison.recovered })}</span>

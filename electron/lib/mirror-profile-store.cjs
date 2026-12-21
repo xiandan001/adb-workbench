@@ -41,7 +41,7 @@ function normalizeMirrorProfiles(value) {
     const identity = normalizeIdentity(item.identity), id = profileIdentityKey(identity), settings = safeMirrorSettings(item.settings), globalSettings = safeMirrorSettings(item.globalSettings);
     if (item.id !== id || seen.has(id) || !fields(item.settings, ['bitrate', 'maxSize', 'audioMode']) || Object.keys(item.settings).some(key => settings[key] !== item.settings[key])
       || !fields(item.globalSettings, ['bitrate', 'maxSize', 'audioMode']) || Object.keys(item.globalSettings).some(key => globalSettings[key] !== item.globalSettings[key])
-      || !Number.isSafeInteger(item.verifiedAt) || item.verifiedAt < 0 || !['user-confirmed', 'decoded-frame'].includes(item.verification)
+      || !Number.isSafeInteger(item.verifiedAt) || item.verifiedAt < 0 || !['user-confirmed', 'decoded-frame', 'stable-texture'].includes(item.verification)
       || typeof item.toolVersion !== 'string' || !/^(?:\d{1,5}(?:\.\d{1,5}){1,3})?$/.test(item.toolVersion)) throw invalid();
     seen.add(id); return { id, identity, settings, globalSettings, verifiedAt: item.verifiedAt, verification: item.verification, toolVersion: item.toolVersion };
   });

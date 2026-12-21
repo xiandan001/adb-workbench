@@ -21,11 +21,13 @@ function automaticLogKind(text, harmony) {
 }
 
 function openAutomaticLogs(deviceId, handlers, deviceRef, { spawnAdb = require('./adb-runtime.cjs').spawnAdb,
-  spawnHiLog = require('./harmony-log.cjs').spawnHiLog } = {}) {
+  spawnHiLog = require('./harmony-log.cjs').spawnHiLog, triggerOnly = false } = {}) {
   const harmony = isHarmonyDevice(deviceId);
   // The existing read-only commands tail one old line; that initial copy cannot trigger a new incident.
   const child = harmony ? spawnHiLog(deviceId, { maxLines: 1, deviceRef })
-    : spawnAdb(['-s', deviceId, 'logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-v', 'threadtime', '-T', '1']);
+    : spawnAdb(['-s', deviceId, 'logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-v', 'threadtime', '-T', '1',
+      ...(triggerOnly?['am_anr:I','am_crash:I','ActivityManager:E','AndroidRuntime:E','libc:F','Choreographer:I','*:S']:[])],
+      deviceRef?{deviceRef}:{});
   const decoder = new StringDecoder('utf8');
   let pending = '', dropping = false, tail = true, stopped = false;
   function consume(line) {

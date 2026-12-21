@@ -33,13 +33,20 @@ function createMirrorSessionState({ now = Date.now, id = randomUUID, notify = ()
       ...(diagnostic.exitCode !== undefined ? { exitCode: diagnostic.exitCode } : {}) });
     change(row, patch); return true;
   }
+  function beginFallback(ticket, fromAttempt, { useGlobal = false, withoutAudio = true } = {}) {
+    const row = current(ticket);
+    if (!row || row.transport !== 'adb' || fromAttempt !== 1 || row.attemptNumber !== fromAttempt) return false;
+    if (useGlobal && !row.profileUsed) return false;
+    const textureOnly = row.phase === 'running' && row.readiness === 'texture' && !row.pictureConfirmed;
+    if (row.phase !== 'starting' && !textureOnly && !(useGlobal && row.phase === 'unconfirmed')) return false;
+    change(row, { attemptNumber: 2, phase: 'starting', readiness: 'none', pictureConfirmed: false,
+      reason: withoutAudio ? 'AUDIO_CAPTURE' : 'NONE', audioMode: withoutAudio ? 'disabled' : 'default',
+      ...(useGlobal ? { profileUsed: false, globalFallback: true } : {}) });
+    return true;
+  }
   return { begin, observe, current: ticket => view(current(ticket)), get: deviceId => view(sessions.get(deviceId)), active: ticket => ACTIVE.has(current(ticket)?.phase),
     snapshot: () => ({ sessions: [...sessions.values()].map(view) }), setNotify(value) { listener = value || (() => {}); },
-    beginAudioFallback(ticket, fromAttempt) {
-      const row = current(ticket);
-      if (!row || row.transport !== 'adb' || row.phase !== 'starting' || fromAttempt !== 1 || row.attemptNumber !== fromAttempt) return false;
-      change(row, { attemptNumber: 2, phase: 'starting', reason: 'AUDIO_CAPTURE', audioMode: 'disabled', readiness: 'none', pictureConfirmed: false }); return true;
-    },
+    beginFallback, beginAudioFallback: (ticket, attempt) => beginFallback(ticket, attempt),
     confirm(ticket, readiness = 'user-confirmed') { const row = current(ticket); if (!row || !['running', 'unconfirmed'].includes(row.phase)) return false; change(row, { phase: 'running', pictureConfirmed: true, readiness }); return true; },
     update(ticket, patch) { const row = current(ticket); return row ? change(row, patch) : null; },
     fail(ticket, reason = 'UNKNOWN') { const row = current(ticket); return row && ACTIVE.has(row.phase) ? change(row, { phase: 'failed', endedAt: now(), reason }) : null; } };

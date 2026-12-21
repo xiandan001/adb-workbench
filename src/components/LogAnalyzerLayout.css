@@ -1,3 +1,28 @@
+.log-toolbar-search {
+  display: flex;
+  flex: 1 1 20rem;
+  min-width: min(16rem, 100%);
+  min-height: var(--control-height);
+  align-items: center;
+  gap: var(--control-gap);
+  padding: 2px 3px 2px var(--control-padding);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--control-field);
+  color: var(--control-text);
+}
+
+.log-toolbar-search:focus-within {
+  border-color: var(--control-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-accent) 14%, transparent);
+}
+
+button.wb-btn.log-toolbar-accent {
+  color: var(--control-accent);
+  background-color: var(--control-tint);
+  border-color: color-mix(in srgb, currentColor 36%, transparent);
+}
+
 .log-workbench-columns {
   flex-shrink: 0;
   overflow: hidden;

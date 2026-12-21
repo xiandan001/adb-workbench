@@ -12,8 +12,14 @@ export default function useWorkbenchSearch(open) {
     let current = true;
     const api = window.electronAPI;
     const readers = [
+      ...['rk','mtk'].map(p=>[p,api?.firmwareLibrary&&(()=>api.firmwareLibrary(p,{action:'list'})),value=>value.items]),
       ['artifacts', api?.artifactsList, value => value.items],
-      ['reports', api?.aiWorkspaceHistoryList, value => value.items],
+      ['reports', api?.aiWorkspaceHistoryList, value => [...(value.recent || []), ...(value.items || [])]],
+      ['traces', api?.perfTrace && (() => api.perfTrace({ action: 'list' })), value => value.result],
+      ['profiles', api?.sshSnapshot, value => value.snapshot?.profiles || value.profiles],
+      ['worksets', api?.worksetList, value => value.items],
+      ['sessions', api?.reproductionList, value => value.sessions || value.items],
+      ['issues', window.indexedDB && (async () => ({ok:true, items:await (await import('../shared/deskBook.js')).issues()})), value => value.items],
       ['cases', api?.aiWorkspaceCasebookList && (() => api.aiWorkspaceCasebookList({})), value => value.items],
       ['tasks', api?.taskActivityState ?? api?.taskState, value => [...(value.activeTasks || []), ...(value.history || [])]],
     ].filter(([, read]) => typeof read === 'function');

@@ -5,14 +5,22 @@ const { isHarmonyDevice } = require('./device-platform.cjs');
 
 const LOG_LIMIT_BYTES = 100 * 1024 * 1024;
 
-async function startRecordingLog({ deviceId, videoPath, onState = () => {} }, {
+async function startRecordingLog({ deviceId, videoPath, onState = () => {}, onChunk, deviceRef, isCurrent, recheck, resumeBytes }, {
   spawnAdb = require('./adb-runtime.cjs').spawnAdb, spawnHiLog = require('./harmony-log.cjs').spawnHiLog, maxBytes = LOG_LIMIT_BYTES
 } = {}) {
   if (!deviceId || !path.isAbsolute(videoPath) || !/\.(?:mp4|webm)$/i.test(videoPath)) throw new Error(tr("录屏日志参数无效"));
   const file = videoPath.replace(/\.(?:mp4|webm)$/i, '.log');
-  const handle = await fs.promises.open(file, 'wx', 0o600);
-  const writer = handle.createWriteStream({ autoClose: true });
-  const result = { path: file, bytes: 0, truncated: false, error: '' };
+  const resume = Number.isSafeInteger(resumeBytes) && resumeBytes >= 0;
+  const handle = await fs.promises.open(file, resume ? 'r+' : 'wx', 0o600);
+  if (resume) {
+    try {
+      const stat = await handle.stat(), pathStat = await fs.promises.lstat(file);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size !== resumeBytes || stat.ino !== pathStat.ino ||
+          stat.dev !== pathStat.dev || pathStat.isSymbolicLink()) throw Error(tr('复现会话记录无效或不可读取，原文件已保留。'));
+    } catch (error) { await handle.close(); throw error; }
+  }
+  const writer = handle.createWriteStream({ autoClose: true, ...(resume && {start:resumeBytes}) });
+  const result = { path: file, bytes: resume ? resumeBytes : 0, truncated: false, error: '' };
   const notify = () => { try { onState({ ...result }); } catch { /* Recording state reporting must not crash the stream. */ } };
   let child;
   let stopping = false;
@@ -26,16 +34,19 @@ async function startRecordingLog({ deviceId, videoPath, onState = () => {} }, {
   const fail = error => { result.error = error.message; notify(); if (!writer.destroyed) writer.end(); };
   try {
     // This stream is independent of AI Log Analyzer and never clears device log buffers.
-    child = isHarmonyDevice(deviceId) ? spawnHiLog(deviceId, { maxLines: 1 }) : spawnAdb(['-s', deviceId, 'logcat', '-v', 'threadtime', '-T', '1']);
+    const binding = deviceRef ? { deviceRef } : {};
+    child = isHarmonyDevice(deviceId) ? spawnHiLog(deviceId, { maxLines: 1, ...binding }) : spawnAdb(['-s', deviceId, 'logcat', '-v', 'threadtime', '-T', '1'], binding);
     child.on('error', fail);
     let diagnostic = '';
     child.stderr.on('data', data => { diagnostic = (diagnostic + data.toString()).slice(-2000); });
-    child.stdout.on('data', data => {
+    let suspended, detached=false;
+    const write = data => {
       if (writer.destroyed || writer.writableEnded) return;
       const remaining = maxBytes - result.bytes;
       const piece = data.subarray(0, Math.max(0, remaining));
       if (piece.length) {
         result.bytes += piece.length;
+        onChunk?.(piece);
         if (!writer.write(piece)) { child.stdout.pause(); writer.once('drain', () => child.stdout.resume()); }
       }
       if (data.length > remaining && !result.truncated) {
@@ -43,8 +54,26 @@ async function startRecordingLog({ deviceId, videoPath, onState = () => {} }, {
         notify();
         child.kill();
       }
-    });
-    child.on('close', code => {
+    };
+    const append=data=>{
+      if(detached)return;
+      if(!isCurrent||isCurrent())return write(data);
+      if(!recheck)return;
+      // Keep at most the current chunk. Pipe backpressure bounds the rest
+      // until the exact same connection has been confirmed again.
+      child.stdout.pause();
+      suspended=recheck().then(ok=>{
+        if(ok&&isCurrent())write(data);
+        else detached=true;
+      }).catch(fail).finally(()=>{
+        suspended=null;
+        if(!writer.writableNeedDrain)child.stdout.resume();
+      });
+    };
+    if (resume) append(Buffer.from('\n--- DEVICE CONNECTION GAP ---\n'));
+    child.stdout.on('data', append);
+    child.on('close', async code => {
+      if(suspended)await suspended;
       if (!stopping && !result.truncated) {
         result.error ||= diagnostic.trim() || (code ? tr("日志采集已退出（{0}）", { 0: code }) : tr("日志采集提前结束"));
         notify();

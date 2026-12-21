@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Star, Trash2, X } from 'lucide-react';
 import { inlinePlacement } from '../../shared/sshInlineCompletion';
+import { isDarkTheme } from '../../shared/theme.js';
 
 const ROW_HEIGHT = 30;
 const WINDOW_ROWS = 22; // The entire popover is at most 280px tall, plus overscan.
@@ -24,7 +25,7 @@ export default function SshHistoryPanel({ anchorRef, history, busy, error, theme
     setFirst(0);
   };
   const search = useRef(null);
-  const button = `rounded px-2 py-1 text-[10px] disabled:opacity-40 ${theme.button.secondary}`;
+  const button = 'wb-btn wb-compact';
   useLayoutEffect(() => {
     const place = event => {
       if (event?.type === 'scroll' && !event.target.contains?.(anchorRef.current)) return;
@@ -44,13 +45,13 @@ export default function SshHistoryPanel({ anchorRef, history, busy, error, theme
     document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', escape, true); document.addEventListener('visibilitychange', visibility);
     return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape, true); document.removeEventListener('visibilitychange', visibility); };
   }, [anchorRef, onClose]);
-  return createPortal(<section ref={panel} aria-label={tr("SSH 本地命令历史")} style={{ ...position, visibility: position ? 'visible' : 'hidden', width: position?.width || 'min(520px, calc(100vw - 16px))', maxHeight: 'min(280px, calc(100vh - 16px))' }} className={`fixed z-[500] flex flex-col overflow-hidden rounded-lg border p-2 shadow-xl ${theme.card} ${theme.text}`}>
-    <div className="flex shrink-0 flex-wrap items-center gap-1"><input ref={search} aria-label={tr("搜索 SSH 命令历史")} placeholder={tr("搜索本地主机历史 · 点击只补入，不执行")} value={query} onChange={event => { resetScroll(); setQuery(event.target.value); }} className={`min-w-28 flex-1 rounded border px-2 py-1 text-xs ${theme.input}`} />
-      <button type="button" aria-pressed={favorites} title={tr('仅看收藏')} aria-label={tr('仅看收藏')} onClick={()=>{ resetScroll(); setFavorites(value=>!value); }} className={button}>
+  return createPortal(<section ref={panel} data-dark={isDarkTheme(theme)} aria-label={tr("SSH 本地命令历史")} style={{ ...position, visibility: position ? 'visible' : 'hidden', width: position?.width || 'min(520px, calc(100vw - 16px))', maxHeight: 'min(280px, calc(100vh - 16px))' }} className={`fixed z-[500] flex flex-col overflow-hidden rounded-lg border p-2 shadow-xl ${theme.card} ${theme.text}`}>
+    <div className="flex shrink-0 flex-wrap items-center gap-1"><input ref={search} aria-label={tr("搜索 SSH 命令历史")} placeholder={tr("搜索本地主机历史 · 点击只补入，不执行")} value={query} onChange={event => { resetScroll(); setQuery(event.target.value); }} className="wb-field wb-compact min-w-28 flex-1" />
+      <button type="button" aria-pressed={favorites} title={tr('仅看收藏')} aria-label={tr('仅看收藏')} onClick={()=>{ resetScroll(); setFavorites(value=>!value); }} className="wb-icon-btn wb-compact">
         <Star size={13} className={favorites ? 'fill-amber-400 text-amber-500' : ''} />
       </button>
       <button type="button" disabled={busy} onClick={() => onAction('pause', { paused: !history.paused })} className={button}>{history.paused ? tr("开启记忆") : tr("关闭记忆")}</button>
-      <button type="button" disabled={busy || !history.entries.length} onClick={() => onAction('clear')} className={button}>{tr("清空历史")}</button><button type="button" aria-label={tr("收起 SSH 命令历史")} onClick={onClose} className={button}><X size={12} /></button></div>
+      <button type="button" disabled={busy || !history.entries.length} onClick={() => onAction('clear')} className="wb-btn wb-compact wb-danger">{tr("清空历史")}</button><button type="button" aria-label={tr("收起 SSH 命令历史")} onClick={onClose} className="wb-icon-btn wb-compact wb-ghost"><X size={12} /></button></div>
     <div className={`mt-1 flex shrink-0 items-center gap-1 text-[11px] ${theme.textMuted}`}>
       <span className="min-w-0 flex-1 truncate" title={hint}>{hint}</span>
       {onRetry && <button type="button" title={tr('在新终端自动准备命令识别，不向当前运行的程序注入命令')} onClick={()=>{onClose();onRetry();}} className={button}>{tr("新终端重试")}</button>}
@@ -70,7 +71,7 @@ export default function SshHistoryPanel({ anchorRef, history, busy, error, theme
         <button type="button" onClick={() => onSelect(entry.command)}
           title={tr("{0}\n{1} · 使用 {2} 次\n点击仅补入，不执行", { 0: entry.command, 1: new Date(entry.lastUsed).toLocaleString(getLocale()), 2: entry.count })}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left font-mono text-xs">{entry.command}</button>
-        <button type="button" aria-label={tr("删除历史命令 {0}", { 0: entry.command })} disabled={busy} onClick={() => onAction('remove', { id: entry.id })} className={button}><Trash2 size={11} /></button>
+        <button type="button" aria-label={tr("删除历史命令 {0}", { 0: entry.command })} disabled={busy} onClick={() => onAction('remove', { id: entry.id })} className="wb-icon-btn wb-compact wb-danger"><Trash2 size={11} /></button>
       </div>)}
       {end<entries.length && <div aria-hidden="true" style={{height:(entries.length-end) * ROW_HEIGHT}}/>}
       {!entries.length && <p className={'py-2 text-center text-xs ' + theme.textMuted}>

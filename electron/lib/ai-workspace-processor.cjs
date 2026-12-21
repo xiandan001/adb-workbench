@@ -57,20 +57,76 @@ function createWorkspaceProcessor({ workerFactory, timeoutMs = 30000 } = {}) {
   }
   return { run, dispose };
 }
-let shared;
-function runWorkspaceJob(command, args, options) { shared ||= createWorkspaceProcessor(); return shared.run(command, args, options); }
-async function cleanupWorkspaceProcessor() { const current = shared; shared = null; await current?.dispose(); }
-function createWorkerReportStore({ directory, casebook = false, processor = runWorkspaceJob }) {
+let shared, generation;
+function runWorkspaceJob(command, args, options = {}) {
+  if(!shared){
+    shared=createWorkspaceProcessor();
+    generation={abort:new AbortController(),queued:0,bytes:0};
+  }
+  const processor=shared, owner=generation;
+  // Keep commits and checkpoint updates ordered and never interrupt a write.
+  if(command==='export'||/^(checkpoint|basket):|:(save|update|delete)$/.test(command))return processor.run(command,args,options);
+  let bytes;
+  try { bytes=workspaceReservation(args); }
+  catch { return Promise.reject(error('AI_WORKER_BUSY', tr('AI 本机后台队列已满，请稍后重试。'))); }
+  if(owner.queued>=8||owner.bytes+bytes>policy.queuedBytes)return Promise.reject(error('AI_WORKER_BUSY', tr('AI 本机后台队列已满，请稍后重试。')));
+  owner.queued++;owner.bytes+=bytes;
+  const signal=options.signal?AbortSignal.any([options.signal,owner.abort.signal]):owner.abort.signal;
+  const priority=/:(load|list)$/.test(command)?'interactive':command.endsWith(':searchTurns')?'index':'report';
+  return require('./workbench-resources.cjs').schedule(priority,current=>processor.run(command,args,{...options,signal:current}),
+    {source:'ai',signal,interruptible:true}).finally(()=>{owner.queued--;owner.bytes-=bytes;});
+}
+async function cleanupWorkspaceProcessor() {
+  const current=shared;shared=null;
+  generation?.abort.abort();
+  await current?.dispose();
+}
+function createWorkerReportStore({ directory, casebook = false, recent = false, processor = runWorkspaceJob }) {
   const prefix = casebook ? 'casebook:' : 'history:';
-  const call = (method, args, options) => processor(prefix + method, { directory, ...args }, options);
+  const call = (method, args, options) => processor(prefix + method, { directory, recent, ...args }, options);
   return {
+    retainedBindings: options => call('retainedBindings', {}, options),
     list: (query = {}, options) => call('list', { query }, options),
     load: (id, options) => call('load', { id }, options),
+    summary: (id, options) => call('summary', { id }, options),
     save: casebook ? (report, name, review, options) => call('save', { report, name, review }, options)
       : (report, name, options) => call('save', { report, name }, options),
     update: (id, revision, review, options) => call('update', { id, revision, review }, options),
     delete: (id, options) => call('delete', { id }, options),
     similar: (report, limit, options) => call('similar', { report, limit }, options),
+    matchCases: (query, limit, options) => call('matchCases', { query, limit }, options),
   };
 }
-module.exports = { createWorkspaceProcessor, runWorkspaceJob, cleanupWorkspaceProcessor, createWorkerReportStore };
+function createWorkerCheckpoints({ directory, safeStorage, processor = runWorkspaceJob }) {
+  if (!safeStorage?.isEncryptionAvailable?.() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') return null;
+  const run = (method, args, signal) => processor('checkpoint:' + method, { directory, ...args }, { signal });
+  let cached;
+  async function keyFor(write) {
+    if (cached) return cached;
+    let { wrapped } = await run('probe');
+    if (!wrapped && !write) return null;
+    if (!wrapped) {
+      const key = require('node:crypto').randomBytes(32).toString('hex');
+      ({ wrapped } = await run('init', { wrapped: safeStorage.encryptString(key).toString('base64') }));
+    }
+    cached = safeStorage.decryptString(Buffer.from(wrapped, 'base64'));
+    if (!/^[a-f0-9]{64}$/.test(cached)) throw error('AI_CHECKPOINT', tr('分析断点不可用，请重新准备材料。'));
+    return cached;
+  }
+  const call = async (method, args, signal) => {
+    const key = await keyFor(method === 'begin' || method === 'prepare');
+    if (!key && (method === 'bindings' || method === 'list')) return [];
+    return run(method, { ...args, key }, signal);
+  };
+  return {
+    prepare: signal => call('prepare', {}, signal),
+    list: signal => call('list', {}, signal),
+    retainedBindings: () => call('bindings', {}),
+    load: (id, signal) => call('load', { id }, signal),
+    begin: (id, snapshot, parts, model) => call('begin', { id, snapshot, parts, model }),
+    read: (id, offset, length, signal) => call('read', { id, offset, length }, signal),
+    append: (id, offset, answers) => call('append', { id, offset, answers }),
+    discard: id => call('discard', { id }),
+  };
+}
+module.exports = { createWorkspaceProcessor, runWorkspaceJob, cleanupWorkspaceProcessor, createWorkerReportStore, createWorkerCheckpoints };

@@ -12,8 +12,8 @@ const fail = code => Object.assign(new Error({
 }[code] || tr('投屏操作未完成，请核对设备后重试。')), { code });
 let singleton;
 
-function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, resolveRef = resolveDeviceRef, readIdentity = readMirrorIdentity,
-  identityTimeoutMs = 1500 } = {}) {
+function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, activities, resolveRef = resolveDeviceRef, readIdentity = readMirrorIdentity,
+  identityTimeoutMs = 1500, textureStableMs = 1500 } = {}) {
   const contexts = new Map(), ownerGenerations = new WeakMap();
   function authorize(event) {
     const owner = getOwner(), contents = owner?.webContents;
@@ -26,7 +26,7 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, reso
     return () => { const current = getOwner(); if (current !== owner || owner.isDestroyed() || contents.isDestroyed() || contents !== current.webContents || generation !== ownerGenerations.get(contents)) throw fail('MIRROR_OWNER'); };
   }
   function verify(context) {
-    if (!state.active(context.ticket)) throw fail('MIRROR_SESSION');
+    if (context.cancelled || !state.active(context.ticket)) throw fail('MIRROR_SESSION');
     const current = resolveRef(context.ticket.deviceId);
     if (current.status !== 'device' || current.generation !== context.ref.generation || current.targetKey !== context.ref.targetKey || current.transport !== context.ref.transport) throw fail('MIRROR_DEVICE_CHANGED');
     return current;
@@ -41,9 +41,19 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, reso
     if (ref.status !== 'device') throw fail('MIRROR_DEVICE_CHANGED');
     const started = state.begin({ deviceId, transport: ref.transport, generation: ref.generation });
     if (started.alreadyActive) return { ticket: started.ticket, alreadyActive: true };
-    for (const [id, context] of contexts) if (!state.current(context.ticket)) contexts.delete(id);
+    for (const [id, context] of contexts) if (!state.current(context.ticket)) {
+      context.activity?.finish('failed');
+      contexts.delete(id);
+    }
     const context = { ticket: started.ticket, ref, checkOwner, settings: safeMirrorSettings(settings), globalSettings: safeMirrorSettings(settings), identity: null, hdcOrdinal: null };
     contexts.set(started.ticket.id, context);
+    context.activity = activities?.begin('mirror', tr('设备投屏'), deviceId, () => {
+      if (!state.active(context.ticket)) return {ok:false};
+      if (ref.transport === 'hdc') return require('./harmony-media-window.cjs').closeMirror(deviceId, context.hdcOrdinal);
+      context.cancelled = true;
+      if (context.stop && !context.stop()) { context.cancelled = false; return {ok:false}; }
+      return {ok:true};
+    }, context.ticket.id);
     const output = { ticket: context.ticket, settings: { ...settings }, profileMode: 'global', audioMode: null };
     try {
       const store = await profiles.list(); checkOwner(); verify(context);
@@ -58,13 +68,15 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, reso
       context.settings = { ...saved.settings }; output.settings = { ...settings, ...saved.settings }; output.audioMode = saved.settings.audioMode || null; output.profileMode = 'remembered';
       state.update(context.ticket, { profileStatus: 'available', profileUsed: true }); return output;
     } catch (error) {
-      if (['MIRROR_OWNER', 'MIRROR_DEVICE_CHANGED', 'MIRROR_SESSION'].includes(error.code)) { state.fail(context.ticket); throw error; }
+      if (['MIRROR_OWNER', 'MIRROR_DEVICE_CHANGED', 'MIRROR_SESSION'].includes(error.code)) {
+        state.fail(context.ticket); context.activity?.finish('failed'); throw error;
+      }
       state.update(context.ticket, { profileStatus: 'error' }); return output;
     }
   }
   async function performRemember(context, checkOwner, verification) {
     checkOwner(); verify(context);
-    if (!state.confirm(context.ticket, verification)) throw fail('MIRROR_SESSION');
+    if (verification !== 'stable-texture' && !state.confirm(context.ticket, verification)) throw fail('MIRROR_SESSION');
     state.update(context.ticket, { profileStatus: 'saving' });
     try {
       const value = await identity(context); checkOwner(); verify(context);
@@ -83,19 +95,61 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, reso
     if (!context.rememberFlight) context.rememberFlight = performRemember(context, checkOwner, verification).finally(() => { context.rememberFlight = null; });
     return context.rememberFlight;
   }
+  // scrcpy may retry without audio just after creating a texture. Remember
+  // only the surviving attempt, without treating it as a user-confirmed frame.
+  function scheduleTextureSave(context, attempt) {
+    const { ticket } = context;
+    const check = () => {
+      context.checkOwner();
+      const row = state.current(ticket);
+      if (row?.phase !== 'running' || row.readiness !== 'texture' || row.attemptNumber !== attempt) throw fail('MIRROR_SESSION');
+    };
+    context.textureTimer = setTimeout(() => {
+      const row = state.current(ticket);
+      if (!row || row.pictureConfirmed || row.profileStatus === 'saved') return;
+      if (row.profileUsed && context.settings.audioMode === row.audioMode) return;
+      void remember(context, check, 'stable-texture').catch(() => {});
+    }, textureStableMs);
+    context.textureTimer.unref?.();
+  }
   function observe(ticket, diagnostic) {
     const accepted = state.observe(ticket, diagnostic), context = contexts.get(ticket.id);
-    if (accepted && context && diagnostic.readiness === 'decoded-frame' && !context.savingDecoded) {
+    if (!accepted || !context) return;
+    if (!state.active(ticket)) {
+      clearTimeout(context.textureTimer);
+      context.stop = null;
+      const failed = diagnostic.event === 'failure' || diagnostic.event === 'exit' && diagnostic.reason !== 'CLEAN_EXIT';
+      context.activity?.finish(failed ? 'failed' : 'completed');
+    }
+    if (diagnostic.event !== 'ready') return;
+    if (context.ref.transport === 'adb' && diagnostic.readiness === 'texture' && !context.textureTimer) {
+      scheduleTextureSave(context, diagnostic.attemptNumber);
+    } else if (diagnostic.readiness === 'decoded-frame' && !context.savingDecoded) {
       context.savingDecoded = true; void remember(context, context.checkOwner, 'decoded-frame').catch(() => {});
     }
   }
+  function beginFallback(ticket, fromAttempt, options = {}) {
+    const context = contexts.get(ticket.id); if (!context) throw fail('MIRROR_SESSION');
+    context.checkOwner(); verify(context);
+    if (!state.beginFallback(ticket, fromAttempt, options)) throw fail('MIRROR_SESSION');
+    clearTimeout(context.textureTimer);
+    context.textureTimer = null;
+    if (options.useGlobal) context.settings = { ...context.globalSettings };
+  }
   return { prepare, observe, snapshot: () => state.snapshot(),
-    guard(ticket) { const context = contexts.get(ticket.id); if (!context) throw fail('MIRROR_SESSION'); context.checkOwner(); verify(context); },
-    beginAudioFallback(ticket, fromAttempt) {
-      const context = contexts.get(ticket.id); if (!context) throw fail('MIRROR_SESSION'); context.checkOwner(); verify(context);
-      if (!state.beginAudioFallback(ticket, fromAttempt)) throw fail('MIRROR_SESSION');
+    bindStop(ticket, stop) {
+      const context = contexts.get(ticket.id);
+      if (context && state.active(ticket)) context.stop = stop;
     },
-    fail(ticket, reason) { state.fail(ticket, reason); },
+    guard(ticket) { const context = contexts.get(ticket.id); if (!context) throw fail('MIRROR_SESSION'); context.checkOwner(); verify(context); },
+    beginAudioFallback: (ticket, attempt) => beginFallback(ticket, attempt),
+    beginGlobalFallback: (ticket, attempt, withoutAudio) => beginFallback(ticket, attempt, { useGlobal: true, withoutAudio }),
+    fail(ticket, reason) {
+      const context = contexts.get(ticket.id);
+      clearTimeout(context?.textureTimer);
+      state.fail(ticket, reason);
+      context?.activity?.finish('failed');
+    },
     completeHdc(ticket, ordinal) {
       const context = contexts.get(ticket.id); if (!context || !Number.isSafeInteger(ordinal)) return;
       context.checkOwner(); verify(context); context.hdcOrdinal = ordinal;
@@ -113,10 +167,10 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, reso
       await profiles.forget(context.profileId, () => { checkOwner(); verify(context); }); state.update(context.ticket, { profileStatus: 'none', profileUsed: false }); return { ok: true }; },
     authorize, state };
 }
-function register(ipcMain) {
+function register(ipcMain, activities) {
   const { app } = require('electron'), ctx = require('./app-context.cjs');
   const profiles = createMirrorProfileStore({ filename: path.join(app.getPath('userData'), 'mirror-profiles.v1.json') });
-  singleton = createMirrorWorkflow({ profiles, getOwner: ctx.getMainWindow });
+  singleton = createMirrorWorkflow({ profiles, activities, getOwner: ctx.getMainWindow });
   mirrorSessions.setNotify(value => { const owner = ctx.getMainWindow(); if (owner && !owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send('mirror:changed', value); });
   ipcMain.handle('mirror:state', event => { singleton.authorize(event)(); return { ok: true, ...singleton.snapshot() }; });
   for (const method of ['confirm', 'forget']) ipcMain.handle('mirror:' + method, async (event, args) => {

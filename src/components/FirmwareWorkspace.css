@@ -1,5 +1,149 @@
 .firmware-workspace {
   container: firmware / inline-size;
+  width:min(100%,1080px);
+  margin-inline:auto;
+  --fw-panel:var(--control-bg);
+  --fw-edge:var(--wb-line,#dce4ed);
+  --fw-accent:var(--control-accent);
+  --fw-muted:var(--control-muted);
+  --fw-soft:color-mix(in srgb,var(--fw-muted) 6%,var(--fw-panel));
+  --fw-alert:#a24d0b;
+  --fw-pad:clamp(14px,2.5cqi,28px);
+}
+.firmware-workspace[data-dark=true] {
+  --fw-panel:#212121;
+  --fw-edge:#3b3b3b;
+  --fw-alert:#ffd083;
+}
+.fw-hero,.fw-recent,.fw-dialog {
+  background:var(--fw-panel);
+  border:1px solid var(--fw-edge);
+  border-radius:16px;
+  color:var(--control-text);
+  font-size:13px;
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+.fw-actions,.fw-inline,.fw-file-line,.fw-head,.fw-launch,.fw-config,.fw-environment,.fw-head h2,.fw-use,.fw-batch,.fw-chip {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+}
+.fw-actions,.fw-head,.fw-inline,.fw-launch,.fw-config {flex-wrap:wrap}
+.fw-head,.fw-launch,.fw-config {justify-content:space-between;gap:12px}
+.fw-actions {margin-inline-start:auto;padding-inline:6px;gap:12px}
+.fw-environment {padding:6px;color:var(--fw-muted);font-size:12px;cursor:pointer}
+.fw-environment:hover {color:var(--fw-accent)}
+.fw-environment span {background:var(--fw-accent);width:7px;height:7px;border-radius:50%}
+.fw-environment[data-warn=true] span {background:var(--fw-alert)}
+.fw-muted,.fw-lines small,.fw-when,.fw-empty-list,.fw-file-info,.fw-guidance {color:var(--fw-muted);font-size:12px}
+.fw-warning,.fw-environment[data-warn=true] {color:var(--fw-alert)}
+.fw-hero {
+  background:radial-gradient(ellipse 54% 86% at 0 0,color-mix(in srgb,var(--fw-accent) 7%,transparent),transparent),var(--fw-panel);
+  box-shadow:0 5px 16px #00000008;
+}
+.fw-steps {
+  display:flex;
+  align-items:center;
+  margin:0 var(--fw-pad);
+  padding:20px 0 17px;
+  border-bottom:1px solid var(--fw-edge);
+  gap:14px;
+}
+.fw-steps li {display:flex;align-items:center;gap:9px;min-width:0;color:var(--fw-muted)}
+.fw-steps li:not(:last-child) {flex:1}
+.fw-steps li:not(:last-child)::after {content:"";flex:1;height:1px;background:var(--fw-edge);margin-inline-start:5px}
+.fw-steps b,.fw-box {display:grid;place-items:center;background:var(--fw-soft);flex:none}
+.fw-steps b {width:25px;height:25px;border-radius:50%;font-size:12px;font-weight:600}
+.fw-steps li:is([aria-current],[data-done=true]) {color:var(--fw-accent);font-weight:600}
+.fw-steps [data-done=true] b {background:var(--control-tint)}
+.fw-steps [aria-current] b {box-shadow:0 0 0 4px var(--control-tint);color:var(--control-on-solid);background:var(--control-solid)}
+.fw-selected {padding:22px var(--fw-pad) 14px}
+.fw-file-line {gap:18px}
+.fw-art {width:64px;flex:none;color:var(--fw-accent)}
+.fw-lines {flex:1;min-width:0;display:grid;gap:3px}
+.fw-lines h2 {font-size:clamp(17px,2cqi,21px);font-weight:650}
+.fw-lines :is(h2,strong,small) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fw-lines .fw-warning {display:flex;align-items:center;gap:5px}
+.fw-chip {width:fit-content;gap:4px;font-size:12px;color:var(--fw-accent);background:var(--control-tint);border-radius:6px;padding:2px 7px}
+.fw-drop {
+  display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;
+  padding:23px 12px;border-radius:12px;border:1px dashed color-mix(in srgb,var(--fw-accent) 45%,var(--fw-edge));
+  background:color-mix(in srgb,var(--control-tint) 40%,var(--fw-panel));
+}
+.fw-drop>svg {color:var(--fw-accent);margin-bottom:3px}
+.fw-drop strong {font-size:16px}
+.fw-drop small {color:var(--fw-muted);font-size:12px}
+.fw-drop .wb-btn {margin-top:9px}
+.fw-file-info {margin:8px 0 0 82px}
+.fw-file-info summary {cursor:pointer;width:fit-content}
+.fw-file-info summary svg {display:inline;margin:0 5px 2px 0}
+.fw-file-info p {margin-block:6px}
+.fw-direct {display:grid;gap:12px;padding:0 var(--fw-pad) 18px}
+.fw-config {border-top:1px solid var(--fw-edge);padding-top:14px}
+.fw-modes {display:flex;align-items:center;flex-wrap:wrap;gap:3px;padding:4px;border-radius:11px;background:var(--fw-soft)}
+.fw-modes button {padding:5px 13px;border-radius:8px;color:var(--fw-muted);cursor:pointer}
+.fw-modes button:hover:enabled {background:var(--control-hover);color:var(--control-text)}
+.fw-modes button[aria-pressed=true] {background:var(--fw-panel);color:var(--fw-accent);font-weight:600;box-shadow:0 1px 4px #0001}
+.fw-modes button[data-destructive=true] {color:var(--control-danger)}
+.fw-config input[type=number] {width:68px}
+.fw-config input[type=checkbox] {accent-color:var(--control-solid);width:16px;height:16px}
+.fw-config label {cursor:pointer}
+.fw-launch {
+  background:color-mix(in srgb,var(--fw-soft) 56%,var(--fw-panel));
+  border-radius:12px;
+  padding:16px 18px;
+}
+.fw-result {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.fw-result:not(:has(.fw-outcome>*,button)) {display:none}
+.fw-result[data-problem=true]:has(.fw-outcome>*) {background:color-mix(in srgb,var(--fw-alert) 8%,var(--fw-panel));border-radius:10px;padding:12px 15px}
+.fw-outcome {flex:1 1 280px;min-width:0}
+.fw-outcome:empty {display:none}
+.fw-direct [data-firmware-start] {background:var(--control-solid);color:var(--control-on-solid)}
+.fw-direct [data-firmware-start]:hover:enabled {background:var(--control-solid-hover)}
+.fw-guidance {flex:1 1 300px;line-height:1.75}
+.fw-guidance .font-medium {font-size:14px;color:var(--control-text)}
+.fw-launch [data-firmware-start] {min-height:44px;border-radius:10px;padding-inline:22px;font-weight:600}
+.fw-batch {font-variant-numeric:tabular-nums;color:var(--fw-accent)}
+.fw-direct [data-firmware-verification]:not([role=alert]) {padding:0;border:none}
+.fw-direct [data-firmware-verification]:not(:has(p,button)) {display:none}
+.fw-recent {padding:14px var(--fw-pad) 8px}
+.fw-head h2 {font-weight:600;font-size:15px}
+.fw-head [aria-expanded=true] svg:last-child,.fw-history details[open] summary>svg {transform:rotate(90deg)}
+.fw-recent-item,.fw-history summary {
+  display:flex;align-items:center;gap:14px;text-align:start;width:100%;padding:12px 0;
+  border-top:1px solid var(--fw-edge);cursor:pointer;list-style:none;
+}
+.fw-row-list {margin-top:7px}
+.fw-box {width:34px;height:36px;border-radius:9px;color:var(--fw-muted)}
+.fw-use {color:var(--fw-accent);font-size:12px;min-width:64px;justify-content:flex-end;gap:3px}
+.fw-recent-item:disabled {cursor:default}
+.fw-recent-item[data-picked=true] .fw-box {background:var(--control-tint);color:var(--fw-accent)}
+.fw-recent-item:disabled[data-picked=false] {opacity:.65}
+.fw-recent-item:enabled:hover :is(strong,.fw-box),.fw-history summary:hover,.fw-file-info summary:hover {color:var(--fw-accent)}
+.fw-empty-list {padding:10px 0}
+.fw-dialog {margin:auto;width:min(660px,92vw);padding:0;box-shadow:0 18px 60px #0003}
+.fw-dialog::backdrop {background:#0006}
+.fw-dialog>section {padding:18px 22px}
+.fw-history {margin-top:12px;max-height:65vh;overflow:auto;overscroll-behavior:contain}
+.fw-history .wb-input-group {position:sticky;top:0;margin-bottom:12px;background:var(--fw-panel)}
+.fw-history-body {font-size:12px;color:var(--fw-muted);padding-bottom:14px}
+.fw-history-body code {display:block;user-select:text;overflow-wrap:anywhere}
+@container firmware (max-width:680px) {
+  .fw-actions {margin-inline-start:0}
+  .fw-steps,.fw-steps li {gap:6px}
+  .fw-steps li {font-size:12px}
+  .fw-steps li:after,.fw-when,.fw-art {display:none}
+  .fw-file-line,.fw-recent-item {gap:9px}
+  .fw-file-info {margin-inline-start:0}
+  .fw-launch .wb-actions,.fw-launch [data-firmware-start] {width:100%}
+}
+@container firmware (max-width:465px) {
+  .fw-steps li {flex:1;flex-direction:column;text-align:center}
+  .fw-file-line {align-items:start;flex-direction:column}
+  .fw-file-line .fw-lines {width:100%}
+  .fw-recent-item .fw-box {display:none}
 }
 
 .firmware-steps {
@@ -12,43 +156,4 @@
   .firmware-steps {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-
-}
-
-.firmware-write-meter {
-  position: relative;
-  overflow: hidden;
-  height: 0.5rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, currentColor 15%, transparent);
-}
-
-.firmware-write-meter progress {
-  display: block;
-  appearance: none;
-  width: 100%;
-  height: 100%;
-}
-
-.firmware-write-meter progress::-webkit-progress-bar { background: transparent; }
-.firmware-write-meter progress::-webkit-progress-value { background: #10b981; border-radius: 999px; }
-.firmware-write-meter[data-indeterminate] progress { opacity: 0; }
-.firmware-write-meter[data-indeterminate]::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 32%;
-  border-radius: 999px;
-  background: #10b981;
-  animation: firmware-meter-sweep 1.65s ease-in-out infinite;
-}
-
-@keyframes firmware-meter-sweep {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(315%); }
-}
-
-html[data-reduced-motion="true"] .firmware-write-meter[data-indeterminate]::after { transform: translateX(106%); }
-@media (prefers-reduced-motion: reduce) {
-  .firmware-write-meter[data-indeterminate]::after { transform: translateX(106%); }
 }

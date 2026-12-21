@@ -67,6 +67,15 @@ function createHdcRuntime({ execFile = cp.execFile, spawn = cp.spawn, resolve = 
           native = [...args.slice(0, shellIndex + 1), `sh -c ${shellQuote(command)}; __awb_status=$?; printf '\\n${marker}:%s\\n' "$__awb_status"`];
         }
       } catch (error) { resolveResult(normalizeHdcResult(error, empty, empty)); return; }
+      if (typeof process!=='undefined' && process.type==='browser' && process.platform==='win32' && args[0]==='list' && !buffer &&
+          !options.onProcess && execFile===cp.execFile && require('node:worker_threads').isMainThread) {
+        const limits={cwd:path.dirname(file),timeout:options.timeoutMs||options.timeout||30000,maxBuffer:options.maxBuffer||8*1024*1024};
+        require('./device-exec.cjs').run(file,native,limits,undefined,options.signal)
+          .then(({error,stdout,stderr,cancelled})=>resolveResult(normalizeHdcResult(error,stdout,stderr,marker,
+            cancelled||options.signal?.aborted||options.isCancelled?.())))
+          .catch(error=>resolveResult(normalizeHdcResult(error,'','')));
+        return;
+      }
       let child, aborted = false;
       const cancel = () => { aborted = true; if (child && !child.killed) child.kill(); };
       child = execFile(file, native, { windowsHide: true, cwd: path.dirname(file), timeout: options.timeoutMs || options.timeout || 30000,

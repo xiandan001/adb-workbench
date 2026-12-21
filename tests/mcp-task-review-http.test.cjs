@@ -156,8 +156,9 @@ test('focused MCP endpoints discover only the chosen tools and constrain calls t
   const f=await fixture(t,()=>{storedRunReads++;return null;});
   const full=await f.post('initialize',{protocolVersion:'2025-06-18'});
   const catalog=await f.post('tools/list',{},full.sid);
-  assert.equal(catalog.body.result.tools.length,26);
-  const measured={full:{tools:26,bytes:catalog.bytes}};
+  assert.equal(catalog.body.result.tools.length,27);
+  assert.equal(catalog.body.result.tools.find(tool => tool.name === 'workbench_review').annotations.readOnlyHint,true);
+  const measured={full:{tools:27,bytes:catalog.bytes}};
   for(const [scope,names] of Object.entries(focusedTools)){
     const route='/mcp?scope='+scope;
     const init=await f.post('initialize',{protocolVersion:'2025-06-18'},null,{},route);
@@ -297,7 +298,7 @@ test('only a firmware-scoped session can submit one registered firmware plan to 
   assert.equal(flash.inputSchema.properties.confirmDataErase.type,'boolean');
   assert.equal(flash.annotations.readOnlyHint,false);
   assert.equal(flash.annotations.destructiveHint,true);
-  assert.equal((await list(fullId,'/mcp')).length,26);
+  assert.equal((await list(fullId,'/mcp')).length,27);
   assert.ok(!(await list(fullId,'/mcp')).some(x=>x.name==='firmware_flash'));
   const args={profileId:'line-rk',requestId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'};
   const submit=(value,sid,route=firmware)=>f.post('tools/call',{name:'firmware_flash',arguments:value},sid,{},route);
@@ -619,14 +620,15 @@ for(const focused of [false,true]) test(focused
 
   const evidence=await openEvidenceFixture(t,path.join(dir,'fixture.zip'));
   const timeline=await ask('evidence_timeline');
-  assert.equal(timeline.firstAnomalyRef,evidence.eventRef);
+  assert.notEqual(timeline.firstAnomalyRef,evidence.eventRef, 'the MCP session must not expose the stable desktop locator');
+  assert.equal(timeline.firstAnomalyRef,timeline.events[0].eventRef);
   const around=await ask('evidence_event_context',{packageRef:timeline.packageRef,eventRef:timeline.firstAnomalyRef});
   assert.equal(around.ok,true,JSON.stringify(around));
   assert.equal(around.event.offsetMs,125);
   assert.match(around.sources[0].lines[0].text,/Timeout waiting for final data/);
   assert.ok(!JSON.stringify(around).includes('fixtureSECRET'));assert.equal(evidence.reads(),1);
   evidence.close();
-  assert.equal((await ask('evidence_event_context',{packageRef:timeline.packageRef,eventRef:evidence.eventRef})).code,'EVIDENCE_REFERENCE_EXPIRED');
+  assert.equal((await ask('evidence_event_context',{packageRef:timeline.packageRef,eventRef:timeline.firstAnomalyRef})).code,'EVIDENCE_REFERENCE_EXPIRED');
 
   const catalog=await ask('protocol_catalog_search',{commandId:'lango-005',medium:'rs232'});
   assert.equal(catalog.items[0].commandId,'lango-005');

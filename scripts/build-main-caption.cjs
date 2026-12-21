@@ -24,7 +24,7 @@ function build() {
   }
 
   try {
-    for (const file of ['binding.gyp', 'main-caption.cpp', 'window-corners.h', 'resize-cursors.h']) {
+    for (const file of ['binding.gyp', 'main-caption.cpp', 'window-corners.h', 'resize-cursors.h', 'display-signature.h']) {
       fs.copyFileSync(path.join(root, 'native', 'main-caption', file), path.join(scratch, file));
     }
     const headers = path.join(scratch, 'headers');
@@ -45,7 +45,7 @@ function build() {
     // last good build. Loading it here would lock the DLL during cleanup.
     const check = spawnSync(process.execPath, ['-e', `
       const bridge = require(process.argv[1]);
-      if (!['installWindowCorners', 'setFrameTone', 'setResizeCursor', 'setMaximizeRect', 'clearMaximizeRect'].every(key => typeof bridge[key] === 'function') ||
+      if (!['displaySignature', 'installWindowCorners', 'setFrameTone', 'setResizeCursor', 'setMaximizeRect', 'clearMaximizeRect'].every(key => typeof bridge[key] === 'function') ||
           !Number.isInteger(bridge.stateMessage) || bridge.stateMessage < 0x8000 || bridge.stateMessage >= 0xc000) {
         throw Error('Main caption exports incomplete');
       }

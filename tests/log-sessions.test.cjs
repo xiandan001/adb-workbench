@@ -24,6 +24,17 @@ function tempStore(t) {
   return { directory, store: createSessionStore(directory) };
 }
 
+test('workspace search reads a bounded log window without loading or altering a live session',async t=>{
+  const {store}=tempStore(t);
+  const saved=await store.save(fixture());
+  const matches=await store.read(saved.id,false,{terms:['failure','日志']});
+  assert.equal(matches[0].line,1);
+  assert.match(matches[0].snippet,/failure/);
+  assert.deepEqual(await store.read(saved.id,false,{terms:['wrong']}),[]);
+  assert.deepEqual(await store.read(saved.id,false,{line:1}),matches);
+  await assert.rejects(store.read('../path',false,{line:1}));
+});
+
 test('session round-trip preserves raw logs, filters, sources, AI references and explicit limited scope', async t => {
   const { store } = tempStore(t);
   const saved = await store.save(fixture());

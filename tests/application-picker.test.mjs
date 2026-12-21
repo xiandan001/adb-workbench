@@ -38,6 +38,8 @@ test('package rows are bounded, deduplicated, display only reliable labels, and 
   assert.deepEqual(filterApplications(rows, 'com.c').map(row => row.packageName), ['com.c']);
   assert.deepEqual(filterApplications(rows, '', ['com.c', 'com.b']).slice(0, 2).map(row => row.packageName), ['com.c', 'com.b']);
   assert.equal(normalizeApplications(Array.from({ length: 2100 }, (_, i) => `com.pkg${i}`)).length, 2000);
+  const index=normalizeApplications(Array.from({length:2100},(_,i)=>'com.pkg'+i),Infinity);
+  assert.equal(filterApplications(index,'pkg2099')[0].packageName,'com.pkg2099');
   for (const value of ['bad space', 'a;reboot', 'x\n', 'a'.repeat(257)]) assert.equal(validApplicationPackage(value), false);
   assert.equal(applicationDeviceKey(device('USB A')), '');
 });

@@ -8,6 +8,7 @@ module.exports = Object.freeze({
   captureRecords: 8000,
   recentLines: 2000,
   turns: 6,
+  recentReports: 50,
   reports: 20,
   reportBytes: policy.carrierBytes,
   historyBytes: policy.historyBytes,

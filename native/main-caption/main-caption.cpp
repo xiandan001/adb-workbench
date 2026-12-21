@@ -9,6 +9,7 @@
 #include <new>
 #include "resize-cursors.h"
 #include "window-corners.h"
+#include "display-signature.h"
 
 namespace {
 constexpr UINT_PTR kSubclass = 1;
@@ -287,6 +288,7 @@ NAPI_MODULE_INIT() {
   napi_value message;
   napi_create_uint32(env, kStateMessage, &message);
   const napi_property_descriptor properties[]{
+    {"displaySignature", nullptr, DisplaySignature, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"installWindowCorners", nullptr, InstallWindowCorners, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setFrameTone", nullptr, SetFrameTone, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setResizeCursor", nullptr, SetResizeCursor, nullptr, nullptr, nullptr, napi_default, nullptr},

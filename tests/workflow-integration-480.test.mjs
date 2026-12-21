@@ -6,7 +6,7 @@ import { parse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8'), functions = new Map();
 traverseModule.default(parse(app, { sourceType: 'module', plugins: ['jsx'] }), { VariableDeclarator({ node }) {
-  if (['connectDevice', 'connectFromWifiDetails', 'handleStartScrcpy', 'handleMirrorProfile'].includes(node.id.name)) functions.set(node.id.name, app.slice(node.init.start, node.init.end));
+  if (['connectDevice', 'connectFromWifiDetails', 'handleStartScrcpy'].includes(node.id.name)) functions.set(node.id.name, app.slice(node.init.start, node.init.end));
 } });
 const tr = (text, values = {}) => text.replace(/\{(\d+)\}/g, (token, key) => values[key] ?? token);
 
@@ -51,16 +51,57 @@ test('connection result DTO and existing feedback survive without selecting a ta
   assert.deepEqual(toasts, ['fixture timeout', 'connected']); assert.deepEqual(navigation, []);
 });
 
-test('mirror retry uses its explicit device/options and profile actions send only the current session identity', async () => {
-  const calls = [], session = { id: 'session-A' };
-  const globals = { tr, scrcpySettings: { bitrate: '8 Mbps' }, mirrorSessions: { A: session }, setOperationLoading() {}, showToast() {}, showDeviceFailure() {},
-    window: { electronAPI: { startScrcpy: async (...args) => { calls.push(['start', ...args]); return { success: true }; },
-      mirrorConfirmProfile: async value => { calls.push(['confirm', value]); return { ok: true }; }, mirrorForgetProfile: async value => { calls.push(['forget', value]); return { ok: true }; } } } };
+test('mirror retry uses the selected target; success and an unconfirmed process are silent, only failure prompts', async () => {
+  const calls = [], notices = [];
+  let response;
+  const globals = { tr, scrcpySettings: { bitrate: '8 Mbps' }, setOperationLoading() {}, showToast: value=>notices.push(value),
+    latestMirrors: { current: {} }, mirrorStarts: { current: new Map() },
+    window: { electronAPI: { startScrcpy: async (...args) => { calls.push(args); return response; } } } };
   const start = vm.runInNewContext('(' + functions.get('handleStartScrcpy') + ')', globals);
-  const profile = vm.runInNewContext('(' + functions.get('handleMirrorProfile') + ')', globals);
-  await start('A', { profileMode: 'global' }); await profile('A', 'remember'); await profile('A', 'forget'); await profile('B', 'remember');
-  assert.equal(calls.length, 3); assert.equal(calls[0][1], 'A'); assert.equal(calls[0][3].profileMode, 'global');
-  assert.equal(JSON.stringify(calls[1][1]), JSON.stringify({ deviceId: 'A', sessionId: 'session-A' })); assert.equal(Object.keys(calls[2][1]).length, 2);
+  response={success:true,ready:true,message:'started'};
+  await start('A', { profileMode: 'global' });
+  response={success:true,ready:false,message:'unconfirmed'};
+  await start('A');
+  assert.equal(calls[0][0],'A');
+  assert.equal(calls[0][2].profileMode,'global');
+  assert.deepEqual(notices,[]);
+  response={success:false,error:'timeout'};
+  await start('A');
+  assert.equal(notices.length,1);
+  assert.match(notices[0],/timeout/);
+  globals.window.electronAPI.startScrcpy = async () => {
+    globals.latestMirrors.current.A = { id: 'new', phase: 'exited', globalFallback: true, exitCode: 1 };
+    throw Error('second attempt failed');
+  };
+  await start('A');
+  assert.equal(notices.length, 1, 'the global retry failure is already visible on the card');
+});
+
+test('a late start reply cannot report failure after a clean close or clear the next launch', async () => {
+  const notices = [], requests = [], latestMirrors = { current: {} };
+  let loading = {};
+  const start = vm.runInNewContext('(' + functions.get('handleStartScrcpy') + ')', {
+    tr, scrcpySettings:{}, latestMirrors, mirrorStarts:{current:new Map()},
+    setOperationLoading:update=>{loading=update(loading);},
+    showToast:value=>notices.push(value),showDeviceFailure:(_id,value)=>notices.push(value),
+    window:{electronAPI:{startScrcpy:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))}}
+  });
+  const first=start('A');
+  latestMirrors.current.A={id:'one',phase:'exited',reason:'CLEAN_EXIT'};
+  requests[0].reject(Error('late'));
+  await first;
+  const second=start('A');
+  latestMirrors.current.A={id:'two',phase:'exited',reason:'CLEAN_EXIT'};
+  const third=start('A');
+  latestMirrors.current.A={id:'three',phase:'starting'};
+  requests[1].resolve({success:true,message:'obsolete'});
+  await second;
+  assert.equal(Object.keys(loading).length,1);
+  assert.deepEqual(notices,[]);
+  requests[2].resolve({success:true,message:'current'});
+  await third;
+  assert.deepEqual(notices,[]);
+  assert.equal(Object.keys(loading).length,0);
 });
 
 test('Wi-Fi details deliver the connection result to the caller without a modal, focus restore or search reset', async () => {

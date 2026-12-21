@@ -161,10 +161,24 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     }, { requireWorkspace: true, compact: true });
     handle('serial:self-check', async args => {
       if (migrationReserved) throw new Error(tr('数据导入已准备，请重启应用后再连接串口'));
-      if (!args || Object.keys(args).length !== 1 || typeof args.sessionId !== 'string' || !args.sessionId || args.sessionId.length > 64) {
+      if (!args || Object.keys(args).some(k=>!['protocol','sessionId','detached','stationId','revision','confirmation'].includes(k))
+        || typeof args.sessionId !== 'string' || !args.sessionId || args.sessionId.length > 64 ||
+        args.protocol!==undefined && !['tcl','xbh','unknown','custom','loopback'].includes(args.protocol) ||
+        args.detached!==undefined && (args.protocol!=='loopback' || args.detached!==true)) {
         throw new Error(tr('串口自检参数无效。'));
       }
-      return { evidence: await workspaces.get('rs232').protocolSelfCheck(args.sessionId) };
+      const service=workspaces.get('rs232');
+      if (args.stationId) {
+        const {getStationStore,inspectStationTargets}=require('./test-stations.cjs');
+        const station=(await getStationStore().list()).find(s=>s.id===args.stationId && s.revision===args.revision);
+        if(!station || args.protocol!==station.template?.protocol || station.template?.ruleVersion!==1) {
+          throw new Error(tr('测试工位已变更，请刷新后重试。'));
+        }
+        const ports=await service.listPorts();
+        const {issues}=inspectStationTargets({station,needsSerial:true,ports,serial:service.metadata(),confirmation:args.confirmation});
+        if(issues.length) throw new Error(tr('串口与工位不一致'));
+      }
+      return { evidence: await service.protocolSelfCheck(args.sessionId, { protocol:args.protocol || 'unknown', detached:args.detached }) };
     }, { fixedWorkspace: 'rs232', compact: true, mainFrameOnly: true });
     handle('serial:terminal-read', args => workspaces.get('terminal').terminalRead(args), { fixedWorkspace: 'terminal', compact: true });
     handle('serial:terminal-write', args => workspaces.get('terminal').terminalWrite(args), { fixedWorkspace: 'terminal', compact: true });

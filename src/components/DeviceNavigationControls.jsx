@@ -14,7 +14,7 @@ function deviceShortcutDisplayLabel(action) {
   return builtin && action.label === builtin.label ? tr(builtin.label) : action.label;
 }
 
-export default function DeviceNavigationControls({ deviceId, isOnline, showToast, theme, onOpenApps }) {
+export default function DeviceNavigationControls({ deviceId, binding, isOnline, showToast, theme, onOpenApps }) {
   useLocale();
   const [stored, setSaved] = useState(() => readDeviceShortcuts(globalThis.localStorage, deviceId));
   const saved = stored.deviceId === deviceId ? stored : readDeviceShortcuts(globalThis.localStorage, deviceId);
@@ -63,7 +63,13 @@ export default function DeviceNavigationControls({ deviceId, isOnline, showToast
     setError('');
     setPending(action.id);
     try {
-      const result = await executor.current({ api: window.electronAPI, deviceId, shortcut: action, confirmShell, onOpenApps });
+      const desktop = window.electronAPI;
+      const api = binding && desktop ? {
+        adbShell: (id, command) => desktop.adbShell(id, command, binding),
+        packageList: args => desktop.packageList(args),
+        packageLaunch: args => desktop.packageLaunch({ ...args, binding }),
+      } : desktop;
+      const result = await executor.current({ api, deviceId, shortcut: action, confirmShell, onOpenApps });
       if (result.ok && !result.local) showToast?.(action.type === 'builtin' && action.action === 'childLockUnlock'
         ? tr('已发送童锁解锁按键，请确认触摸是否恢复。')
         : tr("已发送{0}指令（{1}）", { 0: deviceShortcutDisplayLabel(action), 1: deviceId }));

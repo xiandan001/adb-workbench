@@ -1,0 +1,65 @@
+[data-palette="default"] {
+  --wb-page:#f8fafc; --wb-sidebar:#eef2f6; --wb-line:#dce3eb;
+  --wb-ink:#253449; --wb-muted:#526278; --wb-accent:#007a5c; --wb-active:#00694f;
+}
+[data-palette="cute"] {
+  --wb-page:#fdf6fa; --wb-sidebar:#ffeaf1; --wb-line:#ecd5df;
+  --wb-ink:#412936; --wb-muted:#725464; --wb-accent:#b03267; --wb-active:#942753;
+}
+[data-palette="ocean"] {
+  --wb-page:#f3f8fc; --wb-sidebar:#e5f2fb; --wb-line:#cfdfea;
+  --wb-ink:#1d344b; --wb-muted:#49637a; --wb-accent:#11689c; --wb-active:#135681;
+}
+[data-palette="forest"] {
+  --wb-page:#f3f9f5; --wb-sidebar:#e5f3eb; --wb-line:#cee2d7;
+  --wb-ink:#203d32; --wb-muted:#496659; --wb-accent:#216f50; --wb-active:#19583e;
+}
+[data-palette="sunset"] {
+  --wb-page:#fcf7f2; --wb-sidebar:#ffeddf; --wb-line:#ead8c8;
+  --wb-ink:#473126; --wb-muted:#785846; --wb-accent:#a9471b; --wb-active:#8e3c18;
+}
+
+/* Dim the surface rather than fading both the label and its background. */
+button.wb-palette-action:disabled,
+.workbench-shell[data-palette][data-workbench-tone="light"] .ai-workspace-new:disabled {
+  background-color:color-mix(in srgb,var(--wb-muted, #526278) 9%,white);
+  border-color:var(--wb-line, #dce3eb);
+  color:var(--wb-muted, #526278);
+  opacity:1;
+  cursor:not-allowed;
+}
+
+/* Limit accent substitutions to controls. Keep status, terminal and preview colors intact. */
+@scope (.workbench-shell[data-palette][data-workbench-tone="light"]) to ([data-theme-preserve]) {
+  :scope { background-color:var(--wb-page); color:var(--wb-ink); }
+  .workbench-main > header, [data-settings-category-bar] {
+    background-color:var(--wb-page);
+    border-color:var(--wb-line);
+  }
+  .workbench-main > header h2 { color:var(--wb-ink); }
+  .ai-workspace-shell { --chat-accent:var(--wb-accent); --chat-surface:var(--wb-page); }
+  [data-cursor-picker] { --pointer-accent:var(--wb-accent); }
+  .device-card[data-accent] {
+    --device-accent:var(--wb-accent);
+    --device-surface:var(--wb-page);
+    --device-divider:var(--wb-line);
+    --tw-ring-color:color-mix(in srgb,var(--wb-accent) 48%,transparent);
+  }
+  .device-wifi-dialog[data-accent] { --wifi-accent:var(--wb-accent); }
+  .device-card-selection[aria-pressed="true"] {
+    color:var(--wb-active);
+    border-color:color-mix(in srgb,var(--wb-accent) 35%,transparent);
+  }
+  .device-card-avatar[data-online="true"], .device-card-state[data-online="true"] {
+    color:var(--wb-active);
+    background-color:color-mix(in srgb,var(--wb-accent) 10%,transparent);
+  }
+  [data-center-page][aria-selected="false"] { border-color:var(--wb-line); }
+  [data-center-page], .preferences-category-grid, .preferences-software-directory,
+  .ai-workspace-top > [role="group"], #settings-appearance h3, [role="switch"] + span {
+    --color-emerald-50:var(--wb-sidebar);
+    --color-emerald-500:var(--wb-accent);
+    --color-emerald-700:var(--wb-active);
+    --color-emerald-800:var(--wb-active);
+  }
+}

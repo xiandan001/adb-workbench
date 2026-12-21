@@ -1,30 +1,12 @@
 const { tr } = require('./localization.cjs');
 const path = require('node:path');
-const { createAiToolsController } = require('./ai-tools-controller.cjs');
 const { createAiToolsStore } = require('./ai-tools-store.cjs');
 const { createAppModelSelection, modelSourceStatus } = require('./ai-app-selection.cjs');
 const { describeAppProvider } = require('./ai-app-provider.cjs');
-const { createLocalAiAccounts } = require('./ai-local-accounts.cjs');
-const { createCodexAccountDetails } = require('./ai-codex-account-details.cjs');
 const { createChatGptSession } = require('./ai-chatgpt-session.cjs');
-const { createChatGptCommands } = require('./ai-chatgpt-commands.cjs');
-const { createAiToolsConfig } = require('./ai-tools-config.cjs');
-const { getAiToolsCatalog } = require('./ai-tools-catalog.cjs');
-const { createAiToolsQuota } = require('./ai-tools-quota.cjs');
-const { createAiToolsModels } = require('./ai-tools-models.cjs');
-const { createAiToolsProbe } = require('./ai-tools-probe.cjs');
-const { createAiToolsSessions } = require('./ai-tools-sessions.cjs');
-const { createAiToolsRouter } = require('./ai-tools-router.cjs');
-const { createAiToolsResources } = require('./ai-tools-resources.cjs');
-const { createAiToolsProjects } = require('./ai-tools-projects.cjs');
-const { createAiToolsPortable } = require('./ai-tools-portable.cjs');
-const { createAiToolsSkills } = require('./ai-tools-skills.cjs');
 const { readSafe, fail } = require('./ai-tools-file-safety.cjs');
-const { findExecutable, launchTerminal } = require('./ai-tools-launcher.cjs');
-const { requestJson, createAiToolsNetwork } = require('./ai-tools-network.cjs');
-const appMessageDialog = require('./app-message-dialog.cjs');
 
-let controller;
+let controller, migrationReserved = false;
 let appModel;
 function getExternalModelSelection() {
   try {
@@ -47,9 +29,6 @@ function register(ipcMain) {
   // Constructors are lazy: no CLI configuration, credential import or quota
   // request is performed when this feature registers or a page opens.
   const store = createAiToolsStore({ directory, ...encryption });
-  const tools = getAiToolsCatalog();
-  const localAccounts = createLocalAiAccounts({ tools: tools.filter(tool => tool.id !== 'codex' && tool.id !== 'claude') });
-  const codexAccount = createCodexAccountDetails();
   const openChatGpt = url => {
     const target = new URL(url);
     if (target.origin === 'https://auth.openai.com' && target.pathname === '/api/accounts/authorize'
@@ -60,6 +39,40 @@ function register(ipcMain) {
   appModel = createAppModelSelection({
     directory, getProvider: id => store.getProvider(id, { fresh: true }), describeProvider: describeAppProvider, chatGpt,
   });
+  ipcMain.handle('ai-tools:request', (event, args) => {
+    const owner = getMainWindow();
+    if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== event.sender.mainFrame || migrationReserved) {
+      return { success: false, error: { code:'AI_TOOLS_UNAVAILABLE', message: tr('AI 工具管理暂不可用，请稍后重试。') } };
+    }
+    controller ||= createController({ app, clipboard, dialog, shell, getMainWindow, getLogAnalyzerWindow, vip, directory, encryption, store, chatGpt, openChatGpt });
+    return controller.execute(event, args);
+  });
+}
+
+// Model routing remains available without loading CLI sessions, projects,
+// local usage, probes, the optional tool catalog or their configuration.
+function createController({ app, clipboard, dialog, shell, getMainWindow, getLogAnalyzerWindow, vip, directory, encryption, store, chatGpt, openChatGpt }) {
+  const { createAiToolsController } = require('./ai-tools-controller.cjs');
+  const { createLocalAiAccounts } = require('./ai-local-accounts.cjs');
+  const { createCodexAccountDetails } = require('./ai-codex-account-details.cjs');
+  const { createChatGptCommands } = require('./ai-chatgpt-commands.cjs');
+  const { createAiToolsConfig } = require('./ai-tools-config.cjs');
+  const { getAiToolsCatalog } = require('./ai-tools-catalog.cjs');
+  const { createAiToolsQuota } = require('./ai-tools-quota.cjs');
+  const { createAiToolsModels } = require('./ai-tools-models.cjs');
+  const { createAiToolsProbe } = require('./ai-tools-probe.cjs');
+  const { createAiToolsSessions } = require('./ai-tools-sessions.cjs');
+  const { createAiToolsRouter } = require('./ai-tools-router.cjs');
+  const { createAiToolsResources } = require('./ai-tools-resources.cjs');
+  const { createAiToolsProjects } = require('./ai-tools-projects.cjs');
+  const { createAiToolsPortable } = require('./ai-tools-portable.cjs');
+  const { createAiToolsSkills } = require('./ai-tools-skills.cjs');
+  const { findExecutable, launchTerminal } = require('./ai-tools-launcher.cjs');
+  const { requestJson, createAiToolsNetwork } = require('./ai-tools-network.cjs');
+  const appMessageDialog = require('./app-message-dialog.cjs');
+  const tools = getAiToolsCatalog();
+  const localAccounts = createLocalAiAccounts({ tools: tools.filter(tool => tool.id !== 'codex' && tool.id !== 'claude') });
+  const codexAccount = createCodexAccountDetails();
   const chatGptCommands = createChatGptCommands({
     session: chatGpt, appModel, openBrowser: openChatGpt, codexAccount,
     getLocalUsage: profileId => require('./ai-outbound-transport.cjs').getChatGptUsage(profileId),
@@ -70,7 +83,7 @@ function register(ipcMain) {
   const probeRequest = createAiToolsNetwork({ timeoutMs: 45000, maxBytes: 128 * 1024 }).requestJson;
   const localProbeRequest = createAiToolsNetwork({ transport: require('node:http').request, allowLoopback: true, timeoutMs: 45000, maxBytes: 128 * 1024 }).requestJson;
   const resources = createAiToolsResources({ directory, home: app.getPath('home'), backupDirectory: path.join(directory, 'resource-backups'), ...encryption });
-  controller = createAiToolsController({ store, appModel, localAccounts, codexAccount, chatGptCommands, config, quota: createAiToolsQuota(), models: createAiToolsModels({ request: requestJson, resolveLocal: router.localModels }), sessions: createAiToolsSessions({ home: app.getPath('home'), directory, ...encryption }),
+  return createAiToolsController({ store, appModel, localAccounts, codexAccount, chatGptCommands, config, quota: createAiToolsQuota(), models: createAiToolsModels({ request: requestJson, resolveLocal: router.localModels }), sessions: createAiToolsSessions({ home: app.getPath('home'), directory, ...encryption }),
     openClaudeUsage: () => shell.openExternal('https://claude.ai/settings/usage'),
     probe: createAiToolsProbe({ request: probeRequest, requestLocal: localProbeRequest, resolveLocal: router.localProbe }),
     confirmProbe: async plan => {
@@ -101,7 +114,6 @@ function register(ipcMain) {
       }
     },
   });
-  controller.register(ipcMain);
 }
 
 function createMigrationService() {
@@ -113,4 +125,9 @@ function createMigrationService() {
 }
 
 module.exports = { register, createMigrationService, getExternalModelSelection,
-  getAppModelTarget: () => appModel?.getTarget() ?? null, reserveForMigration: () => controller?.reserveForMigration() ?? Promise.resolve(() => {}), cleanup: () => controller?.dispose() ?? Promise.resolve() };
+  getAppModelTarget: () => appModel?.getTarget() ?? null, reserveForMigration: async () => {
+    if (controller) return controller.reserveForMigration();
+    if (migrationReserved) throw fail('AI_TOOLS_BUSY', tr('AI 工具管理暂不可用，请稍后重试。'));
+    migrationReserved = true;
+    return () => { migrationReserved = false; };
+  }, cleanup: () => controller?.dispose() ?? Promise.resolve() };

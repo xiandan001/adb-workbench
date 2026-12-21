@@ -20,6 +20,7 @@ function boundedBundle(entries) {
 async function computeWorkspaceJob(command, args, { flag } = {}) {
   const checkCancelled = () => require('./ai-workspace-store-async.cjs').cancelled(flag);
   if (command === 'clone') return copy(args.value);
+  if (command === 'rank-evidence') return require('./ai-analysis-scope.cjs').rankScope(args, checkCancelled);
   if (command === 'freeze-preview') { const bytes = contentBytes(args.value); return { preview: copy(args.value), bytes }; }
   if (command === 'fingerprints') {
     if (!Array.isArray(args.entries) || args.entries.length > 32) throw evidenceLimit();

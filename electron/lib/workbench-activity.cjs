@@ -2,8 +2,22 @@ const { randomUUID } = require('node:crypto');
 const { tr } = require('./localization.cjs');
 
 const ACTIVE = new Set(['running', 'cancelling']);
-const KINDS = new Set(['ai', 'task', 'guard', 'recording', 'reproduction', 'export', 'inspection', 'performance']);
-const PAGES = new Set(['ai-workspace', 'logs', 'tasks', 'quality', 'devices', 'reproduction', 'artifacts', 'performance']);
+const KINDS = new Set(['ai', 'task', 'guard', 'recording', 'reproduction', 'export', 'inspection', 'performance', 'ide', 'mirror', 'logs', 'transfer']);
+const PAGES = new Set(['ai-workspace', 'logs', 'tasks', 'quality', 'devices', 'reproduction', 'artifacts', 'performance', 'ide', 'ssh']);
+function applyAnalysisProgress(item, { phase, currentBatch, totalBatches, completedBatches }) {
+  if (item.kind !== 'ai' || item.target.page !== 'ai-workspace' || item.status !== 'running'
+    || ![currentBatch, totalBatches, completedBatches].every(Number.isSafeInteger)
+    || currentBatch < 1 || currentBatch > totalBatches || completedBatches < currentBatch - 1 || completedBatches > currentBatch) return;
+  switch (phase) {
+    case 'analyzing': item.stage = tr('正在分析第 {0} 批，共 {1} 批', { 0: currentBatch, 1: totalBatches }); break;
+    case 'summarizing': item.stage = tr('正在汇总阶段结果'); break;
+    case 'finalizing': item.stage = tr('正在生成最终汇总'); break;
+    case 'validating': item.stage = tr('正在校验分析结果'); break;
+    default: return;
+  }
+  item.batchProgress = Object.freeze({ phase, currentBatch, totalBatches, completedBatches });
+  item.progress = Math.floor(100 * completedBatches / totalBatches);
+}
 const text = (value, length = 240) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, length) : '';
 
 function createActivityRegistry({ broadcast = () => {}, now = Date.now, limit = 40 } = {}) {
@@ -29,6 +43,15 @@ function createActivityRegistry({ broadcast = () => {}, now = Date.now, limit = 
       target: { page: input.target.page, id: text(input.target.id, 180), deviceId: text(input.target.deviceId) },
       status: 'running', stage: text(input.stage), detail: '', startedAt: now(), updatedAt: now(),
       canCancel: typeof input.cancel === 'function', cancel: typeof input.cancel === 'function' ? input.cancel : null };
+    if (['mirror','performance','logs'].includes(item.kind) && Number.isSafeInteger(input.target.generation)) {
+      item.target.generation = input.target.generation;
+      if (item.kind === 'performance' && Number.isSafeInteger(input.target.intervalMs)) {
+        item.target.intervalMs = input.target.intervalMs;
+        item.target.includeProcesses = input.target.includeProcesses === true;
+      }
+      if (item.kind === 'logs' && Array.isArray(input.target.buffers))
+        item.target.buffers = Object.freeze(input.target.buffers.filter(key => ['main','system','radio','events','crash','kernel','app','core','init','kmsg'].includes(key)).slice(0,10));
+    }
     records.set(id, item); publish(); return id;
   }
   function update(id, patch = {}) {
@@ -38,13 +61,23 @@ function createActivityRegistry({ broadcast = () => {}, now = Date.now, limit = 
     for (const key of ['stage', 'detail']) if (Object.hasOwn(patch, key)) item[key] = text(patch[key], key === 'detail' ? 1000 : 240);
     if (Number.isFinite(patch.progress) && patch.progress >= 0 && patch.progress <= 100) item.progress = patch.progress;
     else if (Object.hasOwn(patch, 'progress')) delete item.progress;
+    if (patch.batchProgress) applyAnalysisProgress(item, patch.batchProgress);
     if (item.kind === 'task' && item.stage === stage && item.detail === detail && item.progress === progress) return true;
     item.updatedAt = now(); publish(); return true;
   }
   function finish(id, patch = {}) {
     const item = records.get(id);
     if (!item || !ACTIVE.has(item.status)) return false;
-    update(id, patch);
+    // Successful local preparation hands off to the preview, not an AI result.
+    if (patch.transient && patch.status === 'completed' && item.kind === 'ai' && item.target.page === 'ai-workspace') {
+      records.delete(id); publish(); return true;
+    }
+    if (item.batchProgress || (item.kind === 'ai' && item.target.page === 'ai-workspace' && patch.turnId)) {
+      delete item.batchProgress;
+      item.stage = '';
+      item.detail = text(patch.detail, 1000);
+      if (patch.status === 'completed' && typeof patch.turnId === 'string') item.target.turnId = text(patch.turnId, 180);
+    } else update(id, patch);
     item.status = ['failed', 'cancelled'].includes(patch.status) ? patch.status : 'completed';
     item.endedAt = now(); item.updatedAt = now(); item.canCancel = false; item.cancel = null;
     delete item.progress;

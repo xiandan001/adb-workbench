@@ -26,7 +26,7 @@ export default function LogSessionManager({ isDark, disabled = false, canRestore
   useLayoutEffect(() => { currentSource.current = sourceIdentity; }, [sourceIdentity]);
   const visibleSessions = useMemo(() => { void locale; return filterLogSessions(sessions, query, period); }, [sessions, query, period, locale]);
   const panel = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-300 text-slate-800';
-  const button = `rounded-lg border px-2.5 py-1.5 text-xs disabled:opacity-40 ${panel}`;
+  const button = 'wb-btn';
   const trigger = portalDialog ? 'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-slate-400/10 disabled:opacity-40' : `${button} flex items-center gap-1`;
 
   useEffect(() => {
@@ -120,22 +120,22 @@ export default function LogSessionManager({ isDark, disabled = false, canRestore
         aria-label={mode === 'save' ? tr("保存分析会话") : tr("恢复分析会话")} className={`m-auto w-[min(42rem,94vw)] max-h-[85vh] overflow-y-auto rounded-xl border p-5 shadow-2xl backdrop:bg-black/50 ${panel}`}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="font-semibold">{mode === 'save' ? tr("保存分析会话到本机") : tr("历史分析会话")}</h2>
-          <button type="button" aria-label={tr("关闭会话窗口")} onClick={close}><X size={18} /></button>
+          <button type="button" aria-label={tr("关闭会话窗口")} className="wb-icon-btn wb-ghost" onClick={close}><X size={18} /></button>
         </div>
         {mode === 'save' ? (
           <>
             <label className="block text-xs mb-1" htmlFor="log-session-name">{tr("会话名称")}</label>
-            <input id="log-session-name" autoFocus value={name} maxLength={80} onChange={event => setName(event.target.value)} className={`w-full rounded-lg border p-2 ${panel}`} />
+            <input id="log-session-name" autoFocus value={name} maxLength={80} onChange={event => setName(event.target.value)} className="wb-field w-full" />
             <p className="mt-3 text-sm">{tr("保存当前已加载的 {0} 条日志（不受过滤影响）、{1} 个问题标记、已捕获的 AI 证据和对话。数据仅保存在本机，不自动上传。", { 0: entryCount.toLocaleString(getLocale()), 1: markerCount })}</p>
             <p className="mt-2 text-xs opacity-80">{tr("每份上限：50,000 条已加载日志、100,000 条引用证据、500 个标记、500 轮对话、64 MB。超限会拒绝保存，不会截断。")}</p>
             {truncated && <p className="mt-2 text-xs text-amber-500">{tr("当前窗口的日志已受显示上限限制；更早、未加载的日志不包含在此次会话中。问题标记保留添加时的原文与上下文。")}</p>}
-            <button type="button" disabled={busy || !name.trim()} onClick={save} className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white disabled:opacity-40">{busy ? tr("保存中…") : tr("确认保存")}</button>
+            <button type="button" disabled={busy || !name.trim()} onClick={save} className="wb-btn wb-primary mt-4">{busy ? tr("保存中…") : tr("确认保存")}</button>
           </>
         ) : (
           <>
             <p className="mb-3 text-xs opacity-80">{tr("恢复只替换当前视图，不抓日志、不调用 AI；历史 AI 对话为只读。")}</p>
-            <div className="mb-3 flex flex-wrap gap-2">
-              <label className={`flex min-w-48 flex-1 items-center gap-2 rounded-lg border px-2 ${panel}`}><Search size={14} /><input aria-label={tr("搜索会话名称或设备")} placeholder={tr("搜索名称或设备")} value={query} onChange={event => setQuery(event.target.value)} className="min-w-0 w-full bg-transparent py-2 text-sm outline-none" /></label>
+            <div className="mb-3 wb-actions">
+              <label className="relative min-w-0 flex-[1_1_14rem]"><Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 opacity-60" /><input aria-label={tr("搜索会话名称或设备")} placeholder={tr("搜索名称或设备")} value={query} onChange={event => setQuery(event.target.value)} className="wb-field w-full pl-9" /></label>
               <SelectMenu id="session-date-filter" value={period} onChange={setPeriod} isDark={isDark} className="w-32" options={[{ value: 'all', label: tr("全部日期") }, { value: 'today', label: tr("今天") }, { value: '7', label: tr("最近 7 天") }, { value: '30', label: tr("最近 30 天") }, { value: '90', label: tr("最近 90 天") }]} />
             </div>
             {busy && <p className="my-2 text-xs" role="status">{tr("处理中…")}</p>}
@@ -148,21 +148,21 @@ export default function LogSessionManager({ isDark, disabled = false, canRestore
             </div>
             {selected && <div className="mt-4 rounded-lg border border-emerald-500/30 p-3">
               <p className="truncate text-sm font-medium">{tr("已选择：{0}", { 0: selected.name })}</p>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mt-3 wb-actions">
                 <button type="button" disabled={busy || !canRestore} onClick={() => setAction('restore')} className={button}>{tr("恢复会话")}</button>
                 <button type="button" disabled={busy} onClick={() => { setAction('rename'); setName(selected.name); }} className={`${button} flex items-center gap-1`}><Pencil size={12} />{tr("重命名")}</button>
-                <button type="button" disabled={busy} onClick={() => setAction('delete')} className={`${button} flex items-center gap-1 text-red-500`}><Trash2 size={12} />{tr("移至回收站")}</button>
+                <button type="button" disabled={busy} onClick={() => setAction('delete')} className="wb-btn wb-danger"><Trash2 size={12} />{tr("移至回收站")}</button>
               </div>
               {!canRestore && <p className="mt-2 text-xs text-amber-500">{tr('保存快照不会停止采集；恢复前请先停止采集和 AI。')}</p>}
-              <div className="mt-3 flex flex-wrap gap-2"><SelectMenu value={compareId} onChange={setCompareId} isDark={isDark} ariaLabel={tr('对比另一份会话')} disabled={busy}
+              <div className="mt-3 wb-actions"><SelectMenu value={compareId} onChange={setCompareId} isDark={isDark} ariaLabel={tr('对比另一份会话')} disabled={busy}
                 options={sessions.filter(item => item.id !== selected.id).map(item => ({ value: item.id, label: item.name }))} placeholder={tr('对比另一份会话')} className="min-w-0 flex-1" />
                 <button type="button" disabled={busy || !compareId || compareId === selected.id} onClick={() => setComparison({ beforeId: selected.id, afterId: compareId })} className={button}>{tr('本地比较')}</button></div>
-              {action === 'rename' && <label className="mt-3 block text-xs">{tr("新名称")}<input aria-label={tr("会话新名称")} value={name} maxLength={80} onChange={event => setName(event.target.value)} className={`mt-1 block w-full rounded-lg border p-2 ${panel}`} /></label>}
+              {action === 'rename' && <label className="mt-3 block text-xs">{tr("新名称")}<input aria-label={tr("会话新名称")} value={name} maxLength={80} onChange={event => setName(event.target.value)} className="wb-field mt-1 block w-full" /></label>}
               {action === 'restore' && <p className="mt-3 text-xs text-amber-500">{hasUnsaved ? tr('当前有未保存更改。可以先保存当前快照，再恢复所选会话。保存失败不会替换当前内容。') : tr('恢复只替换当前视图，不抓日志、不调用 AI；历史 AI 对话为只读。')}</p>}
               {action === 'delete' && <p className="mt-3 text-xs text-amber-500">{tr("确认将“{0}”移至系统回收站？当前已打开的视图不受影响，可从回收站恢复文件。", { 0: selected.name })}</p>}
               {action && <div className="mt-3 flex gap-2">
-                {action === 'restore' && hasUnsaved && <button type="button" disabled={busy || !canRestore} onClick={() => runAction('restore-save')} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs text-white disabled:opacity-40">{tr('先保存当前再恢复')}</button>}
-                <button type="button" disabled={busy || (action === 'restore' && !canRestore) || (action === 'rename' && !name.trim())} onClick={() => runAction(action)} className={`rounded-lg px-3 py-2 text-xs disabled:opacity-40 ${action === 'delete' ? 'bg-red-600 text-white' : action === 'restore' && hasUnsaved ? button : 'bg-emerald-600 text-white'}`}>{action === 'restore' ? tr("替换视图并恢复") : action === 'rename' ? tr("保存名称") : tr("确认移至回收站")}</button>
+                {action === 'restore' && hasUnsaved && <button type="button" disabled={busy || !canRestore} onClick={() => runAction('restore-save')} className="wb-btn wb-primary">{tr('先保存当前再恢复')}</button>}
+                <button type="button" disabled={busy || (action === 'restore' && !canRestore) || (action === 'rename' && !name.trim())} onClick={() => runAction(action)} className={action === 'delete' ? 'wb-btn wb-danger' : action === 'restore' && hasUnsaved ? button : 'wb-btn wb-primary'}>{action === 'restore' ? tr("替换视图并恢复") : action === 'rename' ? tr("保存名称") : tr("确认移至回收站")}</button>
                 <button type="button" disabled={busy} onClick={() => setAction('')} className={button}>{tr("取消")}</button>
               </div>}
             </div>}

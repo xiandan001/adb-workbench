@@ -67,11 +67,21 @@ let historyCache = null;
 let historyStore;
 let historyRecoveryChecked = false;
 let taskWorker = null;
+let flightSink, flightToken='';
+function setFlightSink(sink) {
+  flightSink=sink;
+  flightToken=sink?require('node:crypto').randomUUID():'';
+  taskWorker?.postMessage({type:'flight:capture',token:flightToken});
+}
+function publishFlight(row,runId,protocolOnly) {
+  try{flightSink?.(row,runId,protocolOnly);}catch{ /* Evidence must not affect a committed round. */ }
+}
 let taskWorkerFailed = false;
 let workerBroadcastTimer = null;
 const pendingTaskIds = new Set();
 let stateRevision = 0;
 let detailFrame = null, detailOwner = null, activityRevision = 0;
+let agentSelection = null;
 const activityRows = new Map();
 const activityFields = ['id', 'scriptName', 'status', 'error', 'startedAt', 'createdAt', 'endedAt'];
 const activityRow = task => Object.fromEntries(activityFields.map(key => [key, task[key]]));
@@ -94,6 +104,7 @@ function watchTaskOwner(sender) {
   observedOwners.add(sender);
   const clear = () => {
     if (detailOwner === sender) { detailFrame = null; detailOwner = null; }
+    if (agentSelection?.owner === sender) agentSelection = null;
     ownerEpochs.set(sender, (ownerEpochs.get(sender) || 0) + 1);
     taskTargets.clearOwner(sender.id); reruns.clearOwner(sender.id); rs232RunReviews.clearOwner(sender.id);
   };
@@ -176,13 +187,21 @@ async function stressRecord(id) {
   return saved;
 }
 
-async function compareStress({beforeId,afterId}) {
+async function compareStress({beforeId,afterId,firmwareOnly}) {
   const before=await stressRecord(beforeId), after=await stressRecord(afterId);
-  return require('./task-stress-review.cjs').compare(checkpointRoot(),before,after);
+  return require('./task-stress-review.cjs').compare(checkpointRoot(),before,after,{firmwareOnly:firmwareOnly===true});
 }
 
 function register(ipcMain) {
   let exporting=false;
+  let quality;
+  const qualityService=()=>quality ||= require('./quality-trends-service.cjs').createQualityService({
+    directory:app.getPath('userData'),root:checkpointRoot(),runProductTrial,
+    saveDialog:()=>require('electron').dialog.showSaveDialog(ctx.getMainWindow(),{
+      title:tr('导出质量趋势'),defaultPath:path.join(app.getPath('downloads'),'quality-trends.xlsx'),
+      filters:[{name:'Excel',extensions:['xlsx']}],properties:['showOverwriteConfirmation']
+    })
+  });
   ipcMain.handle('task-center:stress:xlsx', async (event, args) => {
     if (!ownsTaskWindow(event) || exporting) return {ok:false,error:tr('请在应用主窗口操作任务。')};
     exporting=true;
@@ -236,6 +255,11 @@ function register(ipcMain) {
       const record = await indexedTaskRun(args.taskId,true);
       return { review:await roundActions.navigate(record,roundActions.archiveFor(checkpointRoot(),record,stressCheckpoint),args) };
     },
+    'quality:report': (args,sender)=>qualityService().report(args,sender),
+    'quality:portfolio': (args,sender)=>qualityService().portfolio(args,sender),
+    'quality:bisect': (args,sender)=>qualityService().bisect(args,sender),
+    'quality:save': args=>qualityService().save(args),
+    'quality:export': (args,sender)=>qualityService().exportReport(args,sender),
     'rerun:protocol-draft': async args => {
       const record = await indexedTaskRun(args.taskId);
       const saved = await indexedTaskRun(args.taskId,true);
@@ -334,8 +358,11 @@ function register(ipcMain) {
 
   ipcMain.handle('task-center:stress:recordAction', async (event, args) => {
     try {
+      if (!ownsTaskWindow(event)) return { ok:false,error:tr('请在应用主窗口操作任务。') };
       const deviceId = normalizeDeviceId(args?.deviceId);
       if (!deviceId) return { ok: false, error: 'device_required' };
+      if (!args.binding || args.binding.id!==deviceId) return { ok:false,error:tr('设备连接已变化，请重新核对目标后重试。') };
+      resolveDeviceRef(deviceId,{deviceRef:args.binding,requireBinding:true});
       const result = await recordStressAction(createRecorderTask(event.sender, deviceId), deviceId, args || {});
       return { ok: result.ok, ...result };
     } catch (error) {
@@ -380,6 +407,11 @@ function register(ipcMain) {
   });
 
   ipcMain.handle('task-center:state', () => taskStateSnapshot());
+  ipcMain.on?.('task-center:review-selection',(event,id)=>{
+    if (!ownsTaskWindow(event)) return;
+    watchTaskOwner(event.sender);
+    agentSelection = typeof id==='string' && /^task-\d+-[a-f\d]{1,32}$/i.test(id) && id.length<=128 ? {owner:event.sender,id} : null;
+  });
   ipcMain.handle('task-center:activity-state', event => ownsTaskWindow(event) ? {
     ok: true, revision: activityRevision, activeTasks: Array.from(activeTasks.values(), row => activityRow(row.publicSnapshot || row)),
     history: readHistory().map(activityRow)
@@ -393,8 +425,16 @@ function register(ipcMain) {
   });
 }
 
+let taskAdmission;
+// A main-process-only admission guard. Renderer IPC has no trusted argument
+// and cannot confer unattended execution by supplying a field on run options.
+const labReservation = Symbol('lab-reservation');
 async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {}) {
+  let admittedId;
   try {
+    const automatic = trusted[labReservation];
+    if (automatic && !automatic.current()) return {ok:false,code:'STATION_FORBIDDEN'};
+    if (args.queueTaskId && (!args.stationId || !args.preflightFingerprint || !taskAdmission?.mayReview(args.queueTaskId,args.stationId))) return {ok:false,code:'TASK_PREFLIGHT_CHANGED'};
     const devices = normalizeDeviceIds(deviceIds);
     const rawScript = args?.scriptId ? readScripts().find(item => item.id === args.scriptId) : script;
     let nextScript = args?.scriptId ? rawScript : normalizeScript(rawScript);
@@ -404,7 +444,7 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
     const serial = serialHelper.validateSerialPlan(nextScript);
     ipProtocol.validateIpPlan(rawScript);
     const ipCommands = ipProtocol.validateIpPlan(nextScript), protocolOnly = ipProtocol.protocolOnly(nextScript.steps);
-    if (ipCommands.length && (!args.preflightFingerprint || !ownsTaskWindow({sender, senderFrame:sender?.mainFrame}))) return {ok:false, code:'TASK_PREFLIGHT_CHANGED'};
+    if (ipCommands.length && (!args.preflightFingerprint || (!automatic && !ownsTaskWindow({sender, senderFrame:sender?.mainFrame})))) return {ok:false, code:'TASK_PREFLIGHT_CHANGED'};
     if (!protocolOnly && devices.length === 0) return { ok: false, error: tr("请至少选择一台在线设备") };
     if ((serial.active || ipCommands.length) && (protocolOnly ? devices.length !== 0 : devices.length !== 1)) {
       return { ok: false, code: 'TASK_RS232_TARGETS', error: tr('含 RS232 的任务仅支持一个串口；混合任务可另选一台设备。') };
@@ -413,6 +453,10 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
     if (serial.active && !args.preflightFingerprint) return { ok: false, code: 'TASK_RS232_PREFLIGHT', error: tr('请先核对并确认当前 RS232 串口及测试计划。') };
     const expected = args.preflightFingerprint ? await inspectInlineTaskRun({ ...args, script: rawScript, deviceIds: devices }) : null;
     if (expected && (!expected.ok || expected.fingerprint !== args.preflightFingerprint)) return { ok: false, code: 'TASK_PREFLIGHT_CHANGED', preflight: expected };
+    if (automatic) {
+      if (!automatic.current() || rawScript!==script) return {ok:false,code:'STALE_BINDING'};
+      if (!require('./lab-task-policy.cjs').autoEligible(rawScript,expected)) return {ok:false,code:'MANUAL_REQUIRED'};
+    }
     const reviewedWrites = (serial.commands || []).filter(command => command.requiresConfirmation);
     if (reviewedWrites.length && !rs232RunReviews.consume({ id: args.rs232ReviewId, ownerId: sender?.id,
       fingerprint: expected?.fingerprint, stepIds: reviewedWrites.map(command => command.stepId), confirmed: args.confirmedRs232StepIds })) {
@@ -437,6 +481,7 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
     }
     assertTaskPlatform(nextScript, devices);
     const deviceRefs = Object.fromEntries(devices.map(id => [id, resolveDeviceRef(id)]));
+    if (automatic && expected.deviceGenerations.some(([id])=>taskTargetInUse(id))) return {ok:false,code:'RESOURCE_BUSY'};
     if (expected?.deviceGenerations?.some(([id, generation]) => deviceRefs[id]?.generation !== generation || taskTargetInUse(id))) {
       return { ok: false, code: 'TASK_PREFLIGHT_CHANGED' };
     }
@@ -445,16 +490,44 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
     if (aiTargetDeviceId && (devices.length !== 1 || devices[0] !== aiTargetDeviceId)) return { ok: false, code: 'TASK_TARGET_DEVICE', error: tr('此 AI 控件任务仅适用于来源设备 {0}；请选回原设备，或在新设备重新读取并选择控件。', { 0: aiTargetDeviceId }) };
     const connection = serial.active ? require('./serial.cjs').protocolTaskConnection() : null;
     const ipTarget = expected?.ipTarget;
+    if (automatic) {
+      // Preflight may have yielded while discovering the device and checking
+      // the station. Check the live port once more before consuming the lease.
+      if (connection && (connection.status!=='connected' || connection.sessionId!==args.serialSessionId))
+        return {ok:false, code:'STALE_BINDING'};
+      const liveIp=ipTarget && require('./ip-control-ipc.cjs').protocolTaskTarget();
+      if (ipTarget && ipProtocol.binding(liveIp)!==ipProtocol.binding(ipTarget))
+        return {ok:false, code:'STALE_BINDING'};
+      if (connection?.busy || liveIp?.busy) return {ok:false,code:'RESOURCE_BUSY'};
+    }
     if (protocolOnly) nextScript = { ...nextScript, acceptance: { ...nextScript.acceptance, failOnCrash: false, failOnAnr: false },
       report: { ...nextScript.report, includePerformance: false, includeAiSummary: false } };
     const protocolLabel = [connection && `RS232 ${connection.path}`, ipTarget && `${ipTarget.mode} ${ipTarget.peerHost || ipTarget.host}:${ipTarget.peerPort || ipTarget.port}`].filter(Boolean).join(' / ');
     const task = createTask(nextScript, protocolOnly ? [protocolLabel] : devices, sender, args || {});
+    task.verifiedStation = require('./task-run-manifest.cjs').verifiedStation(expected?.station,args.boardProof);
+    if(task.verifiedStation){
+      const grant=require('./lab-network.cjs').currentGrant();
+      if(grant?.role==='executor' && grant.stations.includes(task.verifiedStation.stationId)){
+        task.verifiedStation.labScope={organization:grant.organization,project:grant.project};
+        // Preserve attribution even if input capture fails before the worker starts.
+        task.comparison=createRunComparisonIdentity(task.script,task);
+      }
+    }
     task.deviceRefs = deviceRefs;
     task.adbPath = protocolOnly ? '' : getAdbCommand();
     task.hdcPath = devices.some(isHarmonyDevice) ? getHdcCommand() : '';
     task.analysisOrigin = normalizeTaskOrigin(trusted.analysisOrigin || savedScript?.analysisOrigin);
     task.aiTargetDeviceId = aiTargetDeviceId;
     task.parentTaskId = typeof trusted.parentTaskId === 'string' ? trusted.parentTaskId : '';
+    if (taskAdmission) {
+      const plan = require('./station-admission.cjs').taskPlan({check:expected,script:rawScript,connection,taskId:task.id,
+        devices:devices.map(id=>({id,generation:deviceRefs[id]?.generation}))});
+      if (automatic && !automatic.current()) return {ok:false,code:'STATION_FORBIDDEN'};
+      const grant = taskAdmission.admit(plan,args.queueTaskId);
+      if (!grant.ok) return {ok:false,code:grant.code,error:grant.blockedBy
+        ? tr('资源正由 {0} 占用，请在工位队列中查看。',{0:grant.blockedBy}) : tr('预约未就绪或绑定已变化，请在工位队列中核对。')};
+      if (grant.taskId) admittedId=task.id=grant.taskId;
+    }
     if (serial.active) {
       const lease = require('./serial.cjs').reserveProtocolTask(args.serialSessionId, serial.commands);
       taskSerialLeases.set(task.id, lease);
@@ -495,6 +568,7 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
     }
     catch (error) { task.error = error.message; task.cancelled ||= error.code === 'CANCELLED'; }
     finally { inputControllers.delete(task.id); }
+    if (admittedId && (!taskAdmission.current(admittedId) || (automatic && !automatic.valid()))) task.error=tr('预约未就绪或绑定已变化，请在工位队列中核对。');
     if (task.cancelled || task.error) {
       task.status = task.cancelled ? 'cancelled' : 'failed'; task.endedAt = new Date().toISOString();
       await finishWorkerTask(publicTask(task)); return { ok: true, task: publicTask(task) };
@@ -509,6 +583,7 @@ async function runInlineScript(script, deviceIds, sender, args = {}, trusted = {
     }
     return { ok: true, task: publicTask(task) };
   } catch (error) {
+    if (admittedId) taskAdmission.finish(admittedId,activeTasks.has(admittedId) ? null : 'failed');
     return { ok: false, error: error.message };
   }
 }
@@ -544,14 +619,137 @@ function stationReviewDependencies(queries = []) {
   };
 }
 
-function inspectInlineTaskRun(args) {
+const labDigests = new WeakMap();
+const labDigest = script => crypto.createHash('sha256').update(JSON.stringify(script)).digest('hex');
+function listLabScripts({includeHints=false}={}) {
+  // Saved scripts are replaced on write. Cache only the digest; neither
+  // commands nor device identifiers belong to the shared catalogue.
+  return readScripts().filter(script=>typeof script?.id==='string' && /^[a-z0-9_.-]{1,128}$/i.test(script.id) &&
+    typeof script.name==='string' && script.name.trim() && Array.isArray(script.steps) && script.steps.length &&
+    script.steps.every(step=>step?.type && !/firmware|flash/i.test(step.type))).slice(0,256).map(script=>{
+    if(!labDigests.has(script))labDigests.set(script,labDigest(script));
+    return {scriptId:script.id,name:script.name.replace(/[\p{C}]/gu,' ').trim().slice(0,80),digest:labDigests.get(script),
+      ...(includeHints&&{hint:require('./lab-task-policy.cjs').eligibilityHint(script)})};
+  });
+}
+
+function getLabProgress(id) {
+  const active=activeTasks.get(id);
+  const task=active?.publicSnapshot || active;
+  if(!task || !['queued','running'].includes(task.status))return null;
+  const count=value=>Number.isSafeInteger(value)&&value>0?value:0;
+  return {completed:count(task.completedSteps)+count(task.failedSteps)+count(task.unverifiedSteps)+count(task.cancelledSteps),total:count(task.totalSteps)};
+}
+
+async function inspectQueueDraft(request,localReservation=false) {
+  const details=await inspectQueuePlan(request,localReservation);
+  return details?.plan || null;
+}
+
+// Retest only an actual historical single-device check, with the same
+// saved script, physical device, firmware and station. Never flash to fit.
+async function runProductTrial(row,owner,active) {
+  const record=await indexedTaskRun(row.taskId,true);
+  const stationId=record.comparisonContext?.stationId;
+  if(!active() || !stationId || stationId!==row.station || record.deviceRuns?.length!==1 ||
+      record.mode!=='stress'||record.inputFileCount!==0||record.scriptId!==row.scriptId)return null;
+  const info=await inspectQueuePlan({stationId,revision:record.comparisonContext.revision,scriptId:record.scriptId},false);
+  if(!info?.plan.autoEligible || info.deviceIds.length!==1 || info.script.mode!=='stress' ||
+    info.script.steps.some(step=>['rs232Query','ipControlQuery','externalScript','input'].includes(step.type)))return null;
+  const id=info.deviceIds[0],source=record.deviceRuns[0];
+  if(id!==source.deviceId || isHarmonyDevice(id)||source.displayBuild!==row.build)return null;
+  const identity=createRunComparisonIdentity(info.script);
+  if(identity.scriptHash!==record.scriptHash||identity.stressPolicyHash!==record.stressPolicyHash||
+     !await verifyRerunDevices(record,[id]))return null;
+  const deviceRef=resolveDeviceRef(id,{requireBinding:true});
+  const proofs={roSerialno:['getprop','ro.serialno'],roBootSerialno:['getprop','ro.boot.serialno'],androidId:['settings','get','secure','android_id']};
+  const field=Object.keys(proofs).find(key=>source.comparisonIdentity?.[key]);
+  if(!field)return null;
+  const serial=await runRuntimeAdb(['-s',id,'shell',...proofs[field]],{deviceRef,timeoutMs:5000,maxBuffer:4096});
+  if(!serial.ok||deviceComparisonIdentity({[field]:String(serial.stdout).trim()})[field]!==source.comparisonIdentity[field])return null;
+  const build=await runRuntimeAdb(['-s',id,'shell','getprop','ro.build.display.id'],{deviceRef,timeoutMs:5000,maxBuffer:4096});
+  if(!build.ok||String(build.stdout).trim()!==source.displayBuild||!active()||
+      readScripts().find(script=>script.id===row.scriptId)!==info.script)return null;
+  resolveDeviceRef(id,{deviceRef,requireBinding:true});
+  const result=await runInlineScript(info.script,[id],owner,{scriptId:row.scriptId,stationId,
+    preflightFingerprint:info.check.fingerprint});
+  return result?.ok&&!['failed','cancelled'].includes(result.task?.status)?{taskId:result.task?.id}:null;
+}
+
+async function inspectQueuePlan({stationId,revision,scriptId,scriptDigest,autoRun}, localReservation) {
+  const {autoEligible,failureCode}=require('./lab-task-policy.cjs');
+  const reject=(code='STALE_BINDING')=>{
+    if(autoRun===true)throw Object.assign(Error(code),{code});
+    return null;
+  };
+  const station=await stationReviewDependencies().getStation(stationId);
+  if (!station || station.revision!==revision) return reject();
+  const script=readScripts().find(item=>item.id===scriptId);
+  if (!script) return reject();
+  if ((autoRun===true || scriptDigest!==undefined) && (labDigest(script)!==scriptDigest ||
+      !listLabScripts().some(s=>s.scriptId===scriptId && s.digest===scriptDigest))) return reject();
+  const deviceIds=ipProtocol.protocolOnly(script.steps) ? [] : [station.deviceId];
+  if (deviceIds.length && (!station.deviceId || script.aiTargetDeviceId && script.aiTargetDeviceId!==station.deviceId)) return reject();
+  assertTaskPlatform(script,deviceIds);
+  const hasSerial=script.steps.some(row=>row.type==='rs232Query');
+  const connection=hasSerial ? require('./serial.cjs').protocolTaskConnection() : null;
+  const check=await inspectInlineTaskRun({script,deviceIds,stationId,serialSessionId:connection?.sessionId},localReservation);
+  if (!check?.ok) return reject(failureCode(check?.issues));
+  if (check.station?.revision!==revision || scriptDigest!==undefined && readScripts().find(item=>item.id===scriptId)!==script) return reject();
+  const plan=require('./station-admission.cjs').taskPlan({check,script,connection});
+  return {script,deviceIds,check,connection,plan:{...plan,autoEligible:autoEligible(script,check)}};
+}
+
+// Called only by the local LAN scheduler. Resolve everything from the saved
+// script and station, not from the remote order or the last visible window.
+async function runLabReservation(job,isCurrent) {
+  const failure=code=>({ok:false,code});
+  const {failureCode}=require('./lab-task-policy.cjs');
+  try {
+    if(!taskAdmission || typeof isCurrent!=='function' || isCurrent()!==true || !job?.taskId ||
+        !Number.isSafeInteger(job.fence) || job.fence<=0) return failure('STATION_FORBIDDEN');
+    const {taskId,stationId,stationRevision,scriptId,scriptDigest}=job;
+    const {permitted}=require('./lab-automation.cjs');
+    const lab=require('./lab-network.cjs');
+    const authorized=()=> {
+      const live=lab.currentGrant();
+      return permitted(live,scriptId,scriptDigest) && live.autoKey===job.autoKey && live.role==='executor' &&
+        live.stations.includes(stationId) && live.organization===job.organization && live.project===job.project &&
+        live.owner===job.owner;
+    };
+    if(!authorized())return failure('STATION_FORBIDDEN');
+    const {script,deviceIds,check,connection,plan}=await inspectQueuePlan({
+      stationId,revision:stationRevision,scriptId,scriptDigest,autoRun:true
+    },false);
+    if(isCurrent()!==true || !authorized())return failure('STATION_FORBIDDEN');
+    if(require('./station-leases.cjs').binding(plan)!==job.binding)return failure('STALE_BINDING');
+    if(!plan.autoEligible)return failure('MANUAL_REQUIRED');
+    const valid=()=>authorized() && readScripts().find(item=>item.id===scriptId)===script && labDigest(script)===scriptDigest;
+    const result=await runInlineScript(script,deviceIds,null,{
+      scriptId,queueTaskId:taskId,stationId,serialSessionId:connection?.sessionId,preflightFingerprint:check.fingerprint
+    },{[labReservation]:{current:()=>valid() && isCurrent()===true,valid}});
+    if(result.ok)return {ok:true};
+    return failure(failureCode(result.preflight?.issues?.length ? result.preflight.issues : [{code:result.code}]));
+  }catch(error){
+    return failure(failureCode([{code:error.code}]));
+  }
+}
+
+function inspectInlineTaskRun(args, localReservation=false) {
   const script = args.scriptId ? readScripts().find(item => item.id === args.scriptId) : args.script;
   const queries = require('./task-rs232-readback.cjs').pendingCheckSteps(require('./task-rs232.cjs').serialPlan(script).queries);
+  const dependencies=stationReviewDependencies(queries);
   return require('./task-preflight.cjs').inspectTaskRun({ script, deviceIds: normalizeDeviceIds(args.deviceIds), serialSessionId: args.serialSessionId,
     stationId: args.stationId, stationSerialConfirmation: args.stationSerialConfirmation }, {
     listDevices: onlineTaskDevices,
-    isBusy: taskTargetInUse,
-    ...stationReviewDependencies(queries),
+    isBusy: localReservation ? () => false : taskTargetInUse,
+    ...dependencies,
+    // A local reservation can wait for a busy port. Actual execution always
+    // takes the strict preflight path and must re-confirm the live session.
+    ...(localReservation && {
+      getSerialConnection:()=>({...dependencies.getSerialConnection(),busy:false}),
+      getIpTarget:()=>({...dependencies.getIpTarget(),busy:false}),
+    }),
   });
 }
 
@@ -581,6 +779,7 @@ function ensureTaskWorker() {
   try {
     taskWorker = new Worker(getTaskCenterWorkerPath(), {
       workerData: {
+        flightCapture:flightToken,
         locale: getLocale(),
         checkpointRoot: checkpointRoot(),
         adbPath: getAdbCommand(),
@@ -621,6 +820,10 @@ function postTaskWorker(message) {
 }
 
 function handleTaskWorkerMessage(message) {
+  if(message?.type==='flight:round'){
+    if(flightToken && message.token===flightToken)publishFlight(message.row,message.runId,message.protocolOnly);
+    return;
+  }
   if (message?.type === 'package-inventory-invalidated') { require('./package-inventory.cjs').inventory.invalidate(message.deviceId); return; }
   if (message?.type === 'bridge:cancel' && message.action === 'aiSummary') { taskAiBridge.cancelRequest(message.id, message.taskId); return; }
   if (message?.type === 'progress' && message.task) {
@@ -682,6 +885,8 @@ async function finishWorkerTask(snapshot) {
   taskLifetimes.delete(taskId);
   const history = [record, ...readHistory().filter(item => item.id !== taskId)].slice(0, MAX_HISTORY);
   writeHistory(history);
+  taskAdmission?.finish(taskId,record.status);
+  require('./lab-network.cjs').onResult(record);
   retireStressCheckpoint(record);
   require('./workbench-activity.cjs').finish(taskId, { status: record.status === 'success' ? 'completed' : record.status === 'cancelled' ? 'cancelled' : 'failed', detail: record.error || record.scriptName });
   flushWorkerBroadcast();
@@ -716,6 +921,7 @@ function handleTaskWorkerFailure(error) {
   const now = new Date().toISOString();
   const failedRecords = [];
   for (const [taskId, task] of activeTasks.entries()) {
+    taskAdmission?.finish(taskId,null);
     releaseTaskSerial(taskId);
     const record = (task.script?.mode === 'stress' || task.publicSnapshot?.mode === 'stress' ? recoverStress(new Set(), taskId)[0] : null) || publicTask(task);
     if (record.status === 'running' || record.status === 'queued') {
@@ -737,7 +943,10 @@ function handleTaskWorkerFailure(error) {
       ...existing.filter(item => !failedRecords.some(record => record.id === item.id))
     ].slice(0, MAX_HISTORY);
     writeHistory(next);
-    for (const record of failedRecords) if (record.interrupted) retireStressCheckpoint(record);
+    for (const record of failedRecords) {
+      require('./lab-network.cjs').onResult(record);
+      if (record.interrupted) retireStressCheckpoint(record);
+    }
   }
   flushWorkerBroadcast();
   broadcastState();
@@ -747,7 +956,13 @@ async function handleTaskWorkerBridge(message, ownerWorker = taskWorker) {
   const action = String(message.action || '').trim();
   const payload = message.payload || {};
   let result;
-  if (action === 'perfSnapshot') {
+  if (action === 'deviceBinding') {
+    const task = activeTasks.get(payload.taskId);
+    const bound = task?.deviceRefs?.[payload.deviceId];
+    if (!bound || task.cancelled) throw new Error(tr('设备连接已变化，请重新核对目标后重试。'));
+    const current = resolveDeviceRef(payload.deviceId, { deviceRef:bound, requireBinding:true });
+    result = { generation:current.generation, transportId:current.transportId, serverSession:current.serverSession };
+  } else if (action === 'perfSnapshot') {
     result = await bridgePerformanceSnapshot(payload);
   } else if (action === 'inspection') {
     result = await bridgeInspection(payload);
@@ -864,6 +1079,7 @@ function cancelBridgeInspectionTasks(taskId) {
 function toWorkerTask(task) {
   return JSON.parse(JSON.stringify({
     ...task,
+    validateTargets: Object.keys(task.deviceRefs || {}).length > 0,
     sender: null,
     currentProc: null,
     publicSnapshot: undefined
@@ -935,7 +1151,13 @@ async function runDevice(task, run) {
   const logWindow = await startRunLogWindow(task, run, false);
   broadcastTask(task);
 
-  for (let i = 0; i < task.script.steps.length; i += 1) {
+  if (task.script.steps.some(step => step.flow)) {
+    await require('./task-visual-flow.cjs').runFlow({
+      task,run,stepRecord:createStepRun,trim:trimOutput,publish:()=>broadcastTask(task),
+      invoke:async step=>executeStep(task,run.deviceId,step,logWindow),
+      log:(record,line)=>appendTaskLog(task,'['+run.deviceId+'] '+record.label+' · '+line,taskStepLogIdentity(run,record)),
+    });
+  } else for (let i = 0; i < task.script.steps.length; i += 1) {
     if (task.cancelled) break;
     const step = task.script.steps[i];
     const stepRun = createStepRun(step, i);
@@ -1105,7 +1327,8 @@ async function runStressDevice(task, run) {
       run.failedRounds += 1;
       appendTaskLog(task, tr("[{0}] 第 {1} 轮失败", { 0: run.deviceId, 1: roundIndex }));
     }
-    stressCheckpoint.recordRound(checkpointRoot(), task, run, round);
+    const row=stressCheckpoint.recordRound(checkpointRoot(), task, run, round);
+    if(flightSink)publishFlight(row,task.id,Boolean(task.serialTarget?.serialOnly||task.ipTarget?.protocolOnly));
     if (round.status === 'failed' && (loop.continueOnError === false)) {
       run.stressStoppedEarly = roundIndex < maxCount && Date.now() < deadline;
       break;
@@ -1127,6 +1350,17 @@ async function runStressDevice(task, run) {
 }
 
 async function executeStep(task, deviceId, step, logWindow) {
+  if (step.gestureSource || step.guardedInput) {
+    let safe;
+    try {
+      safe = await require('./task-recording-replay.cjs').resolveRecording(task, deviceId, step,
+        { runAdb, parseUiNodes, withHarmonyTask, captureHarmonyLayout });
+    } catch { /* Never substitute the original coordinates after a failed check. */ }
+    if (!safe) return { ok:false, error:step.guardedInput ?
+      tr('输入控件无法核验或内容敏感，未输入。请在设备上完成此操作。') :
+      tr('屏幕方向、比例或手势范围不匹配，未执行。请重新录制或改用控件定位。') };
+    step = safe;
+  }
   if (logWindow !== undefined && acceptanceLogs.legacyClear(step)) return logWindow
     ? { ok: true, output: tr('已记录本轮日志起点，未清空设备日志。') }
     : { ok: false, error: tr('无法核对本轮日志范围。已保留设备日志，不能判定本轮无异常。') };
@@ -1435,15 +1669,22 @@ function createRecorderTask(sender, deviceId = '') {
 }
 
 async function captureUiSnapshot(task, deviceId, timeoutMs) {
+  const protectedView = list => list.some(require('./task-recording-guard.mjs').privateNode)
+    ? { nodes:[],protectedInput:true,rawLength:0,screenshotDataUrl:'',screenshotWidth:0,screenshotHeight:0,
+      screenshotError:tr('发现敏感输入框，已隐藏画面并暂停录制。请在设备上完成后刷新。') } : null;
   if (isHarmonyDevice(deviceId)) {
     const snapshot = await withHarmonyTask(task, deviceId, options => captureHarmonyLayout(deviceId, { ...options, timeoutMs }));
+    const blocked=protectedView(snapshot.nodes);
+    if(blocked)return blocked;
     return { nodes: snapshot.nodes.map(toPublicUiNode).slice(0, 300), rawLength: snapshot.rawLength,
       ...await captureRecorderScreenshot(task, deviceId, timeoutMs || DEFAULT_TIMEOUT_MS) };
   }
-  const res = await runAdb(task, ['-s', deviceId, 'shell', 'uiautomator dump /sdcard/window.xml >/dev/null 2>&1 && cat /sdcard/window.xml'], timeoutMs || DEFAULT_TIMEOUT_MS);
+  const res = await runAdb(task, ['-s', deviceId, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeoutMs || DEFAULT_TIMEOUT_MS);
   if (!res.ok) return { nodes: [], rawLength: 0, error: res.error || 'uiautomator_dump_failed' };
   const raw = res.stdout || res.output || '';
-  const nodes = parseUiNodes(raw)
+  const parsed=parseUiNodes(raw),blocked=protectedView(parsed);
+  if(blocked)return blocked;
+  const nodes = parsed
     .map((node, index) => toPublicUiNode(node, index))
     .filter(node => node.label || node.resourceId || node.contentDesc)
     .slice(0, 300);
@@ -1481,8 +1722,13 @@ async function captureRecorderScreenshot(task, deviceId, timeoutMs) {
 
 async function recordStressAction(task, deviceId, args) {
   const action = String(args.action || '').trim();
+  const guard=require('./task-recording-guard.mjs');
+  if (guard.privateNode(args.node) || action==='input' && (guard.sensitiveText(args.text) || !args.node?.resourceId || !args.node?.packageName))
+    return {ok:false,error:tr('输入控件无法核验或内容敏感，未输入。请在设备上完成此操作。')};
   const step = buildRecordedStep(action, { ...args, targetPlatform: devicePlatform(deviceId) });
   if (!step) return { ok: false, error: 'unsupported_record_action' };
+  if (['tap','longPress','swipe'].includes(step.type) && !step.requireUnique && !guard.validSize(step.gestureSource))
+    return {ok:false,error:tr('请先刷新设备画面，再录制坐标手势。')};
 
   let result = { ok: true, output: tr("已记录") };
   if (['tap', 'longPress', 'swipe', 'input', 'keyevent', 'waitText', 'assertText'].includes(step.type)) {
@@ -1493,8 +1739,21 @@ async function recordStressAction(task, deviceId, args) {
 }
 
 function buildRecordedStep(action, args) {
-  const normalizeRecorded = raw => normalizeStep(raw, undefined, args.targetPlatform);
   const node = args.node && typeof args.node === 'object' ? args.node : null;
+  const normalizeRecorded = raw => {
+    if (['tap','longPress','swipe'].includes(action)) {
+      if(action!=='swipe' && node && (raw.resourceId||raw.text||raw.contentDesc)) {
+        raw.requireUnique=true;
+        raw.packageName=node.packageName;
+        delete raw.xpath;
+      } else if (args.gestureSource) {
+        raw.gestureSource=args.gestureSource;
+        delete raw.xpath;
+        delete raw.className;
+      }
+    }
+    return normalizeStep(raw, undefined, args.targetPlatform);
+  };
   if (action === 'tap') {
     const selector = selectorFromRecordedNode(node);
     const point = pointFromRecordedNodeOrArgs(node, args);
@@ -1530,13 +1789,12 @@ function buildRecordedStep(action, args) {
     });
   }
   if (action === 'input') {
-    const inputSelector = selectorFromRecordedNode(node);
-    if (args.targetPlatform === 'harmony' && (inputSelector.resourceId || inputSelector.contentDesc || inputSelector.xpath)) delete inputSelector.text;
     return normalizeRecorded({
       type: 'input',
       label: tr("输入文本"),
       text: String(args.text || ''),
-      ...(args.targetPlatform === 'harmony' && node ? { selector: inputSelector, ...pointFromRecordedNodeOrArgs(node, args) } : {})
+      guardedInput:true,
+      selector:{resourceId:node?.resourceId,className:node?.className,packageName:node?.packageName},
     });
   }
   if (action === 'keyevent') {
@@ -1571,7 +1829,7 @@ function buildRecordedStep(action, args) {
 
 function toPublicUiNode(node, index) {
   const attrs = node.attrs || {};
-  const password = attrs.password === 'true';
+  const password = require('./task-recording-guard.mjs').privateNode(node);
   const center = getNodeCenter(node);
   const label = (!password && (attrs.text || attrs['content-desc'])) || attrs['resource-id'] || attrs.class || tr("控件 {0}", { 0: index + 1 });
   return {
@@ -1583,7 +1841,7 @@ function toPublicUiNode(node, index) {
     className: attrs.class || '',
     xpath: node.xpath || '',
     packageName: attrs.package || '',
-    password: attrs.password === 'true',
+    password,
     bounds: attrs.bounds || '',
     rect: {
       left: node.bounds.left,
@@ -1964,6 +2222,7 @@ async function runAdb(task, args, timeoutMs = DEFAULT_TIMEOUT_MS) {
   let currentProc = null;
   const res = await runRuntimeAdb(args, {
     timeoutMs,
+    deviceRef: task.deviceRefs?.[args[1]],
     isCancelled: () => task.cancelled,
     onProcess: (proc) => {
       currentProc = proc;
@@ -2198,6 +2457,7 @@ async function finishTask(task) {
   const record = publicTask(task);
   const history = [record, ...readHistory().filter(item => item.id !== task.id)].slice(0, MAX_HISTORY);
   writeHistory(history);
+  require('./lab-network.cjs').onResult(record);
   if (record.mode === 'stress') stressCheckpoint.acknowledge(checkpointRoot(), record.id, false);
   broadcastState(record);
 }
@@ -2273,6 +2533,7 @@ function normalizeScript(raw) {
   const steps = Array.isArray(source.steps) ? source.steps.map((step, index) => normalizeStep(step, index, platform)).filter(Boolean) : [];
   if (steps.length === 0) throw new Error(tr("脚本至少需要一个步骤"));
   const mode = source.mode === 'stress' || source.type === 'stress' ? 'stress' : 'replay';
+  if (steps.some(step=>step.flow!=null))require('./task-visual-flow.cjs').validateFlow(steps,mode);
   return {
     id: String(source.id || `script-${Date.now()}-${Math.random().toString(16).slice(2)}`).trim(),
     name: String(source.name || tr("未命名脚本")).trim().slice(0, 80),
@@ -2316,6 +2577,7 @@ function normalizeStep(raw, index, platform = 'android') {
     xpath: String(raw.xpath || raw.path || ''),
     selector: normalizeStepSelector(raw.selector || {}),
     requireUnique: raw.requireUnique === true,
+    ...require('./task-recording-guard.mjs').normalizeRecording(raw),
     x: coordinate(raw.x),
     y: coordinate(raw.y),
     endX: coordinate(raw.endX),
@@ -2335,7 +2597,8 @@ function normalizeStep(raw, index, platform = 'android') {
     timeoutMs: clampNumber(raw.timeoutMs, 1000, 600000, DEFAULT_TIMEOUT_MS),
     intervalMs: clampNumber(raw.intervalMs, 500, 60000, 2000),
     durationMs: platform === 'harmony' ? normalizeHarmonyDuration(raw) : clampNumber(raw.durationMs, 100, 600000, 1000),
-    continueOnError: raw.continueOnError === true
+    continueOnError: raw.continueOnError === true,
+    ...(raw.flow!=null && { flow:structuredClone(raw.flow) })
   };
 }
 
@@ -2998,6 +3261,7 @@ function cleanup() {
     task.status = 'cancelled';
     require('./workbench-activity.cjs').finish(task.id, { status: 'cancelled', detail: tr('用户取消') });
     cancelBridgeInspectionTasks(task.id);
+    taskAdmission?.finish(task.id,null);
     releaseTaskSerial(task.id);
     killCurrentProcess(task);
   }
@@ -3037,6 +3301,16 @@ function loadColdAgentHistory() {
   catch { /* Untrusted, damaged or oversized history must not be opened by an Agent. */ }
 }
 
+function listAgentCandidates() {
+  if (!historyCache) loadColdAgentHistory();
+  const items=(historyCache||[]).filter(row=>typeof row?.id==='string' && /^task-\d+-[a-f\d]{1,32}$/i.test(row.id) &&
+    row.id.length<=128 && ['success','failed','cancelled'].includes(row.status)).slice(0,5).map(row=>({
+      id:row.id,status:row.status,mode:row.mode==='stress'?'stress':'replay',
+      endedAt:Number.isFinite(Date.parse(row.endedAt))?new Date(row.endedAt).toISOString():null,
+    }));
+  return {selectedId:agentSelection?.id||'',items};
+}
+
 function loadAgentRunReview(taskId) {
   if (taskId !== undefined && (typeof taskId !== 'string' || taskId.length > 128 || !/^task-\d+-[a-f\d]{1,32}$/i.test(taskId))) return null;
   if (!historyCache) loadColdAgentHistory();
@@ -3047,11 +3321,32 @@ function loadAgentRunReview(taskId) {
     const record = getHistoryStore().detail(row, true);
     const review = require('./task-protocol-review.cjs').reviewRecord(record);
     return review && { ...review, archive: stressCheckpoint.openReview?.(checkpointRoot(), record),
+      support: async (round,targetIndex) => {
+        if (!historyCache?.includes(row)) return null;
+        const current=getHistoryStore().detail(row,true);
+        const archive=roundActions.archiveFor(checkpointRoot(),current,stressCheckpoint);
+        return require('./mcp-run-context.cjs').readAgentRoundSupport(current,archive,round,targetIndex);
+      },
       isCurrent: () => historyCache?.includes(row) === true };
   } catch { return null; }
 }
 
-module.exports = { register, cleanup, runInlineScript, saveAiDraft, loadAgentRunReview, readTaskRecord,
+module.exports = { register, cleanup, setFlightSink, runInlineScript, saveAiDraft, loadAgentRunReview, readTaskRecord, listAgentCandidates,
+  inspectQueueDraft, runLabReservation, listLabScripts, getLabProgress,
+  isQueueTaskRunning:id=>activeTasks.has(id),
+  attachStationQueue(queue) {
+    taskAdmission?.dispose();
+    taskAdmission = require('./station-admission.cjs').createTaskAdmission(queue,taskId=>{
+      const task=activeTasks.get(taskId);
+      if (!task || task.cancelled) return;
+      // Cooperatively stop future steps. Firmware writes have their own
+      // protected coordinator and are never interrupted from this path.
+      task.cancelled=true;
+      taskLifetimes.get(taskId)?.abort();
+      cancelBridgeInspectionTasks(taskId);
+      postTaskWorker({action:'cancel',taskId});
+    });
+  },
   async getStressComparison(reference) {
     const comparison=await compareStress(reference);
     return {origin:'task-run',deviceId:'',title:tr('压测对比'),

@@ -27,7 +27,11 @@
   overflow-wrap: anywhere;
 }
 
-.serial-wide-only {
+.workbench-tabs.serial-tabs[data-dark] > button {
+  flex-basis: auto;
+}
+
+.workbench-tabs[data-dark] > .serial-wide-only {
   display: none;
 }
 
@@ -50,7 +54,7 @@
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   }
 
-  .serial-wide-only {
+  .workbench-tabs[data-dark] > .serial-wide-only {
     display: inline-flex;
   }
 }

@@ -1,3 +1,4 @@
+import ProgressCard from './ProgressCard.jsx';
 import { tr, useLocale } from '../shared/i18n';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -98,7 +99,6 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const panel = isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200';
   const soft = isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200';
-  const input = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-700';
 
   useEffect(() => {
     const next = nextTroubleshootingContext({
@@ -328,9 +328,9 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
   return (
     <div className="space-y-5">
       <LegacyReportSummary {...reportPanelProps} panel={panel} />
-      <section className={`rounded-xl border ${panel} overflow-hidden`}>
+      <section className={`@container rounded-xl border ${panel} overflow-hidden`}>
         <div className={`px-5 py-4 border-b ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-lg bg-emerald-500/15 flex items-center justify-center">
                 <ClipboardCheck size={22} className="text-emerald-400" />
@@ -346,8 +346,8 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
           </div>
         </div>
 
-        <div className="p-5 grid xl:grid-cols-[360px_1fr] gap-5">
-          <div className="space-y-4">
+        <div className="p-5 grid @min-[52rem]:grid-cols-[22.5rem_minmax(0,1fr)] gap-5">
+          <div className="min-w-0 space-y-4">
             <div>
               <FieldLabel label={tr("目标设备")} isDark={isDark} />
               <DeviceSelect
@@ -391,7 +391,7 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
             <div>
               <FieldLabel label={tr("目标包名")} isDark={isDark} optional />
               <div ref={packagePickerRef}>
-                <div className="flex gap-2">
+                <div className="wb-actions">
                   <input
                     value={packageName}
                     onChange={(event) => {
@@ -403,13 +403,13 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                     }}
                     disabled={running}
                     placeholder="com.example.app"
-                    className={`min-w-0 flex-1 px-3 py-2.5 border rounded-lg text-sm font-mono outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                    className="wb-field min-w-0 flex-[1_1_9rem] font-mono"
                   />
                   <button
                     type="button"
                     onClick={loadPackages}
                     disabled={running || packageLoading || !selectedDevice}
-                    className={`shrink-0 px-3 py-2.5 rounded-lg border text-sm flex items-center justify-center gap-1.5 disabled:opacity-60 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+                    className="wb-btn"
                   >
                     {packageLoading ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}{tr("搜索")}</button>
                 </div>
@@ -422,7 +422,7 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                         value={packageSearch}
                         onChange={(event) => setPackageSearch(event.target.value)}
                         placeholder={tr("搜索包名或 APK 名")}
-                        className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                        className="wb-field w-full"
                       />
                     </div>
                     <div className="max-h-56 overflow-y-auto p-2">
@@ -486,7 +486,7 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                 <button
                   type="button"
                   onClick={cancelTroubleshooting}
-                  className="flex-1 px-4 py-2.5 rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium flex items-center justify-center gap-2"
+                  className="wb-btn wb-danger flex-1"
                 >
                   <Square size={16} />{tr("取消排查")}</button>
               ) : (
@@ -494,7 +494,7 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                   type="button"
                   onClick={startTroubleshooting}
                   disabled={!selectedDevice || !taskStateLoaded}
-                  className="flex-1 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium flex items-center justify-center gap-2"
+                  className="wb-btn wb-primary flex-1"
                 >
                   <Play size={16} />{tr("开始排查")}</button>
               )}
@@ -502,18 +502,8 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
           </div>
 
           <div className="space-y-4">
-            <div className={`rounded-xl border p-4 ${soft}`}>
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <div className={`font-semibold ${text}`}>{tr("执行进度")}</div>
-                  <div className={`text-xs mt-1 ${muted}`}>{tr("{0}/{1} 项完成", { 0: completedCount, 1: progressTotal })}</div>
-                </div>
-                <div className={`text-sm font-semibold ${running ? 'text-emerald-400' : muted}`}>{progressPercent}%</div>
-              </div>
-              <div className={`h-2 rounded-full overflow-hidden mt-3 ${isDark ? 'bg-[#101214]' : 'bg-slate-200'}`}>
-                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progressPercent}%` }} />
-              </div>
-            </div>
+            <ProgressCard title={tr("执行进度")} percent={progressPercent}
+              stage={tr("{0}/{1} 项完成", { 0: completedCount, 1: progressTotal })} />
 
             <div className={progressGridClass}>
               {visibleSteps.map(step => (
@@ -598,11 +588,11 @@ function ResultPanel({ result, isDark, text, muted, soft, onOpenPath, ...summary
 
       <div className="mt-4 flex flex-wrap gap-2">
         {result.reportPath && (
-          <button onClick={() => onOpenPath(result.reportPath)} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}>
+          <button onClick={() => onOpenPath(result.reportPath)} className="wb-btn">
             <FileText size={15} />{tr("打开报告")}</button>
         )}
         {result.outputDir && (
-          <button onClick={() => onOpenPath(result.outputDir)} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}>
+          <button onClick={() => onOpenPath(result.outputDir)} className="wb-btn">
             <FolderOpen size={15} />{tr("打开目录")}</button>
         )}
       </div>
@@ -697,7 +687,7 @@ function DeviceSelect({ value, options, isDark, disabled, onChange }) {
         width: menuStyle.width,
         maxHeight: menuStyle.maxHeight
       }}
-      className={`z-[120] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}
+      className="wb-select-menu" data-dark={isDark}
     >
       {options.map((option, index) => {
         const selectedOption = option.value === value;
@@ -715,16 +705,16 @@ function DeviceSelect({ value, options, isDark, disabled, onChange }) {
               onChange(option.value);
               setOpen(false);
             }}
-            className={`w-full rounded-lg px-3 py-2.5 text-left transition-colors flex items-start gap-3 disabled:cursor-not-allowed disabled:opacity-60 ${active && !option.disabled ? 'bg-emerald-500/10' : isDark ? 'hover:bg-[#2D2F33]' : 'hover:bg-slate-50'}`}
+            data-active={active && !option.disabled}
           >
-            <span className={`mt-0.5 h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${selectedOption ? 'bg-emerald-500 text-white' : 'bg-emerald-500/10 text-emerald-400'}`}>
+            <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--control-tint)] text-[var(--control-accent)]">
               <Smartphone size={15} />
             </span>
             <span className="min-w-0 flex-1">
-              <span className={`block truncate text-sm font-medium ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{option.label}</span>
-              {option.description && <span className={`block truncate text-xs mt-0.5 leading-snug ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{option.description}</span>}
+              <span className="block truncate font-medium">{option.label}</span>
+              {option.description && <span className="mt-0.5 block truncate text-xs text-[var(--control-muted)]">{option.description}</span>}
             </span>
-            {selectedOption && <Check size={15} className="mt-1 text-emerald-400 shrink-0" />}
+            {selectedOption && <Check size={15} className="shrink-0" />}
           </button>
         );
       })}
@@ -738,7 +728,7 @@ function DeviceSelect({ value, options, isDark, disabled, onChange }) {
         type="button"
         disabled={allDisabled}
         onClick={() => setOpen(prev => !prev)}
-        className={`w-full px-3 py-2.5 rounded-lg border text-sm transition-colors flex items-center justify-between gap-3 disabled:cursor-not-allowed disabled:opacity-60 ${isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+        className="wb-select-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
       >
@@ -746,7 +736,7 @@ function DeviceSelect({ value, options, isDark, disabled, onChange }) {
           <Smartphone size={15} className="text-emerald-400 shrink-0" />
           <span className="truncate">{selected.label}</span>
         </span>
-        <ChevronDown size={15} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={15} className="transition-transform" />
       </button>
       {menu}
     </div>

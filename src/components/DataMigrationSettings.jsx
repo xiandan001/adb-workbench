@@ -26,7 +26,6 @@ export default function DataMigrationSettings({ theme, showToast }) {
   const available = Boolean(api?.migrationExport && api?.migrationPreview && api?.migrationImport);
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const panel = isDark ? 'border-[#5F6368] bg-[#202124] text-[#E8EAED]' : 'border-slate-200 bg-white text-slate-800';
-  const button = `inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-300 text-slate-700 hover:bg-slate-100'}`;
 
   useEffect(() => {
     alive.current = true;
@@ -149,12 +148,12 @@ export default function DataMigrationSettings({ theme, showToast }) {
           <p className={`mt-1 text-xs leading-relaxed ${muted}`}>{tr("换电脑时，先在旧电脑导出备份，再到新电脑导入。所有操作均在本地完成，不自动上传。")}</p>
         </div>
       </div>
-      <div className="mt-4 flex flex-wrap gap-2">
-        <button type="button" disabled={Boolean(busy) || !available} onClick={() => { setError(''); setRecoveryPath(''); setPasswordPrompt({ mode: 'export' }); }} className={button}>
+      <div className="mt-4 wb-actions">
+        <button type="button" disabled={Boolean(busy) || !available} onClick={() => { setError(''); setRecoveryPath(''); setPasswordPrompt({ mode: 'export' }); }} className="wb-btn">
           {busy === 'export' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
           {busy === 'export' ? tr("正在导出…") : tr("导出数据")}
         </button>
-        <button type="button" disabled={Boolean(busy) || !available} onClick={selectImport} className={button}>
+        <button type="button" disabled={Boolean(busy) || !available} onClick={selectImport} className="wb-btn">
           {busy === 'preview' ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
           {busy === 'preview' ? tr("正在校验…") : tr("导入数据")}
         </button>
@@ -181,7 +180,7 @@ export default function DataMigrationSettings({ theme, showToast }) {
         className={`m-auto max-h-[90vh] w-[min(36rem,94vw)] overflow-y-auto rounded-xl border p-5 shadow-2xl backdrop:bg-black/50 ${panel}`}>
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 id="migration-import-title" className="text-lg font-semibold">{tr("确认导入数据")}</h2>
-          <button ref={closeRef} type="button" aria-label={tr("关闭导入确认")} disabled={Boolean(busy)} onClick={closePreview} className="rounded p-1 hover:bg-slate-500/10 disabled:opacity-40"><X size={18} /></button>
+          <button ref={closeRef} type="button" aria-label={tr("关闭导入确认")} disabled={Boolean(busy)} onClick={closePreview} className="wb-icon-btn wb-ghost"><X size={16} /></button>
         </div>
         <p id="migration-import-description" className={`mb-4 text-sm ${muted}`}>{tr("备份已校验，确认后将自动备份当前数据，并重启应用使导入生效。")}</p>
         <div className={`rounded-lg border p-3 ${isDark ? 'border-[#5F6368]' : 'border-slate-200'}`}><MigrationSummary summary={preview?.summary} /></div>
@@ -198,9 +197,9 @@ export default function DataMigrationSettings({ theme, showToast }) {
         </label>
         {failureNotice}
         {busy && <p role="status" className="mt-3 flex items-center gap-2 text-xs"><Loader2 size={14} className="animate-spin" />{busy === 'restarting' ? tr("导入已准备完成，正在重启…") : tr("正在准备导入，请勿关闭应用…")}</p>}
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" disabled={Boolean(busy)} onClick={closePreview} className={button}>{tr("取消")}</button>
-          <button type="button" disabled={!acknowledged || Boolean(busy)} onClick={importData} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">{tr("导入并重启")}</button>
+        <div className="mt-5 wb-actions justify-end">
+          <button type="button" disabled={Boolean(busy)} onClick={closePreview} className="wb-btn">{tr("取消")}</button>
+          <button type="button" disabled={!acknowledged || Boolean(busy)} onClick={importData} className="wb-btn wb-primary">{tr("导入并重启")}</button>
         </div>
       </dialog>
     </section>

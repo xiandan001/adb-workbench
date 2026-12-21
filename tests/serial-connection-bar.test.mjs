@@ -23,7 +23,7 @@ function fixture(name, globals = {}) {
     ...globals,
   };
   const path = new URL(`../src/components/${name}.jsx`, import.meta.url);
-  const source = fs.readFileSync(path, 'utf8').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
+  const source = fs.readFileSync(path, 'utf8').replace(/^import .+;\r?\n/gm, '').replace(/^export (?:default )?function /gm, 'function ');
   const compiled = transformSync(path.pathname, source, { jsx: { runtime: 'classic', pragma: 'jsx', pragmaFrag: 'Fragment' } }).code;
   const render = vm.runInNewContext(`${compiled}\n${name}`, runtime);
   return props => { cursor = 0; return render({ theme, ...props }); };
@@ -62,7 +62,10 @@ test('visible work modes only update the view and preserve the opened RS232, ter
     readSerialWorkspace: () => ({ mode: 'rs232', selectedPath: 'COM3', terminalSelectedPath: 'COM4', terminal: {} }),
     updateSerialWorkspace: props => changes.push(props.mode), readSerialTerminalStyle: () => 'classic',
     readSerialPreferences: defaultSerialPreferences, readSerialSchemeSelection: () => ({}), readSerialHistory: () => [],
-    window: { electronAPI: new Proxy({}, { get() { assert.fail('changing tabs must not request a device action'); } }) },
+    window: { electronAPI: new Proxy({}, { get(_,key) {
+      if (key === 'protocolSimulation') return () => assert.fail('switching views must not start a simulation');
+      assert.fail('changing tabs must not request a device action');
+    } }) },
   });
   const tabs = tree => all(tree).filter(node => node.props['data-serial-mode']);
   let tree = render();

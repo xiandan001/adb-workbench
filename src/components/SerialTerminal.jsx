@@ -20,9 +20,9 @@ function PasteConfirmation({ paste, theme, onConfirm, onCancel }) {
   return <dialog ref={ref} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onCancel(); }} className={`m-auto w-[min(640px,calc(100vw-32px))] rounded-xl border p-5 shadow-2xl backdrop:bg-black/50 ${theme.card} ${theme.text}`}>
     <h3 id={titleId} className="font-semibold">{tr("确认终端粘贴")}</h3>
     <p className={`mt-2 text-xs leading-5 ${theme.textMuted}`}>{tr("内容包含换行或控制字符，可能立即执行命令。请确认目标设备及内容；取消不会发送。")}</p>
-    <textarea aria-label={tr("粘贴内容预览")} readOnly value={paste.content} rows={6} className={`mt-3 max-h-64 w-full resize-none rounded-lg border p-3 font-mono text-xs ${theme.input}`} />
+    <textarea aria-label={tr("粘贴内容预览")} readOnly value={paste.content} rows={6} className="wb-field mt-3 max-h-64 w-full resize-none font-mono text-xs" />
     <p className={`mt-2 text-xs ${theme.textMuted}`}>{tr("{0} B（不含设备启用的粘贴包裹序列）；换行按当前回车设置处理。", { 0: paste.bytes.toLocaleString(getLocale()) })}</p>
-    <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={onCancel} className={`rounded-lg px-4 py-2 text-sm ${theme.button.secondary}`}>{tr("取消")}</button><button type="button" onClick={() => { ref.current.close(); onConfirm(); }} className={`rounded-lg px-4 py-2 text-sm ${theme.button.primary}`}>{tr("确认粘贴")}</button></div>
+    <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={onCancel} className="wb-btn">{tr("取消")}</button><button type="button" onClick={() => { ref.current.close(); onConfirm(); }} className="wb-btn wb-primary">{tr("确认粘贴")}</button></div>
   </dialog>;
 }
 
@@ -55,7 +55,7 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
   const connected = snapshot.status === 'connected';
   const sessionId = snapshot.sessionId;
   const live = useRef({ active, activation: 0, connected, sessionId, settings, replaying: Boolean(sessionId), paused: false, readFailed: false, showToast });
-  const button = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 ${theme.button.secondary}`;
+  const button = 'wb-btn wb-compact';
 
   useEffect(() => { termRef.current?.textarea?.setAttribute('aria-label', tr("串口终端输入")); }, [locale]);
   useLayoutEffect(() => { if (searchOpen) searchInputRef.current?.focus(); }, [searchOpen]);
@@ -370,7 +370,7 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     }} />{aiEmpty && <span className={`text-xs ${theme.textMuted}`}>{tr('没有可带入 AI 工作区的上下文。')}</span>}</div>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p role="status" className={`inline-flex items-center gap-1.5 text-xs ${inputReady && focused ? 'text-emerald-500' : theme.textMuted}`}><TerminalSquare size={15} />{!connected ? tr("未连接 · 终端只读") : replaying ? tr("正在恢复最近输出，暂不可输入…") : sendError || readError ? tr("输入已暂停") : focused ? tr("输入已激活 · Ctrl+C 发送中断") : tr("已连接 · 点击终端后输入")}</p>
-      <div className="flex flex-wrap gap-1.5"><button type="button" ref={searchButtonRef} onClick={openSearch} className={button} aria-expanded={searchOpen} aria-controls={searchOpen ? `${id}-search` : undefined} title={tr("查找（{0}）", { 0: 'Ctrl+F' })}><Search size={13} />{tr("查找")}</button><button type="button" onClick={() => actionsRef.current?.copy()} className={button} title="Ctrl+Shift+C"><Copy size={13} />{tr("复制选区")}</button><button type="button" onClick={() => actionsRef.current?.pasteClipboard()} disabled={!inputReady} className={button} title={tr("Ctrl+Shift+V；多行粘贴需确认")}><ClipboardPaste size={13} />{tr("粘贴")}</button><button type="button" onClick={() => actionsRef.current?.clearScreen()} className={button} title={tr("仅清理终端显示，不清除收发记录")}><Eraser size={13} />{tr("清屏")}</button><button type="button" onClick={onSave} disabled={busy || !snapshot.entries.length} className={button} title={tr("保存当前收发记录，可能包含敏感输入")}><Save size={13} />{saving ? tr("保存中…") : tr("保存收发记录")}</button></div>
+      <div className="wb-actions"><button type="button" ref={searchButtonRef} onClick={openSearch} className={button} aria-expanded={searchOpen} aria-controls={searchOpen ? `${id}-search` : undefined} title={tr("查找（{0}）", { 0: 'Ctrl+F' })}><Search size={13} />{tr("查找")}</button><button type="button" onClick={() => actionsRef.current?.copy()} className={button} title="Ctrl+Shift+C"><Copy size={13} />{tr("复制选区")}</button><button type="button" onClick={() => actionsRef.current?.pasteClipboard()} disabled={!inputReady} className={button} title={tr("Ctrl+Shift+V；多行粘贴需确认")}><ClipboardPaste size={13} />{tr("粘贴")}</button><button type="button" onClick={() => actionsRef.current?.clearScreen()} className={button} title={tr("仅清理终端显示，不清除收发记录")}><Eraser size={13} />{tr("清屏")}</button><button type="button" onClick={onSave} disabled={busy || !snapshot.entries.length} className={button} title={tr("保存当前收发记录，可能包含敏感输入")}><Save size={13} />{saving ? tr("保存中…") : tr("保存收发记录")}</button></div>
     </div>
     {sendError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="min-w-0 flex-1 break-words">{tr(sendError)}</span><button type="button" onClick={resume} disabled={!connected} className={button}>{tr("恢复输入")}</button></div>}
     {readError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="min-w-0 flex-1 break-words">{tr(readError)}</span><button type="button" onClick={retryRead} className={button}>{tr("重试接收")}</button></div>}
@@ -384,7 +384,7 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
       <div className="flex min-w-[12rem] flex-1 items-center gap-2">
         <Search size={14} aria-hidden="true" className={theme.textMuted} />
         <input ref={searchInputRef} value={searchQuery} maxLength={256} autoComplete="off" spellCheck={false} aria-label={tr("搜索终端输出")} placeholder={tr("搜索终端输出")}
-          className={`min-w-0 flex-1 rounded border border-current/20 bg-transparent px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 ${theme.text}`}
+          className="wb-field wb-compact min-w-0 flex-1 basis-40"
           onChange={event => updateQuery(event.target.value)} onKeyDown={event => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); findMatch(event.shiftKey); }
           }} />
@@ -394,15 +394,15 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
       <span role="status" className={`text-xs ${theme.textMuted}`}>{searchResult === 'found' ? tr("已定位匹配") : searchResult === 'none' ? tr("未找到匹配")
         : searchResult === 'unavailable' ? tr("未能加载终端搜索，请重试") : tr("仅查本地终端输出")}</span>
       <div className="flex gap-1">
-        <button type="button" className={button} disabled={!searchQuery.trim()} onClick={() => findMatch(true)} title={tr("上一处匹配（{0}）", { 0: 'Shift+Enter' })} aria-label={tr("上一处匹配")}><ChevronUp size={14} /></button>
-        <button type="button" className={button} disabled={!searchQuery.trim()} onClick={() => findMatch(false)} title="Enter" aria-label={tr("下一处匹配")}><ChevronDown size={14} /></button>
-        <button type="button" className={button} onClick={closeSearch} title="Esc" aria-label={tr("关闭搜索")}><X size={14} /></button>
+        <button type="button" className="wb-icon-btn wb-compact" disabled={!searchQuery.trim()} onClick={() => findMatch(true)} title={tr("上一处匹配（{0}）", { 0: 'Shift+Enter' })} aria-label={tr("上一处匹配")}><ChevronUp size={14} /></button>
+        <button type="button" className="wb-icon-btn wb-compact" disabled={!searchQuery.trim()} onClick={() => findMatch(false)} title="Enter" aria-label={tr("下一处匹配")}><ChevronDown size={14} /></button>
+        <button type="button" className="wb-icon-btn wb-compact wb-ghost" onClick={closeSearch} title="Esc" aria-label={tr("关闭搜索")}><X size={14} /></button>
       </div>
     </div>}
     <div className={`rounded-lg border p-2 ${settings.style === 'classic' ? 'border-slate-600 bg-black' : isDark ? 'border-slate-600 bg-[#111827]' : 'border-slate-200 bg-slate-50'}`}><div ref={hostRef} className="h-[360px] min-w-0 overflow-hidden" /></div>
     <p className={`text-[11px] ${theme.textMuted}`}>{tr("终端最多回滚 {0} 个显示行，原始接收缓存上限 {1} MiB；较长文本可能折行。", { 0: SERIAL_TERMINAL_SCROLLBACK.toLocaleString(getLocale()), 1: 16 })}</p>
     <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr("Tab 补全、方向键历史由设备端 Shell 支持；Ctrl+C / Ctrl+D / Ctrl+Z 原样交给设备，Ctrl+Shift+M 移出终端焦点。清屏只清显示，不清收发记录。保存的收发记录可能包含敏感输入。")}</p>
-    <button ref={settingsButtonRef} type="button" aria-expanded={settings.expanded} aria-controls={`${id}-settings`} onClick={() => onSettings({ expanded: !settings.expanded })} className={`inline-flex items-center gap-1 rounded py-1 text-xs ${theme.textMuted}`}><ChevronDown size={13} className={settings.expanded ? '' : '-rotate-90'} />{tr("终端设置")}</button>
+    <button ref={settingsButtonRef} type="button" aria-expanded={settings.expanded} aria-controls={`${id}-settings`} onClick={() => onSettings({ expanded: !settings.expanded })} className="wb-btn wb-compact wb-ghost"><ChevronDown size={13} className={settings.expanded ? '' : '-rotate-90'} />{tr("终端设置")}</button>
     {settings.expanded && <div id={`${id}-settings`} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-400/20 p-3">
       <div className="w-40 space-y-1 text-xs"><label htmlFor={`${id}-style`}>{tr("终端样式")}</label><SelectMenu id={`${id}-style`} isDark={isDark} value={settings.style} onChange={style => onSettings({ style })} options={[{ value: 'current', label: tr("当前主题") }, { value: 'classic', label: tr("经典黑底") }]} /></div>
       <div className="w-40 space-y-1 text-xs"><label htmlFor={`${id}-enter`}>{tr("回车发送")}</label><SelectMenu id={`${id}-enter`} isDark={isDark} value={settings.enter} onChange={enter => onSettings({ enter })} options={[{ value: 'cr', label: tr("CR（默认）") }, { value: 'lf', label: 'LF' }, { value: 'crlf', label: 'CRLF' }]} /></div>

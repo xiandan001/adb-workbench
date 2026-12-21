@@ -17,7 +17,9 @@ test('large Unicode and JSON-escaped evidence is fully mapped into bounded reque
   assert.equal(plan.kind, 'map');
   const actual = [];
   for (const request of plan.requests) {
-    const body = JSON.stringify({ model: 'm'.repeat(128), messages: analysisMessages(request.systemPrompt, [], request.userContent), stream: false, temperature: 0.2, max_tokens: request.maxTokens });
+    const body = JSON.stringify({ model: 'm'.repeat(128), messages: analysisMessages(request.systemPrompt, [], request.userContent),
+      stream: true, stream_options: { include_usage: true }, temperature: 0.2, max_tokens: request.maxTokens });
+    assert.equal(request.bytes, Buffer.byteLength(body));
     assert.ok(Buffer.byteLength(body) <= LIMITS.requestBytes);
     actual.push(...JSON.parse(request.userContent).evidence.flatMap(entry => entry.text.split('\n')));
     assert.equal(request.mapping[0].evidenceId, 'E1');

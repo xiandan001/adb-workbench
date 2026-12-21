@@ -120,7 +120,8 @@ test('a failed-device child compares only verified devices and marks untouched p
   const before = makeRun('parent');
   const secondIdentity = deviceComparisonIdentity({ roSerialno: 'unique-device-b' });
   before.deviceRuns.push({ ...structuredClone(before.deviceRuns[0]), deviceId: 'device-B', comparisonIdentity: secondIdentity });
-  const child = { ...makeRun('child', ['success', 'success']), parentTaskId: 'parent', status: 'success', inputHash: 'changed-input' };
+  const child = { ...makeRun('child', ['success', 'success']), parentTaskId: 'parent', status: 'success', inputHash: 'original-input',
+    startedAt:'2026-10-21T00:01:00.000Z',endedAt:'2026-10-21T00:01:03.000Z' };
   child.deviceRuns[0].deviceId = 'B-new-address';
   child.deviceRuns[0].comparisonIdentity = secondIdentity;
   before.inputHash = 'original-input';
@@ -130,7 +131,9 @@ test('a failed-device child compares only verified devices and marks untouched p
   assert.equal(result.unobserved, 2);
   assert.deepEqual(result.unobservedDeviceIds, [before.deviceRuns[0].deviceId]);
   assert.ok(result.steps.filter(step => step.deviceId === before.deviceRuns[0].deviceId).every(step => step.change === 'unobserved' && step.after === null));
-  assert.equal(result.inputCompatibility, 'changed');
+  assert.equal(result.inputCompatibility, 'same');
+  assert.equal(compareTaskRuns(before,{...child,inputHash:'changed-input'}).comparable,false);
+  assert.equal(recommendTaskComparison([{...child,startedAt:before.startedAt},before]).beforeId,'');
   assert.equal(compareTaskRuns(before, { ...child, parentTaskId: 'unrelated' }).comparable, false);
   assert.equal(compareTaskRuns(before, { ...child, scriptHash: 'changed-script' }).comparable, false);
   assert.deepEqual(recommendTaskComparison([child, makeRun('unrelated'), before]), { beforeId: 'parent', afterId: 'child' });

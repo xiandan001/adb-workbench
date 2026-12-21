@@ -1,8 +1,7 @@
 const { tr, getLocale } = require('./localization.cjs');
 // 性能监控后端：采集设备 CPU/内存/磁盘/电池/温度/FPS/进程快照，并通过 IPC 推送给渲染进程。
 
-const { app } = require('electron');
-const { Worker } = require('worker_threads');
+const { app, utilityProcess } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -15,6 +14,7 @@ const { getAdbCommand, runAdb: runRuntimeAdb } = require('./adb-runtime.cjs');
 const { isHarmonyDevice } = require('./device-platform.cjs');
 const { resolveDeviceRef } = require('./device-registry.cjs');
 const { getHdcCommand } = require('./hdc-runtime.cjs');
+const { measureForeground, measuredFps, displayRefreshRate } = require('./performance-fps.mjs');
 
 function performanceTarget(deviceId) {
   return isHarmonyDevice(deviceId) ? { deviceRef: resolveDeviceRef(deviceId), hdcPath: getHdcCommand() } : {};
@@ -40,11 +40,11 @@ const cpuTicksByDevice = new Map();
 const gfxFrameStatsByDevice = new Map();
 const surfaceFrameStatsByDevice = new Map();
 const surfaceLayerCacheByDevice = new Map();
-const fpsDisplayByMetric = new Map();
 const lastSnapshotByDevice = new Map();
 let currentReportTask = null;
 let lastReportTask = null;
 let thresholdCache = null;
+let traceRuntime, shutdown;
 let performanceWorker = null;
 let workerRequestSeq = 0;
 const workerRequests = new Map();
@@ -57,10 +57,21 @@ const DEFAULT_THRESHOLDS = {
   dataUsed: 90
 };
 
-function register(ipcMain) {
+function traces() {
+  return traceRuntime ||= require('./performance-trace-ipc.cjs').createTraceIpc({
+    ctx,app,runAdb:runRuntimeAdb,resolveDeviceRef,workerPath:getPerformanceWorkerPath,
+  });
+}
+
+function register(ipcMain, activities) {
+  ipcMain.handle('perf:trace',(event,input) => {
+    if (shutdown) return { ok: false, code: 'cancelled' };
+    return traces().handle(event,input);
+  });
   ipcMain.handle('perf:start', async (event, args) => {
     const deviceId = normalizeDeviceId(args?.deviceId);
     if (!deviceId) return { ok: false, error: 'device_required' };
+    const current = monitors.get(deviceId);
     const status = await vip.getStatusAsync();
     const isVip = canUseMembershipFeature(status, 'performance');
     const requestedIntervalMs = Number(args?.intervalMs) || DEFAULT_INTERVAL_MS;
@@ -68,7 +79,12 @@ function register(ipcMain) {
       return { ok: false, code: 'vip_required', error: tr("3 秒及更高频性能采样为会员专属功能，请先开通会员") };
     }
     const intervalMs = normalizeInterval(args?.intervalMs, isVip);
-    await stopMonitor(deviceId);
+    if (args?.updateInterval === true) return updateMonitorInterval(current, intervalMs);
+    if (args?.binding) {
+      try { resolveDeviceRef(deviceId, {deviceRef:args.binding, requireBinding:true}); }
+      catch (error) { return {ok:false, error:error.message}; }
+      if (monitors.get(deviceId)?.running) return {ok:false,error:tr('已有性能采样正在进行。')};
+    } else await stopMonitor(deviceId);
     const monitor = {
       deviceId,
       ...performanceTarget(deviceId),
@@ -80,6 +96,12 @@ function register(ipcMain) {
       inFlight: false
     };
     monitors.set(deviceId, monitor);
+    monitor.activity = activities?.begin('performance', tr('性能采样'), deviceId, async () => {
+      if (monitors.get(deviceId) !== monitor) return { ok:false };
+      await stopMonitor(deviceId);
+      if (!monitors.has(deviceId)) broadcastUpdate(deviceId, { ok:true, running:false });
+      return { ok:true };
+    }, undefined, {intervalMs,includeProcesses:monitor.includeProcesses});
     const workerResult = await requestWorker('start', {
       deviceId,
       intervalMs,
@@ -90,7 +112,11 @@ function register(ipcMain) {
       adbPath: getAdbCommand()
     }, 3000);
     if (!workerResult.ok) {
-      monitors.delete(deviceId);
+      if (monitors.get(deviceId) === monitor) {
+        monitors.delete(deviceId);
+        monitor.activity?.finish('failed');
+        if (workerResult.error === 'worker_timeout') postWorker('stop', { deviceId });
+      }
       return { ok: false, error: workerResult.error || tr("性能采样 Worker 启动失败") };
     }
     return { ok: true, deviceId, intervalMs, vip: isVip };
@@ -112,7 +138,7 @@ function register(ipcMain) {
       const snapshot = await collectSnapshot(deviceId, isVip, { timeoutMs: 12000 });
       if (snapshot.sampleError) return { ok: false, error: snapshot.sampleError };
       appendHistory(deviceId, snapshot, isVip);
-      return { ok: true, snapshot };
+      return { ok: true, snapshot, historyLimit: historyLimit(isVip) };
     } catch (error) {
       return { ok: false, error: error.message || 'snapshot_failed' };
     }
@@ -199,6 +225,26 @@ function register(ipcMain) {
   }));
 }
 
+async function updateMonitorInterval(monitor, intervalMs) {
+  if (!monitor?.running || monitor.changingInterval) return { ok: false };
+  const { deviceId, startedAt } = monitor;
+  monitor.changingInterval = true;
+  try {
+    const result = await requestWorker('setInterval', { deviceId, startedAt, intervalMs }, 3000);
+    if (!monitor.running || monitors.get(deviceId) !== monitor) return { ok: false };
+    if (!result.ok) {
+      // A timed-out message may still reach the worker. Restore the acknowledged interval in FIFO order.
+      if (result.error === 'worker_timeout') postWorker('setInterval', { deviceId, startedAt, intervalMs: monitor.intervalMs });
+      return result;
+    }
+    monitor.intervalMs = intervalMs;
+    broadcastUpdate(deviceId, { ok: true, running: true, intervalMs });
+    return { ok: true, deviceId, intervalMs };
+  } finally {
+    monitor.changingInterval = false;
+  }
+}
+
 async function withVip(action) {
   const status = await vip.getStatusAsync();
   if (!canUseMembershipFeature(status, 'performance')) {
@@ -255,11 +301,14 @@ function updateReportProgress(task, progress) {
 async function collectSnapshot(deviceId, includeProcesses, options = {}) {
   const normalizedDeviceId = normalizeDeviceId(deviceId);
   if (!normalizedDeviceId) throw new Error('device_required');
-  const target = performanceTarget(normalizedDeviceId);
+  const target = options.deviceRef && !isHarmonyDevice(normalizedDeviceId)
+    ? { deviceRef: resolveDeviceRef(normalizedDeviceId, {deviceRef:options.deviceRef,requireBinding:true}) }
+    : performanceTarget(normalizedDeviceId);
   const result = await requestWorker('snapshot', {
     deviceId: normalizedDeviceId,
     includeProcesses: includeProcesses === true,
     forceHeavy: options.includeFps !== false,
+    captureId: options.captureId,
     thresholds: readThresholds(),
     ...target,
     adbPath: getAdbCommand()
@@ -448,103 +497,30 @@ function parseForegroundWindow(text) {
 }
 
 async function collectForegroundFps(deviceId, foreground) {
-  if (!foreground.packageName) return { fps: null, ...foreground, source: 'window' };
+  if (!foreground.packageName) {
+    gfxFrameStatsByDevice.delete(deviceId);
+    return { fps: null, ...foreground, source: 'window' };
+  }
   const res = await runAdb(['-s', deviceId, 'shell', 'dumpsys', 'gfxinfo', foreground.packageName, 'framestats'], FPS_COMMAND_TIMEOUT_MS);
   if (!res.ok) {
+    gfxFrameStatsByDevice.delete(deviceId);
     return { fps: null, ...foreground, source: 'gfxinfo', error: res.error || res.stderr || '' };
   }
   return {
-    ...parseGfxInfoFps(deviceId, foreground.packageName, res.stdout),
+    ...measureForeground(gfxFrameStatsByDevice, deviceId, foreground.packageName, res.stdout),
     ...foreground,
     source: 'gfxinfo'
   };
-}
-
-function parseGfxInfoFps(deviceId, packageName, text) {
-  const totalFrames = firstNumber(text, /Total frames rendered:\s*(\d+)/i);
-  const jankyFrames = firstNumber(text, /Janky frames:\s*(\d+)/i);
-  const key = `${deviceId}:${packageName}`;
-  const rows = parseGfxFrameRows(text);
-  const targetFrameNs = getTargetFrameNs(rows);
-  const targetFps = targetFrameNs ? framePeriodToFps(targetFrameNs) : null;
-  const prev = gfxFrameStatsByDevice.get(key);
-  const newestFrameNs = rows.reduce((max, row) => Math.max(max, row.completed || row.intended || 0), 0);
-  let windowRows = [];
-  let state = 'initial';
-  let deltaFrames = 0;
-  let deltaJankyFrames = 0;
-  if (prev?.lastFrameNs && newestFrameNs) {
-    windowRows = rows.filter(row => (row.completed || row.intended || 0) > prev.lastFrameNs);
-    state = windowRows.length > 0 ? 'active' : 'idle';
-  }
-  if (prev && totalFrames != null && totalFrames >= prev.totalFrames) {
-    deltaFrames = totalFrames - prev.totalFrames;
-    deltaJankyFrames = Math.max(0, (jankyFrames || 0) - (prev.jankyFrames || 0));
-    if (deltaFrames > 0 && state === 'idle') state = 'active';
-  }
-  if (newestFrameNs) {
-    gfxFrameStatsByDevice.set(key, { lastFrameNs: newestFrameNs, targetFrameNs, totalFrames, jankyFrames });
-  }
-  // 前台 FPS 主值按累计帧/卡顿帧折算。framestats 单帧耗时会把轻微滑动误判成 30/40 FPS，
-  // 但用户实际看到的是流畅动画；只有 janky frames 明确增加时才降低主显示。
-  const rawFps = state === 'active' && deltaFrames > 0
-    ? estimateEffectiveFpsFromFrameDelta(deltaFrames, deltaJankyFrames, targetFps)
-    : targetFps;
-  const fps = smoothFpsValue(`foreground:${key}`, rawFps, targetFps, state);
-  return {
-    fps: roundFps(fps ?? targetFps),
-    rawFps: roundFps(rawFps ?? targetFps),
-    targetFps,
-    frames: state === 'active' ? (windowRows.length || deltaFrames) : 0,
-    state,
-    totalFrames,
-    jankyFrames,
-    jankPercent: totalFrames ? Number(((jankyFrames || 0) / totalFrames * 100).toFixed(1)) : null
-  };
-}
-
-function parseGfxFrameRows(text) {
-  const lines = String(text || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const headerIndex = lines.findIndex(line => line.startsWith('Flags,') && line.includes('IntendedVsync'));
-  if (headerIndex < 0) return [];
-  const header = lines[headerIndex].split(',');
-  const intendedIndex = header.indexOf('IntendedVsync');
-  const completedIndex = header.indexOf('FrameCompleted');
-  const intervalIndex = header.indexOf('FrameInterval');
-  const rows = [];
-  for (const line of lines.slice(headerIndex + 1)) {
-    if (line.startsWith('---PROFILEDATA---')) break;
-    const parts = line.split(',');
-    const flags = Number(parts[0]);
-    if (flags !== 0) continue;
-    const completed = Number(parts[completedIndex]);
-    const intended = Number(parts[intendedIndex]);
-    const frameInterval = Number(parts[intervalIndex]);
-    if (Number.isFinite(intended) && intended > 0) {
-      rows.push({
-        intended,
-        completed: Number.isFinite(completed) && completed > 0 ? completed : 0,
-        frameInterval: Number.isFinite(frameInterval) && frameInterval > 0 ? frameInterval : null
-      });
-    }
-  }
-  return rows;
-}
-
-function estimateEffectiveFpsFromFrameDelta(frames, jankyFrames, targetFps) {
-  if (!targetFps || frames <= 0) return targetFps;
-  const goodFrames = Math.max(0, frames - Math.max(0, jankyFrames || 0));
-  return targetFps * goodFrames / frames;
 }
 
 async function collectSurfaceFlingerFps(deviceId, foreground) {
   const layer = await getSurfaceLayer(deviceId, foreground);
   if (!layer) {
     const res = await runAdb(['-s', deviceId, 'shell', 'dumpsys', 'SurfaceFlinger', '--latency'], FPS_COMMAND_TIMEOUT_MS);
-    const framePeriodNs = parseFramePeriod(res.stdout);
+    const framePeriodNs = res.ok ? parseFramePeriod(res.stdout) : null;
     const refreshRate = framePeriodToFps(framePeriodNs);
     return {
-      fps: refreshRate,
+      fps: null,
       layer: '',
       refreshRate,
       framePeriodMs: framePeriodNs ? Number((framePeriodNs / 1e6).toFixed(2)) : null,
@@ -606,62 +582,24 @@ function parseSurfaceLatency(deviceId, layer, text) {
   const timestamps = lines.slice(1)
     .map(line => line.split(/\s+/).map(value => Number(value)))
     .filter(parts => parts.length >= 3)
-    .map(parts => parts[1] || parts[0])
-    .filter(value => Number.isFinite(value) && value > 0)
+    .map(parts => parts[1])
+    .filter(value => Number.isFinite(value) && value > 0 && value < 2 ** 63)
     .sort((a, b) => a - b);
-  const key = `${deviceId}:${layer}`;
-  const prev = surfaceFrameStatsByDevice.get(key);
-  let rawFps = null;
-  let frames = 0;
+  const prev = surfaceFrameStatsByDevice.get(deviceId);
+  const fresh = prev?.layer === layer ? timestamps.filter(value => value > prev.lastPresentNs) : [];
+  if (timestamps.length) surfaceFrameStatsByDevice.set(deviceId, { layer, lastPresentNs: timestamps.at(-1) });
+  else surfaceFrameStatsByDevice.delete(deviceId);
+  const elapsed = fresh.at(-1) - fresh[0];
+  const fps = elapsed > 0 ? roundFps((fresh.length - 1) * 1e9 / elapsed) : null;
   const refreshRate = framePeriodToFps(framePeriodNs);
-  let state = 'estimate';
-  if (prev && timestamps.length > 0) {
-    const fresh = timestamps.filter(value => value > prev.lastPresentNs);
-    frames = fresh.length;
-    rawFps = fresh.length > 1 ? estimateEffectiveFpsFromPresentTimes(fresh, framePeriodNs) : refreshRate;
-    state = fresh.length > 0 ? 'active' : 'idle';
-  } else if (timestamps.length >= 2) {
-    frames = 0;
-    rawFps = refreshRate;
-    state = 'initial';
-  } else if (framePeriodNs) {
-    rawFps = refreshRate;
-    state = 'idle';
-  }
-  if (timestamps.length > 0) {
-    surfaceFrameStatsByDevice.set(key, { lastPresentNs: timestamps[timestamps.length - 1] });
-  }
-  const fps = smoothFpsValue(`surface:${key}`, rawFps, refreshRate, state);
   return {
-    fps: roundFps(fps ?? refreshRate),
-    rawFps: roundFps(rawFps ?? refreshRate),
-    frames,
-    state,
+    fps, rawFps: fps, frames: fresh.length,
+    state: fps == null ? 'idle' : 'active',
     layer,
     refreshRate,
     framePeriodMs: framePeriodNs ? Number((framePeriodNs / 1e6).toFixed(2)) : null,
     source: 'surfaceflinger'
   };
-}
-
-function estimateEffectiveFpsFromPresentTimes(timestamps, framePeriodNs) {
-  const refreshRate = framePeriodToFps(framePeriodNs);
-  if (!framePeriodNs || timestamps.length < 2) return refreshRate;
-  let intervals = 0;
-  let slots = 0;
-  for (let i = 1; i < timestamps.length; i++) {
-    const delta = timestamps[i] - timestamps[i - 1];
-    if (!Number.isFinite(delta) || delta <= 0) continue;
-    intervals += 1;
-    slots += Math.max(1, Math.round(delta / framePeriodNs));
-  }
-  return slots > 0 ? refreshRate * intervals / slots : refreshRate;
-}
-
-function getTargetFrameNs(rows) {
-  const values = rows.map(row => row.frameInterval).filter(value => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
-  if (!values.length) return null;
-  return values[Math.floor(values.length / 2)];
 }
 
 function parseFramePeriod(text) {
@@ -679,38 +617,14 @@ function roundFps(value) {
   return Number(Math.max(0, Math.min(240, value)).toFixed(1));
 }
 
-function smoothFpsValue(key, rawFps, targetFps, state) {
-  const target = Number.isFinite(targetFps) ? targetFps : null;
-  const raw = Number.isFinite(rawFps) ? (target ? Math.min(rawFps, target) : rawFps) : target;
-  if (!Number.isFinite(raw)) return null;
-  if (state !== 'active') {
-    fpsDisplayByMetric.set(key, { value: raw, lowCount: 0 });
-    return raw;
-  }
-  const previous = fpsDisplayByMetric.get(key);
-  const previousValue = typeof previous === 'object' ? previous.value : previous;
-  const base = Number.isFinite(previousValue) ? previousValue : (target || raw);
-  const alpha = raw < base ? 0.55 : 0.7;
-  const next = base + (raw - base) * alpha;
-  const maxStep = target ? Math.max(3, target * 0.18) : 20;
-  const limited = Math.max(base - maxStep, Math.min(base + maxStep, next));
-  const clamped = target ? Math.min(target, limited) : limited;
-  fpsDisplayByMetric.set(key, { value: clamped, lowCount: 0 });
-  return clamped;
-}
-
 function normalizeActivityName(packageName, activityName) {
   const value = String(activityName || '');
   return value.startsWith('.') ? `${packageName}${value}` : value;
 }
 
 function clearDeviceFpsState(deviceId) {
-  const prefix = `${deviceId}:`;
-  [gfxFrameStatsByDevice, surfaceFrameStatsByDevice, fpsDisplayByMetric].forEach(map => {
-    Array.from(map.keys()).forEach(key => {
-      if (key.startsWith(prefix)) map.delete(key);
-    });
-  });
+  gfxFrameStatsByDevice.delete(deviceId);
+  surfaceFrameStatsByDevice.delete(deviceId);
   surfaceLayerCacheByDevice.delete(deviceId);
 }
 
@@ -718,24 +632,31 @@ function buildWarnings(snapshot, thresholds) {
   const warnings = [];
   if (snapshot.cpu.usage != null && snapshot.cpu.usage >= thresholds.cpu) warnings.push({ type: 'cpu', label: `CPU ${snapshot.cpu.usage}%` });
   if (snapshot.memory.usage != null && snapshot.memory.usage >= thresholds.memory) warnings.push({ type: 'memory', label: tr("内存 {0}%", { 0: snapshot.memory.usage }) });
-  const temperature = snapshot.battery.temperature ?? snapshot.thermal.hottest;
-  if (temperature != null && temperature >= thresholds.batteryTemp) warnings.push({ type: 'batteryTemp', label: tr("温度 {0}°C", { 0: temperature }) });
+  const temperature = getBatteryTemperature(snapshot);
+  if (Number.isFinite(temperature) && temperature >= thresholds.batteryTemp) warnings.push({ type: 'batteryTemp', label: tr("电池温度达到 {0}°C", { 0: temperature }) });
   const highDisk = snapshot.disk.find(item => item.mount === '/data' && item.usage >= thresholds.dataUsed);
   if (highDisk) warnings.push({ type: 'disk', label: tr("存储空间 {0}%", { 0: highDisk.usage }) });
   return warnings;
 }
 
+function historyLimit(isVip) {
+  return isVip ? VIP_HISTORY_LIMIT : FREE_HISTORY_LIMIT;
+}
+
 function appendHistory(deviceId, snapshot, isVip) {
   const history = historyByDevice.get(deviceId) || [];
-  history.push(snapshot);
-  const limit = isVip ? VIP_HISTORY_LIMIT : FREE_HISTORY_LIMIT;
+  // A manual request may return the monitor's cached sample.
+  if (history.at(-1)?.timestamp !== snapshot.timestamp) history.push(snapshot);
+  const limit = historyLimit(isVip);
   while (history.length > limit) history.shift();
   historyByDevice.set(deviceId, history);
   lastSnapshotByDevice.set(deviceId, snapshot);
 }
 
 function broadcastUpdate(deviceId, payload) {
-  ctx.broadcastToAllWindows('performance:update', { deviceId, ...payload, revision: ++updateRevision });
+  ctx.broadcastToAllWindows('performance:update', {
+    deviceId, ...payload, historyLimit: historyLimit(monitors.get(deviceId)?.vip), revision: ++updateRevision
+  });
 }
 
 function syncDeviceConnections(devices) {
@@ -743,7 +664,7 @@ function syncDeviceConnections(devices) {
     if (!isHarmonyDevice(monitor.deviceId)) continue;
     const current = devices.find(device => device.id === monitor.deviceId);
     if (['device', 'unconfirmed'].includes(current?.status) && current.generation === monitor.deviceRef?.generation) continue;
-    void stopMonitor(monitor.deviceId).catch(() => {});
+    void stopMonitor(monitor.deviceId, 'failed').catch(() => {});
     historyByDevice.delete(monitor.deviceId);
     lastSnapshotByDevice.delete(monitor.deviceId);
     broadcastUpdate(monitor.deviceId, { running: false, historyInvalidated: true, error: tr('设备连接已变化，请重新开始采样。') });
@@ -751,21 +672,46 @@ function syncDeviceConnections(devices) {
 }
 
 function ensurePerformanceWorker() {
+  if (shutdown) throw Error('cleanup');
   if (performanceWorker) return performanceWorker;
-  performanceWorker = new Worker(getPerformanceWorkerPath(), {
-    workerData: {
-      locale: getLocale(),
-      adbPath: getAdbCommand(),
-      thresholds: readThresholds()
-    }
+  const isolated = globalThis.process?.type === 'browser' && process.platform === 'win32';
+  const file = getPerformanceWorkerPath();
+  // The first start/snapshot message carries locale, thresholds and the selected tool path.
+  const worker = isolated
+    ? utilityProcess.fork(file, [], { serviceName: 'performance-sampler', stdio: 'ignore' })
+    : new (require('worker_threads').Worker)(file, {
+      workerData: { locale: getLocale(), adbPath: getAdbCommand(), thresholds: readThresholds() }
+    });
+  performanceWorker = worker;
+  worker.on('message', message => {
+    if (performanceWorker === worker) handleWorkerMessage(message);
   });
-  performanceWorker.on('message', handleWorkerMessage);
-  performanceWorker.on('error', handleWorkerFailure);
-  performanceWorker.on('exit', (code) => {
-    if (code !== 0) handleWorkerFailure(new Error(tr("性能采样 Worker 已退出：{0}", { 0: code })));
+  worker.on('error', error => {
+    if (performanceWorker !== worker) return;
     performanceWorker = null;
+    handleWorkerFailure(error);
+    void terminateSampler(worker);
   });
-  return performanceWorker;
+  worker.on('exit', code => {
+    if (performanceWorker !== worker) return;
+    performanceWorker = null;
+    handleWorkerFailure(new Error(tr("性能采样 Worker 已退出：{0}", { 0: code })));
+  });
+  return worker;
+}
+
+async function terminateSampler(worker) {
+  if (worker.terminate) return worker.terminate();
+  await new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      worker.off('exit', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 500);
+    worker.once('exit', finish);
+    try { worker.kill(); } catch { finish(); }
+  });
 }
 
 function getPerformanceWorkerPath() {
@@ -815,6 +761,7 @@ function handleWorkerFailure(error) {
     monitor.running = false;
     monitor.inFlight = false;
     monitor.sampleError = tr('性能采样 Worker 异常');
+    monitor.activity?.finish('failed');
     broadcastUpdate(monitor.deviceId, { ok: false, running: false, error: monitor.sampleError });
   });
 }
@@ -845,7 +792,7 @@ function requestWorker(action, payload = {}, timeoutMs = 5000) {
 
 function postWorker(action, payload = {}) {
   try {
-    ensurePerformanceWorker().postMessage({ action, ...payload, adbPath: getAdbCommand(), locale: getLocale() });
+    if (!shutdown) performanceWorker?.postMessage({ action, ...payload, adbPath: getAdbCommand(), locale: getLocale() });
   } catch {}
 }
 
@@ -878,14 +825,16 @@ function publicReportTask(task) {
   };
 }
 
-async function stopMonitor(deviceId) {
+async function stopMonitor(deviceId, status = 'completed') {
   const monitor = monitors.get(deviceId);
   if (!monitor) return false;
+  const running = monitor.running;
   monitor.running = false;
   monitors.delete(deviceId);
-  await requestWorker('stop', { deviceId, adbPath: getAdbCommand() }, 3000).catch(() => {});
+  if (running && performanceWorker) await requestWorker('stop', { deviceId, adbPath: getAdbCommand() }, 3000).catch(() => {});
   // 停止监控时清理该设备的 FPS 差值状态，避免下次启动使用过期采样点。
   clearDeviceFpsState(deviceId);
+  monitor.activity?.finish(status);
   return true;
 }
 
@@ -904,18 +853,25 @@ function publicMonitor(monitor) {
 }
 
 function cleanup() {
+  if (shutdown) return shutdown;
+  const traceDrain = traceRuntime?.cleanup();
   currentReportTask?.aiSummaryController?.abort();
+  monitors.forEach(monitor => monitor.activity?.finish('cancelled'));
   monitors.clear();
   workerRequests.forEach(pending => {
     clearTimeout(pending.timer);
     pending.resolve({ ok: false, error: 'cleanup' });
   });
   workerRequests.clear();
-  if (performanceWorker) {
-    try { performanceWorker.postMessage({ action: 'shutdown' }); } catch {}
-    try { performanceWorker.terminate(); } catch {}
+  // Give the sampler a bounded chance to stop its own commands before terminating it.
+  const worker = performanceWorker;
+  const samplerDrain = worker && requestWorker('shutdown', {}, 300).then(() => {
+    if (performanceWorker !== worker) return;
     performanceWorker = null;
-  }
+    return terminateSampler(worker);
+  });
+  shutdown = Promise.all([traceDrain, samplerDrain]);
+  return shutdown;
 }
 
 function runAdb(args, timeoutMs = COMMAND_TIMEOUT_MS) {
@@ -982,9 +938,7 @@ async function resolvePerformanceFile(deviceId, outputPath, outputBaseDir, prefi
 function buildPerformanceReport(deviceId, history, aiSummary) {
   const summary = summarizeHistory(history);
   const latest = history[history.length - 1] || {};
-  const warningRows = history
-    .flatMap(item => (item.warnings || []).map(warning => ({ at: item.timestamp, ...warning })))
-    .slice(-50);
+  const warningRows = history.flatMap(item => (item.warnings || []).map(warning => ({ at: item.timestamp, ...warning })));
   const lines = [
     tr("# 性能分析报告"),
     '',
@@ -1002,9 +956,11 @@ function buildPerformanceReport(deviceId, history, aiSummary) {
     `| CPU | ${formatPercent(summary.cpu.avg)} | ${formatPercent(summary.cpu.max)} | ${formatPercent(latest.cpu?.usage)} |`,
     tr("| 内存 | {0} | {1} | {2} |", { 0: formatPercent(summary.memory.avg), 1: formatPercent(summary.memory.max), 2: formatPercent(latest.memory?.usage) }),
     tr("| 存储空间 | {0} | {1} | {2} |", { 0: formatPercent(summary.data.avg), 1: formatPercent(summary.data.max), 2: formatPercent(getDataDisk(latest)?.usage) }),
-    tr("| 温度 | {0} | {1} | {2} |", { 0: formatTemp(summary.temperature.avg), 1: formatTemp(summary.temperature.max), 2: formatTemp(getDeviceTemperature(latest)) }),
-    tr("| 前台 FPS | {0} | {1} | {2} |", { 0: formatFps(summary.foregroundFps.avg), 1: formatFps(summary.foregroundFps.max), 2: formatFps(latest.fps?.foreground?.fps) }),
-    tr("| 合成 FPS | {0} | {1} | {2} |", { 0: formatFps(summary.surfaceFps.avg), 1: formatFps(summary.surfaceFps.max), 2: formatFps(latest.fps?.surfaceFlinger?.fps) }),
+    ['|',tr('电池温度'),'|',formatTemp(summary.temperature.avg),'|',formatTemp(summary.temperature.max),'|',formatTemp(getBatteryTemperature(latest)),'|'].join(' '),
+    ['|',tr('热区温度'),'|',formatTemp(summary.thermal.avg),'|',formatTemp(summary.thermal.max),'|',formatTemp(latest.thermal?.hottest),'|'].join(' '),
+    tr("| 前台 FPS | {0} | {1} | {2} |", { 0: formatFps(summary.foregroundFps.avg), 1: formatFps(summary.foregroundFps.max), 2: formatFps(measuredFps(latest.fps?.foreground)) }),
+    tr("| 合成 FPS | {0} | {1} | {2} |", { 0: formatFps(summary.surfaceFps.avg), 1: formatFps(summary.surfaceFps.max), 2: formatFps(measuredFps(latest.fps?.surfaceFlinger)) }),
+    ['|',tr('屏幕刷新率'),'|',formatHz(summary.refreshRate.avg),'|',formatHz(summary.refreshRate.max),'|',formatHz(displayRefreshRate(latest.fps?.surfaceFlinger)),'|'].join(' '),
     '',
     tr("## 告警"),
     ''
@@ -1013,7 +969,8 @@ function buildPerformanceReport(deviceId, history, aiSummary) {
   if (warningRows.length === 0) {
     lines.push(tr("- 采样窗口内未触发阈值告警"));
   } else {
-    warningRows.forEach(item => lines.push(`- ${formatIso(item.at)}：${item.label}`));
+    if (warningRows.length > 50) lines.push(tr('仅列出最近 {0} 条告警。', { 0: 50 }), '');
+    warningRows.slice(-50).forEach(item => lines.push(`- ${formatIso(item.at)}：${item.label}`));
   }
 
   lines.push('', tr("## 最近进程占用"), '');
@@ -1059,7 +1016,8 @@ async function buildPerformanceAiSummary(deviceId, history, summary, warnings, s
     tr("- CPU 平均 {0} 峰值 {1}", { 0: formatPercent(summary.cpu.avg), 1: formatPercent(summary.cpu.max) }),
     tr("- 内存 平均 {0} 峰值 {1}", { 0: formatPercent(summary.memory.avg), 1: formatPercent(summary.memory.max) }),
     tr("- 存储空间 平均 {0} 峰值 {1}", { 0: formatPercent(summary.data.avg), 1: formatPercent(summary.data.max) }),
-    tr("- 温度 平均 {0} 峰值 {1}", { 0: formatTemp(summary.temperature.avg), 1: formatTemp(summary.temperature.max) }),
+    tr('电池温度')+' '+tr("- 温度 平均 {0} 峰值 {1}", { 0: formatTemp(summary.temperature.avg), 1: formatTemp(summary.temperature.max) }),
+    tr('热区温度')+' '+tr("- 温度 平均 {0} 峰值 {1}", { 0: formatTemp(summary.thermal.avg), 1: formatTemp(summary.thermal.max) }),
     tr("- 前台 FPS 平均 {0} 峰值 {1}", { 0: formatFps(summary.foregroundFps.avg), 1: formatFps(summary.foregroundFps.max) }),
     tr("- 合成 FPS 平均 {0} 峰值 {1}", { 0: formatFps(summary.surfaceFps.avg), 1: formatFps(summary.surfaceFps.max) }),
     '',
@@ -1085,9 +1043,11 @@ function summarizeHistory(history) {
     cpu: history.map(item => item.cpu?.usage),
     memory: history.map(item => item.memory?.usage),
     data: history.map(item => getDataDisk(item)?.usage),
-    temperature: history.map(getDeviceTemperature),
-    foregroundFps: history.map(item => item.fps?.foreground?.fps),
-    surfaceFps: history.map(item => item.fps?.surfaceFlinger?.fps)
+    temperature: history.map(getBatteryTemperature),
+    thermal: history.map(item=>item.thermal?.hottest),
+    foregroundFps: history.map(item => measuredFps(item.fps?.foreground)),
+    surfaceFps: history.map(item => measuredFps(item.fps?.surfaceFlinger)),
+    refreshRate: history.map(item => displayRefreshRate(item.fps?.surfaceFlinger))
   };
   return {
     startedAt: history[0]?.timestamp,
@@ -1096,8 +1056,10 @@ function summarizeHistory(history) {
     memory: summarizeNumbers(values.memory),
     data: summarizeNumbers(values.data),
     temperature: summarizeNumbers(values.temperature),
+    thermal: summarizeNumbers(values.thermal),
     foregroundFps: summarizeNumbers(values.foregroundFps),
-    surfaceFps: summarizeNumbers(values.surfaceFps)
+    surfaceFps: summarizeNumbers(values.surfaceFps),
+    refreshRate: summarizeNumbers(values.refreshRate)
   };
 }
 
@@ -1114,7 +1076,7 @@ function buildPerformanceConclusion(summary, warnings) {
   const items = [];
   if (summary.cpu.max != null && summary.cpu.max >= readThresholds().cpu) items.push(tr("CPU 峰值达到 {0}", { 0: formatPercent(summary.cpu.max) }));
   if (summary.memory.max != null && summary.memory.max >= readThresholds().memory) items.push(tr("内存峰值达到 {0}", { 0: formatPercent(summary.memory.max) }));
-  if (summary.temperature.max != null && summary.temperature.max >= readThresholds().batteryTemp) items.push(tr("温度峰值达到 {0}", { 0: formatTemp(summary.temperature.max) }));
+  if (summary.temperature.max != null && summary.temperature.max >= readThresholds().batteryTemp) items.push(tr("电池温度达到 {0}°C", { 0: summary.temperature.max }));
   if (summary.data.max != null && summary.data.max >= readThresholds().dataUsed) items.push(tr("存储空间使用率峰值达到 {0}", { 0: formatPercent(summary.data.max) }));
   if (warnings.length > 0) items.push(tr("采样期间触发 {0} 条阈值告警", { 0: warnings.length }));
   return items.length === 0 ? tr("- 采样窗口内未发现明确性能风险。") : items.map(item => `- ${item}`).join('\n');
@@ -1125,10 +1087,8 @@ function getDataDisk(snapshot) {
   return disks.find(item => item.mount === '/data') || disks.find(item => item.mount === '/storage/emulated') || null;
 }
 
-function getDeviceTemperature(snapshot) {
-  const batteryTemp = snapshot?.battery?.temperature;
-  if (batteryTemp != null && batteryTemp > 0) return batteryTemp;
-  return snapshot?.thermal?.hottest ?? null;
+function getBatteryTemperature(snapshot) {
+  return snapshot?.battery?.present===false ? null : snapshot?.battery?.temperature ?? null;
 }
 
 function formatIso(timestamp) {
@@ -1145,6 +1105,10 @@ function formatTemp(value) {
 
 function formatFps(value) {
   return value == null ? '-' : `${Number(value).toFixed(1)} FPS`;
+}
+
+function formatHz(value) {
+  return value == null ? '-' : Number(value).toFixed(1) + ' Hz';
 }
 
 function escapeTable(value) {
@@ -1189,4 +1153,9 @@ function firstPercent(parts) {
   return value ? Number(value.replace('%', '')) : null;
 }
 
-module.exports = { register, cleanup, collectSnapshot, syncDeviceConnections };
+function readTraceEvidence(reference,options) {
+  if(!traceRuntime)throw Error('missing');
+  return traceRuntime.aiContext(reference,options);
+}
+module.exports = { register, cleanup, collectSnapshot, syncDeviceConnections, readTraceEvidence,
+  readTraceSummary: id => shutdown ? null : traces().summary(id) };

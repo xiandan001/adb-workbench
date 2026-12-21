@@ -32,15 +32,18 @@ const TransferRow = memo(function TransferRow({ item, ownerName, ownerStatus, st
         {item.totalFiles > 1 && <span>{tr('{0}/{1} 个文件', {0:item.completedFiles,1:item.totalFiles})}</span>}
         {item.speed > 0 && <span>{formatSshBytes(item.speed)}/s</span>}
         {eta(item) && <span>{eta(item)}</span>}
-        {progressing && item.total > 0 && <span className="ml-auto">{Math.floor(percentage)}%</span>}
+        {progressing && item.total > 0 && <span className="ml-auto wb-progress-value">{Math.floor(percentage)}%</span>}
       </div>
       {item.error && <p className="mt-1 break-words text-xs text-red-500">{item.error}</p>}
-      {progressing && item.total > 0 && <div role="progressbar" aria-label={item.source} aria-valuenow={Math.floor(percentage)} className="mt-1 h-1 overflow-hidden rounded bg-slate-400/20"><div className="h-full rounded bg-emerald-500" style={{ width: `${percentage}%` }} /></div>}
+      {progressing && <div role="progressbar" aria-label={item.source} aria-valuenow={item.total>0?Math.floor(percentage):undefined}
+        aria-valuemin={0} aria-valuemax={100} className="wb-meter mt-1">
+        <span style={item.total>0?{transform:`scaleX(${percentage/100})`}:undefined}/>
+      </div>}
     </div>
-    {progressing && <button type="button" aria-label={tr("取消传输")} title={tr("取消这项传输")} disabled={working} onClick={() => act(item, 'cancel')} className="rounded p-2 disabled:opacity-40"><X size={14} /></button>}
-    {['failed', 'error', 'cancelled', 'conflict'].includes(item.status) && <button type="button" aria-label={item.status === 'conflict' ? tr("确认覆盖并重试") : tr("重试传输")} title={tr("重新确认后重试")} disabled={working} onClick={() => act(item, 'retry')} className="inline-flex items-center gap-1 rounded p-2 text-xs disabled:opacity-40"><RotateCcw size={14} />{item.status === 'conflict' ? tr("确认覆盖并重试") : ''}</button>}
-    {item.status === 'completed' && <button type="button" aria-label={tr("打开传输位置")} title={remoteUnavailable ? tr("此 SSH 会话已断开，无法定位远端目录") : item.direction === 'upload' ? tr("在此主机的文件树中打开上传目录") : tr("打开本地下载目录")} disabled={working || remoteUnavailable} onClick={() => act(item, 'open')} className="rounded p-2 disabled:opacity-40"><FolderOpen size={14} /></button>}
-    {item.canClear && <button type="button" aria-label={tr("清除此传输记录")} title={tr("仅清除此记录，不删除文件")} disabled={working} onClick={() => act(item, 'clear')} className="rounded p-2 disabled:opacity-40"><X size={14} /></button>}
+    {progressing && <button type="button" aria-label={tr("取消传输")} title={tr("取消这项传输")} disabled={working} onClick={() => act(item, 'cancel')} className="wb-icon-btn wb-compact wb-ghost"><X size={14} /></button>}
+    {['failed', 'error', 'cancelled', 'conflict'].includes(item.status) && <button type="button" aria-label={item.status === 'conflict' ? tr("确认覆盖并重试") : tr("重试传输")} title={tr("重新确认后重试")} disabled={working} onClick={() => act(item, 'retry')} className="wb-btn wb-compact wb-ghost"><RotateCcw size={14} />{item.status === 'conflict' ? tr("确认覆盖并重试") : ''}</button>}
+    {item.status === 'completed' && <button type="button" aria-label={tr("打开传输位置")} title={remoteUnavailable ? tr("此 SSH 会话已断开，无法定位远端目录") : item.direction === 'upload' ? tr("在此主机的文件树中打开上传目录") : tr("打开本地下载目录")} disabled={working || remoteUnavailable} onClick={() => act(item, 'open')} className="wb-icon-btn wb-compact wb-ghost"><FolderOpen size={14} /></button>}
+    {item.canClear && <button type="button" aria-label={tr("清除此传输记录")} title={tr("仅清除此记录，不删除文件")} disabled={working} onClick={() => act(item, 'clear')} className="wb-icon-btn wb-compact wb-ghost"><X size={14} /></button>}
   </div>;
 });
 
@@ -78,14 +81,14 @@ function SshTransferQueue({ transfers, sessions, expanded, onExpanded, onRevealL
   return <section aria-label={tr("SSH 传输队列")} className={`shrink-0 rounded-lg border ${theme.card}`}>
     <div className="flex flex-wrap items-center gap-1 pr-2">
       <button type="button" aria-label={expanded ? tr("收起 SSH 传输队列") : tr("展开 SSH 传输队列")} aria-expanded={expanded} onClick={() => onExpanded(!expanded)}
-        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 px-3 py-2 text-left text-xs">
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg px-3 py-2 hover:bg-[var(--control-hover)] text-left text-xs">
         <ChevronDown size={14} className={expanded ? '' : '-rotate-90'} /><span className="font-semibold">{tr("传输队列")}</span>
         <span className={theme.textMuted}>{active.length ? tr("{0} 项进行中", { 0: active.length }) : tr("{0} 项记录", { 0: transfers.length })}</span>
         {speed > 0 && <span className="font-mono tabular-nums text-emerald-500">{formatSshBytes(speed)}/s</span>}
         {attention.length > 0 && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-600">{tr('{0} 项待处理', {0:attention.length})}</span>}
       </button>
       {transfers.some(item => item.canClear) && <button type="button" aria-label={tr("清除已结束 SSH 传输记录")} title={tr("仅清除已结束记录，不删除文件")} disabled={busy.length > 0}
-        onClick={() => act(null, 'clearAll')} className={`inline-flex shrink-0 items-center gap-1 rounded p-1.5 text-xs disabled:opacity-35 ${theme.button.secondary}`}><Trash2 size={14} />{tr("清除已结束")}</button>}
+        onClick={() => act(null, 'clearAll')} className="wb-btn wb-compact"><Trash2 size={14} />{tr("清除已结束")}</button>}
     </div>
     {expanded && <div className="max-h-[25vh] overflow-auto border-t border-slate-400/20">
       {!transfers.length && <p className={`p-4 text-center text-xs ${theme.textMuted}`}>{tr("上传或下载文件后显示在这里")}</p>}

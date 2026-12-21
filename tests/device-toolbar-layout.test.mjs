@@ -33,11 +33,11 @@ const element = (type, props, ...children) => ({ type, props: props || {}, child
 const walk = (node, predicate) => !node || typeof node !== 'object' ? [] : [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => walk(child, predicate))];
 const text = node => node === false || node == null ? '' : typeof node === 'object' ? node.children.map(text).join('') : String(node);
 
-test('grouping preserves five-language labels, counts, search callbacks and both density actions', async () => {
+test('grouping preserves five-language labels, counts, search callbacks and all three density actions', async () => {
   const code = await transformWithOxc('globalThis.draw = () => (' + source.slice(toolbar.node.start, toolbar.node.end) + ');', 'DeviceToolbar.jsx', { jsx: { runtime: 'classic' } });
   const searches = [], modes = [];
   const sandbox = { React: { createElement: element }, tr, Search: 'Search', Star: 'Star', X: 'X', deviceQuery: 'fixture',
-    visibleDevices: [{}, {}], eligibleDevices: [{}, {}, {}], deviceCardDensity: 'full',
+    visibleDevices: [{}, {}], eligibleDevices: [{}, {}, {}, {}], channelCards: [{}, {}, {}], deviceCountsReady: true, deviceCardDensity: 'full',
     setDeviceQuery: value => searches.push(value), setDeviceCardDensity: value => modes.push(value),
     t: { textMuted: 'muted', input: 'input', card: 'card', button: { primary: 'primary' } } };
   runInNewContext(code.code, sandbox);
@@ -53,9 +53,12 @@ test('grouping preserves five-language labels, counts, search callbacks and both
       walk(tree, node => node.props['aria-label'] === tr('清空设备搜索'))[0].props.onClick();
       assert.equal(searches.at(-1), '');
       assert.ok(text(tree).includes(tr('常用设备优先 · ') + '2 / 3' + tr(' 台')));
+      sandbox.deviceCountsReady = false;
+      assert.ok(!text(sandbox.draw()).includes('2 / 3'));
+      sandbox.deviceCountsReady = true;
       const buttons = walk(tree, node => node.type === 'button' && 'aria-pressed' in node.props);
-      assert.equal(buttons.length, 2);
-      for (const [index, value, label] of [[0, 'full', '完整视图'], [1, 'compact', '紧凑视图']]) {
+      assert.equal(buttons.length, 3);
+      for (const [index, value, label] of [[0, 'full', '完整视图'], [1, 'compact', '紧凑视图'], [2, 'smart', '智能视图']]) {
         assert.equal(text(buttons[index]), tr(label));
         assert.equal(buttons[index].props['aria-pressed'], index === 0);
         buttons[index].props.onClick();

@@ -25,6 +25,8 @@ import { formatBytes, sortArtifacts, resolveArtifactPreviewRequest } from '../sh
 import { measureSizes, nextSizeIds, totalSizeLabel } from '../shared/artifactSizes';
 import SelectMenu from './SelectMenu';
 import ArtifactPreview from './ArtifactPreview';
+import LabDashboard from './LabDashboard.jsx';
+import FieldInbox from './FieldInbox.jsx';
 import EvidencePackagePreview from './EvidencePackagePreview';
 import ResultActionsMenu from './ResultActionsMenu';
 import { artifactTechnicalActions } from '../shared/resultActions.js';
@@ -51,7 +53,7 @@ const TYPE_META = {
   reproduction: { icon: ClipboardCheck, color: 'text-emerald-400', bg: 'bg-emerald-500/15' }
 };
 
-function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenReproduction, onOpenTaskRun, incomingArtifactRequest, onArtifactRequestHandled }) {
+function ArtifactCenter({ theme, devices, deviceId = '', showToast, showConfirm, onOpenReproduction, onOpenTaskRun, incomingArtifactRequest, onArtifactRequestHandled, onOpenQueue }) {
   const locale = useLocale();
   const isDark = isDarkTheme(theme);
   const [items, setItems] = useState([]);
@@ -78,7 +80,6 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const panel = isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200';
   const soft = isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200';
-  const input = isDark ? 'bg-[#202124] border-[#5F6368] text-[#E8EAED]' : 'bg-white border-slate-200 text-slate-700';
 
   const refresh = useCallback(async () => {
     const version = ++listVersion.current;
@@ -306,21 +307,23 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
 
   return (
     <div className="space-y-5">
+      <LabDashboard theme={theme} devices={devices} onOpenQueue={onOpenQueue}/>
+      <FieldInbox theme={theme}/>
       <section className={`rounded-xl border ${panel} overflow-hidden`}>
-        <div className={`px-5 py-4 border-b flex items-center justify-between gap-4 ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
+        <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-4 ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
           <div>
             <h3 className={`text-lg font-semibold ${text}`}>{tr("报告/产物中心")}</h3>
             <p className={`text-xs mt-1 ${muted}`}>{tr("统一查看问题排查、巡检、性能和任务中心产物")}</p>
           </div>
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="wb-actions">
             <button type="button" onClick={openEvidencePackage} disabled={openingPackage || Boolean(previewItem || packageReview)}
-              className={`${buttonClass(isDark)} min-h-9 disabled:opacity-60`}>
+              className="wb-btn">
               {openingPackage ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <FolderOpen size={15} />}{openingPackage ? tr('正在打开证据包…') : tr('离线打开证据包')}
             </button>
             <button
               onClick={refresh}
               disabled={loading || deleting}
-              className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 disabled:opacity-60 ${isDark ? 'border-[#5F6368] hover:bg-[#3E4145] text-[#E8EAED]' : 'border-slate-200 hover:bg-slate-100 text-slate-700'}`}
+              className="wb-btn"
             >
               <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />{tr("刷新")}</button>
             <ResultActionsMenu isDark={isDark} disabled={loading || deleting || Boolean(exporting)} actions={[{
@@ -341,19 +344,19 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
               {exportResult.path && <button type="button" onClick={() => openPath(exportResult.path)} className="underline underline-offset-2">{tr("打开证据包")}</button>}
             </div>
           )}
-          <div className="grid lg:grid-cols-[1fr_auto] gap-3">
-            <div className="relative">
-              <Search size={16} className={`absolute left-3 top-1/2 -translate-y-1/2 ${muted}`} />
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-0 flex-[1_1_17rem]">
+              <Search size={16} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${muted}`} />
               <input
                 value={query}
                 maxLength={300}
                 aria-label={tr('搜索标题、设备、路径')}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={tr("搜索标题、设备、路径")}
-                className={`w-full pl-9 pr-3 py-2.5 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${input}`}
+                className="wb-field w-full pl-9"
               />
             </div>
-            <div className={`flex flex-wrap gap-1 p-1 rounded-lg border ${soft}`}>
+            <div className={`flex min-w-0 flex-wrap gap-1 p-1 rounded-lg border ${soft}`}>
               {TYPE_FILTERS().map(filter => (
                 <button
                   key={filter.id}
@@ -370,7 +373,7 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-6 gap-3">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.5rem),1fr))] gap-3">
             <Stat label={tr("全部产物")} value={items.length} isDark={isDark} />
             <Stat label={tr("问题排查")} value={items.filter(item => item.type === 'troubleshooting').length} isDark={isDark} />
             <Stat label={tr("巡检报告")} value={items.filter(item => item.type === 'inspection').length} isDark={isDark} />
@@ -379,12 +382,12 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
             <Stat label={tr("任务/性能")} value={items.filter(item => item.type === 'task' || item.type === 'performance').length} isDark={isDark} />
           </div>
 
-          <div className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-3 ${soft}`}>
-            <div className="flex flex-wrap items-center gap-3">
+          <div className={`wb-compact rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-3 ${soft}`}>
+            <div className="wb-actions">
               <button
                 onClick={toggleFilteredSelection}
                 disabled={filteredItems.length === 0 || deleting}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 disabled:opacity-50 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-white'}`}
+                className="wb-btn"
               >
                 {allFilteredSelected ? <CheckSquare size={14} /> : <Square size={14} />}
                 {allFilteredSelected ? tr("取消当前选择") : tr("选择当前结果")}
@@ -394,18 +397,18 @@ function ArtifactCenter({ theme, deviceId = '', showToast, showConfirm, onOpenRe
               <SelectMenu id="artifact-sort" compact value={sortOrder} onChange={setSortOrder} isDark={isDark} options={[{ value: 'newest', label: tr("最新优先") }, { value: 'oldest', label: tr("最早优先") }, { value: 'size', label: tr("容量最大优先") }]} />
               {sizeToken && sortOrder === 'size' && filteredItems.some(item => item.sizeBytes === undefined) && <span role="status" className={`text-xs ${muted}`}>{tr('正在统计容量…')}</span>}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="wb-actions">
               {selectedCount > 0 && (
                 <button
                   onClick={clearSelection}
                   disabled={deleting || Boolean(exporting)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium disabled:opacity-50 ${isDark ? 'border-[#5F6368] text-[#BDC1C6] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-600 hover:bg-white'}`}
+                  className="wb-btn"
                 >{tr("取消选择")}</button>
               )}
               <button
                 onClick={() => deleteArtifacts(selectedItems.map(item => item.id), tr("删除所选产物"))}
                 disabled={selectedCount === 0 || deleting}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 disabled:opacity-50 ${dangerButtonClass(isDark)}`}
+                className="wb-btn wb-danger"
               >
                 <Trash2 size={14} />{tr("删除所选")}</button>
             </div>
@@ -467,8 +470,8 @@ const ArtifactRow = memo(function ArtifactRow({ item, isDark, primaryClass, text
   const Icon = meta.icon;
   return (
     <div data-artifact-id={item.id} className={`rounded-xl border p-4 transition-colors ${selected ? (isDark ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-emerald-50 border-emerald-200') : (isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200')}`}>
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex min-w-0 gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-[1_1_18rem] gap-3">
           <button
             type="button"
             onClick={() => onToggleSelect(item.id)}
@@ -496,11 +499,11 @@ const ArtifactRow = memo(function ArtifactRow({ item, isDark, primaryClass, text
         <div className={`min-w-0 break-all text-xs ${muted}`}>
           {item.deviceId ? tr("设备：{0}", { 0: item.deviceId }) : tr("未记录设备")} · {item.artifactCount || 0}{tr(" 项")}{' · '}{formatBytes(item.sizeBytes)}
         </div>
-        <div className="flex flex-wrap gap-2">
-          {item.type === 'reproduction' && onOpenReproduction && <button type="button" disabled={disabled} onClick={() => onOpenReproduction(item.sessionId || item.id)} className={`${buttonClass(isDark)} disabled:opacity-50`}><ClipboardCheck size={14} />{tr('查看复现采证')}</button>}
-          {item.type === 'task' && item.taskId && onOpenTaskRun && <button type="button" disabled={disabled} onClick={() => onOpenTaskRun(item.taskId)} className={`${buttonClass(isDark)} disabled:opacity-50`}><ClipboardCheck size={14} />{tr('查看原运行')}</button>}
+        <div className="wb-actions">
+          {item.type === 'reproduction' && onOpenReproduction && <button type="button" disabled={disabled} onClick={() => onOpenReproduction(item.sessionId || item.id)} className="wb-btn"><ClipboardCheck size={14} />{tr('查看复现采证')}</button>}
+          {item.type === 'task' && item.taskId && onOpenTaskRun && <button type="button" disabled={disabled} onClick={() => onOpenTaskRun(item.taskId)} className="wb-btn"><ClipboardCheck size={14} />{tr('查看原运行')}</button>}
           <button type="button" onClick={() => onPreview(item)} disabled={disabled} className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-50 ${primaryClass || 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'}`}><Eye size={14} />{tr('查看结果')}</button>
-          <button type="button" onClick={() => onExport(item)} disabled={disabled} className={`${buttonClass(isDark)} disabled:opacity-50`}>
+          <button type="button" onClick={() => onExport(item)} disabled={disabled} className="wb-btn">
             {exporting ? <Loader2 size={14} className="animate-spin" /> : <Archive size={14} />}
             {exporting ? tr("正在打包…") : tr("导出证据包")}
           </button>
@@ -519,18 +522,6 @@ function Stat({ label, value, isDark }) {
       <div className={`text-xl font-semibold mt-1 ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{value}</div>
     </div>
   );
-}
-
-function buttonClass(isDark) {
-  return `px-3 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 ${
-    isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-  }`;
-}
-
-function dangerButtonClass(isDark) {
-  return isDark
-    ? 'border-red-500/35 text-red-300 hover:bg-red-500/10'
-    : 'border-red-200 text-red-600 hover:bg-red-50';
 }
 
 function formatDate(value) {

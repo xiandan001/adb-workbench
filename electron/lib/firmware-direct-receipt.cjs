@@ -111,7 +111,7 @@ function createHashByteReporter(members, onBytes) {
  * Build an internal evidence receipt from the main-window file picker.
  * It proves identity of the selected files, not compatibility with a device.
  */
-async function prepareDirectFirmware(platform, filePath, { signal, onProgress = () => {}, onBytes, expectedPreflight } = {}) {
+async function prepareDirectFirmware(platform, filePath, { signal, onProgress = () => {}, onBytes, onMember, expectedPreflight } = {}) {
   const { preflight, file, root, before } = await snapshotFirmware(platform, filePath, signal, expectedPreflight);
   const reportBytes = createHashByteReporter(before, onBytes);
   const parts = [];
@@ -119,6 +119,7 @@ async function prepareDirectFirmware(platform, filePath, { signal, onProgress = 
     abort(signal);
     const digest = await hashFile(member.path, member.identity, signal, reportBytes);
     parts.push([path.relative(root, member.path), digest]);
+    onMember?.({name:path.relative(root, member.path).split(path.sep).join('/'),sha256:digest,bytes:Number(member.size)});
     onProgress({ checked: parts.length, total: before.length });
   }
   const receipt = receiptFor(platform, file, preflight, parts, before.map(({ path, identity }) => ({ path, identity })));
@@ -272,6 +273,11 @@ async function prepareStagedDirectFirmware(platform, filename, { signal, onProgr
 async function stageMtkQuickReview(receipt, {
   signal, stagingBase = tmpdir(), openLease = require('./firmware-mtk-file-lease.cjs').openMtkFileLease,
 } = {}) {
+  abort(signal);
+  // Reject an already stale selection before starting the lease helper.
+  // Its startup failure must not mask the action the operator needs to take.
+  // Recheck under the acquired lease below to close the interleaving window.
+  if (!await revalidateDirectFirmware(receipt)) throw error('firmware-changed');
   abort(signal);
   const root = packageRoot('mtk', receipt.path);
   const lease = await openLease(receipt.files.map(member => member.path), { signal });

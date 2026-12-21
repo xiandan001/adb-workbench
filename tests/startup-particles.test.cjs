@@ -94,6 +94,24 @@ test('disposing the page cancels pending frames without sending a false completi
   const h = harness(); h.play(); h.frame(0); h.events.get('pagehide')(); assert.equal(h.frames.size, 0); assert.equal(h.finished(), 0);
 });
 
+test('clicks and key repeats are consumed through release even at the end of the animation', () => {
+  for (const [start, end] of [['pointerdown', 'pointerup'], ['keydown', 'keyup']]) {
+    const h = harness(); h.play(); h.frame(0);
+    const cancelled = [];
+    const signal = { button: 0, target: {}, preventDefault() { cancelled.push('cancel'); }, stopPropagation() { cancelled.push('stop'); } };
+    h.events.get(start)(signal);
+    if (start === 'keydown') h.events.get(start)({ ...signal, repeat: true });
+    h.frame(4400);
+    assert.equal(h.finished(), 0, 'never reveal the main window under a held key or button');
+    h.events.get(end)(signal);
+    assert.equal(h.finished(), 1);
+    assert.deepEqual(cancelled.slice(-4), ['cancel', 'stop', 'cancel', 'stop']);
+    h.events.get('click')(signal);
+    assert.equal(h.finished(), 1);
+    assert.equal(h.frames.size, 0);
+  }
+});
+
 test('standalone preload exposes only fixed-channel lifecycle functions and never leaks the native event', () => {
   const ipcRenderer = new EventEmitter(); const sent = []; let exposed;
   ipcRenderer.send = (...args) => sent.push(args);

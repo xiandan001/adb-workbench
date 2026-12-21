@@ -25,7 +25,7 @@ function PasteDialog({ content, host, theme, onConfirm, onClose }) {
   const ref = useRef(null); const id = useId();
   useEffect(() => { const dialog = ref.current; dialog.showModal(); return () => dialog.close(); }, []);
   return <dialog ref={ref} aria-labelledby={id} onCancel={event => { event.preventDefault(); onClose(); }} className={`m-auto w-[min(620px,calc(100vw-32px))] rounded-xl border p-4 backdrop:bg-black/50 ${theme.card} ${theme.text}`}>
-    <h3 id={id} className="font-semibold">{tr("确认 SSH 粘贴")}</h3><p className={`mt-2 break-all text-xs leading-5 ${theme.textMuted}`}>{tr("目标：{0}。内容包含换行或控制字符，可能立即执行命令，请确认后继续。", { 0: host })}</p><textarea aria-label={tr("SSH 粘贴内容预览")} readOnly value={content} rows={6} className={`mt-3 w-full resize-none rounded-lg border p-3 font-mono text-xs ${theme.input}`} /><div className="mt-3 flex justify-end gap-2"><button type="button" onClick={onClose} className={`rounded-lg px-3 py-2 text-xs ${theme.button.secondary}`}>{tr("取消")}</button><button type="button" onClick={() => { ref.current.close(); onConfirm(); }} className={`rounded-lg px-3 py-2 text-xs ${theme.button.primary}`}>{tr("确认粘贴")}</button></div>
+    <h3 id={id} className="font-semibold">{tr("确认 SSH 粘贴")}</h3><p className={`mt-2 break-all text-xs leading-5 ${theme.textMuted}`}>{tr("目标：{0}。内容包含换行或控制字符，可能立即执行命令，请确认后继续。", { 0: host })}</p><textarea aria-label={tr("SSH 粘贴内容预览")} readOnly value={content} rows={6} className="wb-field mt-3 w-full resize-none font-mono text-xs" /><div className="mt-3 flex justify-end gap-2"><button type="button" onClick={onClose} className="wb-btn">{tr("取消")}</button><button type="button" onClick={() => { ref.current.close(); onConfirm(); }} className="wb-btn wb-primary">{tr("确认粘贴")}</button></div>
   </dialog>;
 }
 
@@ -55,6 +55,7 @@ export default function SshTerminal({ session, terminal, active, historyRevision
   const [copyOnSelect, setCopyOnSelect] = useState(false);
   const [popup, setPopup] = useState(null); const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState({ entries: [], paused: false, persistent: true });
+  const loadedHistory = useRef(null);
   const [historyBusy, setHistoryBusy] = useState(false); const [historyError, setHistoryError] = useState('');
   const [shell, setShell] = useState(terminal.shellIntegration || { status: 'disabled', phase: 'unknown' });
   const [aiSelection, setAiSelection] = useState(null);
@@ -88,14 +89,20 @@ export default function SshTerminal({ session, terminal, active, historyRevision
   }, [history.entries]);
   useEffect(() => {
     if (!active) return undefined;
+    const key = JSON.stringify([session.id, session.profileId, session.host, session.port, session.username, historyRevision]);
+    if (loadedHistory.current === key) return undefined;
     let disposed = false; const ticket = ++historyTicket.current;
     Promise.resolve(window.electronAPI.sshHistoryList({ sessionId: session.id })).then(sshResult).then(result => {
-      if (!disposed && ticket === historyTicket.current) { setHistory(previous => acceptSshHistoryResult(previous, result)); setHistoryError(''); }
+      if (!disposed && ticket === historyTicket.current) {
+        if (!result.cancelled) loadedHistory.current = key;
+        setHistory(previous => acceptSshHistoryResult(previous, result)); setHistoryError('');
+      }
     }).catch(failure => { if (!disposed && ticket === historyTicket.current) setHistoryError(failure.message); });
     return () => { disposed = true; };
-  }, [active, historyRevision, session.id]);
+  }, [active, historyRevision, session.id, session.profileId, session.host, session.port, session.username]);
   const historyAction = async (action, payload = {}) => {
     if (historyBusy) return; setHistoryBusy(true); setHistoryError(''); const ticket = ++historyTicket.current;
+    loadedHistory.current = null;
     try {
       const method = { remove: 'sshHistoryRemove', clear: 'sshHistoryClear', pause: 'sshHistoryPause', favorite: 'sshHistoryFavorite' }[action];
       const result = sshResult(await window.electronAPI[method]({ sessionId: session.id, ...payload }));

@@ -3,7 +3,7 @@ import { tr } from './i18n.js';
 const categoryIds = ['software', 'legal', 'version'];
 export const softwareSettingsSections = Object.freeze([
   'settings-commands', 'settings-cast', 'settings-paths', 'settings-appearance',
-  'settings-data', 'settings-support', 'settings-danger',
+  'settings-agent', 'settings-data', 'settings-support', 'settings-danger',
 ]);
 
 export function settingsCategories() {

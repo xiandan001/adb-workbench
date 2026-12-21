@@ -1,8 +1,9 @@
 import { validAiSelectionDeviceId } from '../shared/aiSelectionDraft.js';
+import { batchedSource } from '../shared/aiMaterialBudget.js';
 
 export const AI_WORKSPACE_MODES = ['diagnose', 'analysis', 'task'];
 export const AI_WORKSPACE_TURN_LIMIT = 6;
-export const workspaceSelection = () => ({ keywords: '', from: '', to: '', contextLines: 3, maxLines: 2000 });
+export const workspaceSelection = () => ({ keywords: '', from: '', to: '', contextLines: 3 });
 export const workspaceRequirements = () => ({ application: '', preconditions: '', target: '', expectedResult: '' });
 export const workspaceCaseReview = () => ({ status: 'unverified', rootCause: '', solution: '', verification: '', packageName: '', version: '', tags: [] });
 
@@ -31,10 +32,18 @@ export function appendWorkspaceBasket(current, basket, metadata) {
 
 export function completeWorkspaceTurn(current, response) {
   if (!response.turn?.id) return { ...current, preparing: false, result: response.result, usage: response.usage, cached: response.cached === true };
-  const turn = response.turn;
+  let turn = response.turn;
+  const parent = current.reportView?.report;
+  if (parent && current.followUpPreview && current.followUpPreview === current.preview?.id && parent.id !== turn.id && !turn.conversation) {
+    // Older hosts return only the last turn. Never truncate the transcript to the session cache size.
+    const prior = { id: parent.turnId || parent.id, question: parent.preview?.question, summary: parent.result?.summary,
+      createdAt: parent.createdAt, nextSteps: parent.result?.nextSteps, result: parent.result, usage: parent.usage };
+    turn = { ...turn, conversationId: parent.conversationId || prior.id, conversation: [...(parent.conversation || []), prior] };
+  }
   const turns = [turn, ...current.turns.filter(item => item.id !== turn.id)].slice(0, AI_WORKSPACE_TURN_LIMIT);
-  return { ...current, turns, preparing: false, result: response.result, usage: response.usage, cached: response.cached === true,
-    reportView: { report: turn, reportRef: { caseId: current.caseId, turnId: turn.id }, cached: response.cached === true } };
+  return { ...current, turns, followUpPreview: null, editBase: null, preparing: false, result: response.result, usage: response.usage, cached: response.cached === true,
+    reportView: { report: turn, reportRef: { caseId: current.caseId, turnId: turn.id }, cached: response.cached === true,
+      ...(current.liveOutput?.reading?.current && { reading: current.liveOutput.reading }) } };
 }
 
 export function prepareWorkspaceContext(current, reportView, kind, findingIndex = null) {
@@ -59,6 +68,18 @@ export function prepareWorkspaceHandoff(current, metadata) {
   return current.busy ? current : { ...prepared, targetSelection: { tokens: targets.map(target => target.token) }, targets };
 }
 
+// A recent row represents the whole thread, including its earlier in-memory
+// answers. Never group independent conversations by question or timestamp.
+export function sessionConversations(cases, recent) {
+  const seen = new Set(recent.map(row => row.conversationId || row.turnId));
+  return cases.flatMap(current => current.turns.flatMap(turn => {
+    const key = turn.conversationId || turn.id;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ turn, caseId: current.caseId, title: turn.conversation?.[0]?.question || turn.preview?.question }];
+  }));
+}
+
 export function workspaceReportKey(reportRef) {
   return reportRef?.casebookId ? `casebook:${reportRef.casebookId}` : reportRef?.historyId ? `history:${reportRef.historyId}` : reportRef?.turnId ? `turn:${reportRef.caseId}:${reportRef.turnId}` : '';
 }
@@ -72,9 +93,24 @@ export function workspaceReportRef(key) {
   return null;
 }
 
+// A batched entry holds an index, not the evidence lines. Only trust the
+// line count on a bound snapshot, never on text pasted into the workspace.
+export function workspaceMaterialInfo(entry) {
+  if (!batchedSource(entry) || typeof entry.text !== 'string' || !entry.text.startsWith('[L1] ')) return null;
+  const end = entry.text.indexOf('\n');
+  if (end < 0 || end > 1024) return null;
+  try {
+    const meta = JSON.parse(entry.text.slice(5, end));
+    if (meta?.scope !== 'workspace-batches' || ![meta.lines, meta.parts, meta.bytes].every(n => Number.isSafeInteger(n) && n > 0)
+      || meta.lines > meta.bytes || meta.parts > meta.bytes || !/^[0-9a-f]{64}$/.test(meta.sha256)) return null;
+    return { binding: entry.provenance.binding, parts: meta.parts, lines: meta.lines, bytes: meta.bytes };
+  } catch { return null; }
+}
+
 export function workspaceCitation(preview, citation) {
   const entry = preview?.entries?.find(item => item.id === citation?.evidenceId);
-  const count = entry?.text ? entry.text.split('\n').length : 0;
+  const count = entry?.provenance?.origin === 'workspace-batches' ? workspaceMaterialInfo(entry)?.lines ?? 0
+    : entry?.text ? entry.text.split('\n').length : 0;
   if (!entry || !Number.isInteger(citation.startLine) || !Number.isInteger(citation.endLine)
     || citation.startLine < 1 || citation.endLine < citation.startLine || citation.endLine > count) return null;
   return { evidenceId: entry.id, startLine: citation.startLine, endLine: citation.endLine };

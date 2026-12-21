@@ -44,6 +44,8 @@ function register(ipcMain) {
   // 连接历史记录持久化
   ipcMain.handle('history:save', async (event, entry) => {
     try {
+      const proof = entry.binding && entry.type==='wifi' ?
+        await require('./device-channel-link.cjs').channelProbe().historyEvidence(entry.deviceId,entry.binding) : {};
       const userDataPath = app.getPath('userData');
       const historyFilePath = path.join(userDataPath, 'connection_history.json');
       let history = [];
@@ -53,6 +55,7 @@ function register(ipcMain) {
       }
       const newEntry = {
         id: Date.now().toString(),
+        ...(proof.assetKey && {assetKey:proof.assetKey}),
         deviceId: entry.deviceId,
         transport: String(entry.deviceId || '').startsWith('hdc:') ? 'hdc' : 'adb',
         deviceName: entry.deviceName || entry.deviceId,
@@ -60,11 +63,13 @@ function register(ipcMain) {
         type: entry.type || 'usb',
         timestamp: new Date().toISOString()
       };
-      const existingIndex = history.findIndex(h => h.deviceId === newEntry.deviceId);
-      if (existingIndex !== -1) {
-        history.splice(existingIndex, 1);
+      const entries = [newEntry];
+      if (proof.usb) entries.push({...newEntry, id:randomUUID(),type:'usb',ip:null,deviceId:proof.usb,deviceName:proof.usb});
+      for (const item of entries) {
+        const existingIndex = history.findIndex(h => h.deviceId === item.deviceId && h.assetKey===item.assetKey);
+        if (existingIndex !== -1) history.splice(existingIndex, 1);
       }
-      history.unshift(newEntry);
+      history.unshift(...entries);
       if (history.length > MAX_HISTORY_SIZE) {
         history = history.slice(0, MAX_HISTORY_SIZE);
       }

@@ -23,7 +23,7 @@ export default function Rs232ReplyRuleEditor({ template, rule, onChange, replySa
   const validTrial = trial && trial.template === template && trial.rule === rule;
   if (trial && !validTrial) setTrial(null);
   const result = validTrial ? trial.result : null;
-  const field = `block w-full min-w-0 rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${theme.input}`;
+  const field = 'wb-field block w-full min-w-0';
   const change = (key, value) => { setTrial(null); onChange({ ...rule, [key]: value }); };
   const pickRule = next => {
     setTrial(null);
@@ -70,7 +70,7 @@ export default function Rs232ReplyRuleEditor({ template, rule, onChange, replySa
       <div role="group" aria-label={tr('校验类型')} className="flex flex-wrap gap-1 rounded-lg bg-slate-400/10 p-1">
         {[['exact', tr('固定回包')], ['payload', tr('数据长度')], ['range', tr('单字节范围')]].map(([kind, label]) => (
           <button key={kind} type="button" disabled={disabled} aria-pressed={rule.kind === kind} onClick={() => { if (rule.kind !== kind) pickRule(kind); }}
-            className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-500 disabled:opacity-50 ${rule.kind === kind ? (isDark ? 'bg-emerald-500/20 text-emerald-200' : 'bg-emerald-100 text-emerald-900') : `${theme.textMuted} hover:bg-slate-400/10`}`}>{label}</button>
+            className="wb-btn wb-compact wb-ghost flex-auto">{label}</button>
         ))}
       </div>
       {rule.kind === 'exact' && <label className="grid min-w-0 gap-1.5 text-xs font-medium"><span>{tr('预期回包')}</span>
@@ -102,7 +102,7 @@ export default function Rs232ReplyRuleEditor({ template, rule, onChange, replySa
           <textarea value={sample} onChange={event => setSampleText(event.target.value)} placeholder={tr('粘贴完整回包 HEX')} disabled={disabled} rows={2} maxLength={1024} spellCheck={false} className={`${field} resize-y font-mono`} />
         </label>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" disabled={disabled || !normalized || !sample.trim()} onClick={trySample} className={`rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${theme.button.secondary}`}>{tr('试判')}</button>
+          <button type="button" disabled={disabled || !normalized || !sample.trim()} onClick={trySample} className="wb-btn wb-compact">{tr('试判')}</button>
           {result && <div role="status" data-reply-trial-status={verdict} className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs">
             <span className={`rounded px-1.5 py-0.5 font-semibold ${badge}`}>{verdict === 'pass' ? 'PASS' : verdict === 'fail' ? 'FAIL' : tr('无法判定')}</span>
             <span className={theme.textMuted}>{verdict === 'pass' ? tr('样例符合当前规则。') : verdict === 'fail' ? tr('样例不符合当前规则。')

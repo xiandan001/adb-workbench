@@ -17,10 +17,12 @@ function usablePlan(plan, request) {
 
 // This coordinator is main-process only. Adapters must verify a physical
 // target, board compatibility and local firmware and tool identity in prepare.
-function createFirmwareDirectJobs({ adapters, confirmPlan, now = Date.now }) {
+function createFirmwareDirectJobs({ adapters, confirmPlan, now = Date.now, claimStation }) {
   let current = null;
 
   function finish(job, phase, code) {
+    job.finishStation?.(phase,code==='flash-transfer-unconfirmed');
+    job.finishStation=null;
     Object.assign(job, { phase, code, request: null, plan: null });
     return snapshot(job);
   }
@@ -79,6 +81,10 @@ function createFirmwareDirectJobs({ adapters, confirmPlan, now = Date.now }) {
       if (signal.aborted) return finish(job, 'cancelled', 'flash-cancelled');
       if (now() >= job.expiresAt) return finish(job, 'cancelled', 'plan-expired');
       if (!isDeepStrictEqual(fresh, job.plan)) return finish(job, 'failed', 'flash-plan-changed');
+      if (claimStation) {
+        job.finishStation=claimStation(job);
+        if (!job.finishStation) return finish(job, 'failed', 'flash-busy');
+      }
       job.phase = 'writing';
       const result = await adapter.write(fresh, { onProgress: percent => {
         if (job.phase === 'writing' && Number.isFinite(percent) && percent >= (job.percent ?? 0) && percent <= 100) job.percent = percent;

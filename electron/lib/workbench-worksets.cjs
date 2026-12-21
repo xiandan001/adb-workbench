@@ -46,6 +46,16 @@ function createWorksetStore({ directory, io = fs, persist = atomicWriteAsync, uu
         return { ...previous, items: [item, ...previous.items.filter(value => value.id !== item.id)] };
       });
     },
+    recover(input) {
+      const checked=policy.normalizeWorkset(input);
+      return mutate(previous=>{
+        const names=new Set(previous.items.map(item=>item.name.toLocaleLowerCase()));
+        let name=checked.name,index=1;
+        while(names.has(name.toLocaleLowerCase()))name=checked.name.slice(0,70)+' ('+(++index)+')';
+        const restored={...checked,id:uuid(),name,updatedAt:new Date(now()).toISOString()};
+        return {...previous,items:[restored,...previous.items]};
+      });
+    },
     remove(id) {
       if (typeof id !== 'string') return Promise.reject(new Error(tr('工作集数据无效，原文件已保留。')));
       return mutate(previous => {
@@ -62,7 +72,7 @@ function register(ipcMain, dependencies = {}) {
   require('./test-stations.cjs').registerTestStations(ipcMain, ctx, dependencies.stationStore);
   const unavailable = new Set();
   const revisions = { application: 0, logs: 0, ssh: 0, serial: 0 };
-  for (const method of ['list', 'save', 'remove', 'remember']) ipcMain.handle(`worksets:${method}`, async (event, args) => {
+  for (const method of ['list', 'save', 'remove', 'remember','recover']) ipcMain.handle(`worksets:${method}`, async (event, args) => {
     const main = ctx.getMainWindow(), log = ctx.getLogAnalyzerWindow();
     const owns = window => window && !window.isDestroyed() && window.webContents === event.sender && event.senderFrame === window.webContents.mainFrame;
     if (!owns(main) && !(method === 'remember' && args?.part === 'logs' && owns(log))) return { ok: false, error: tr('只允许在应用窗口管理工作集。') };
@@ -76,6 +86,7 @@ function register(ipcMain, dependencies = {}) {
         if (unavailable.size) throw new Error(tr('部分调试配置尚未保存，请在对应页面重试后再保存工作集。'));
         result = await store.save(args);
       }
+      else if(method==='recover') result=await store.recover(args);
       else if (method === 'remove') {
         if (!args || Object.keys(args).join(',') !== 'id') throw new Error(tr('工作集数据无效，原文件已保留。'));
         result = await store.remove(args.id);

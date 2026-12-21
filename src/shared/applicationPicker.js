@@ -16,10 +16,10 @@ export function applicationDeviceKey(device) {
   const generation = Number.isSafeInteger(device.generation) && device.generation >= 0 ? device.generation : 0;
   return JSON.stringify([device.id, generation]);
 }
-export function normalizeApplications(items) {
+export function normalizeApplications(items,limit=2000) {
   if (!Array.isArray(items)) throw new Error(tr('读取应用列表失败，请重试或手动输入。'));
   const seen = new Set();
-  return items.slice(0, 2000).flatMap(item => {
+  return items.slice(0,limit).flatMap(item => {
     const packageName = typeof item === 'string' ? item : item?.packageName;
     if (!packageName || !validApplicationPackage(packageName) || seen.has(packageName)) return [];
     seen.add(packageName);
@@ -41,7 +41,8 @@ export async function readApplications(api, device, { refresh = false, now = Dat
   while (cache.size > 20) cache.delete(cache.keys().next().value);
   entry.pending = Promise.resolve().then(() => api.packageList({ deviceId: device.id })).then(response => {
     if (response?.ok !== true) throw new Error(tr('读取应用列表失败，请重试或手动输入。'));
-    const items = normalizeApplications(response.packages);
+    // Cache the full index once; rendering limits belong to the visible list.
+    const items = normalizeApplications(response.packages,Infinity);
     if (cache.get(key) === entry) { entry.items = items; entry.at = now; entry.pending = null; }
     return items;
   }).catch(error => { if (cache.get(key) === entry) cache.delete(key); throw error; });

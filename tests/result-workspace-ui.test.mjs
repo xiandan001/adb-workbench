@@ -97,8 +97,9 @@ test('activity dialog presentation follows light/dark/custom themes and preserve
   const expression = source.slice(triggerClasses.expression.start, triggerClasses.expression.end);
   for (const rail of [false, true]) {
     const classes = new Set(runInNewContext(expression, { rail }).split(/\s+/));
-    for (const token of ['text-left', 'text-xs', 'text-slate-200']) assert.ok(classes.has(token), token);
-    for (const token of ['bg-white/5', 'px-3', 'py-2.5']) assert.equal(classes.has(token), !rail, token);
+    for (const token of ['text-left', 'text-xs', 'items-center']) assert.ok(classes.has(token), token);
+    assert.ok(!classes.has('text-slate-200'), 'inherits foreground from the active sidebar palette');
+    for (const token of ['bg-[var(--sidebar-hover)]', 'hover:bg-[var(--sidebar-selection,#ffffff1a)]', 'px-3', 'py-2.5']) assert.equal(classes.has(token), !rail, token);
     assert.equal(classes.has('justify-center'), rail, 'only the icon rail centers its trigger');
   }
 });

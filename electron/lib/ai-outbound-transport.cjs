@@ -9,6 +9,13 @@ const { buildProviderRequest, buildChatGptRequest, normalizeProviderResponse } =
 const { tr, getLocale } = require('./localization.cjs');
 const { modelSourceStatus } = require('./ai-app-selection.cjs');
 
+function assertSelection(expected, selected) {
+  if (expected ? !selected || selected.source !== expected.source || selected.providerId !== expected.providerId
+    || selected.model !== expected.model || expected.revision !== undefined && expected.revision !== selected.revision : selected) {
+    throw fail('AI_TOOLS_APP_MODEL_CHANGED', tr('应用内模型的供应商配置或凭据已变化，请重新审阅后发送'));
+  }
+}
+
 function createOutboundTransport({ request, requestExternal = requestDirect, getOwner, trustedOwner, getEndpoint,
   getAppModelTarget, getExternalModelSelection = () => null, builtinAvailable = () => true, membership, prepare = prepareOutbound, activity = {} }) {
   const context = new AsyncLocalStorage(), watched = new WeakSet(), latest = new WeakMap(), targets = new WeakMap();
@@ -29,7 +36,11 @@ function createOutboundTransport({ request, requestExternal = requestDirect, get
       if (!target && !builtinAvailable()) throw fail('AI_BUILTIN_UNAVAILABLE', tr('内置 AI 暂不可用，请稍后重试。'));
       return target?.destination ?? null;
     },
-    async validateDestination(operation) { await (await targets.get(operation))?.validate(); },
+    async validateDestination(operation) {
+      const target = await targets.get(operation);
+      if (operation.analysisPlan && getAppModelTarget) assertSelection(target, await getAppModelTarget());
+      await target?.validate();
+    },
     async usesExternalModel(operation) { return Boolean(await targets.get(operation)); },
     publish: owner => owner.send('ai-outbound:changed', { operations: gate.list(owner).operations }) });
   function watch(owner) {
@@ -46,11 +57,7 @@ function createOutboundTransport({ request, requestExternal = requestDirect, get
       const target = Promise.resolve().then(async () => {
         const selected = await getAppModelTarget();
         if (Object.hasOwn(meta, 'expectedExternalModel')) {
-          const expected = meta.expectedExternalModel;
-          if (expected ? !selected || selected.source !== expected.source || selected.providerId !== expected.providerId
-            || selected.model !== expected.model || expected.revision !== undefined && expected.revision !== selected.revision : selected) {
-            throw fail('AI_TOOLS_APP_MODEL_CHANGED', tr('应用内模型的供应商配置或凭据已变化，请重新审阅后发送'));
-          }
+          assertSelection(meta.expectedExternalModel, selected);
         }
         if (selected?.source === 'chatgpt' && (meta.allowChatGpt !== true || meta.kind === 'mcp')) {
           throw fail('AI_TOOLS_CHATGPT_LOCAL_ONLY', tr('ChatGPT 套餐仅用于本应用内手动发起的 AI 请求。'));
@@ -142,7 +149,9 @@ function createOutboundTransport({ request, requestExternal = requestDirect, get
     destroy(error = cancelled()) {
       if (this.destroyed) return this;
       this.destroyed = true; this.parts = []; this.removeAbortListeners();
-      if (error.name === 'AbortError' && !this.operation.controller.signal.aborted) gate.cancel(this.operation);
+      // A client may destroy only the current socket to report an HTTP error.
+      // The analysis owner handles explicit cancellation through its signal.
+      if (error.name === 'AbortError' && !this.operation.analysisPlan && !this.operation.controller.signal.aborted) gate.cancel(this.operation);
       else if (error.name !== 'AbortError') { this.operation.failed = true; this.operation.error = error.message; }
       // Report on the guarded facade below. Passing the same error to the
       // native request can emit it again after its once('error') handler ran.
@@ -169,6 +178,12 @@ function createOutboundTransport({ request, requestExternal = requestDirect, get
         if (this.destroyed || signal.aborted) throw cancelled();
         plan = buildChatGptRequest({ model: target.destination.model, accessToken }, body);
       } else if (target) plan = buildProviderRequest(target.provider, body);
+      // A different active account/model can be selected while earlier
+      // requests in this batch are still running. Never redirect or continue.
+      if (this.operation.analysisPlan && getAppModelTarget) {
+        assertSelection(target, await getAppModelTarget());
+        if (this.destroyed || signal.aborted) throw cancelled();
+      }
       const wireBody = plan?.body ?? body;
       const wireBytes = Buffer.byteLength(wireBody);
       if (wireBytes > LIMITS.requestBytes) throw fail('AI_SEND_LIMIT', tr('AI 请求超过 1.25 MiB，请缩小筛选范围；未发送或静默截断。'));
@@ -214,11 +229,18 @@ function createOutboundTransport({ request, requestExternal = requestDirect, get
             if (plan) res.appProvider = true;
             if (target?.source === 'chatgpt') res.chatGptPlan = true;
             response = res;
-            const streaming = String(res.headers?.['content-type'] || '').includes('event-stream') || requestedStream;
+            const expectsStream = String(res.headers?.['content-type'] || '').includes('event-stream') || requestedStream;
+            let streaming;
             res.on('data', chunk => {
               responseBytes += chunk.length;
               if (responseBytes > LIMITS.responseBytes) { this.destroy(fail('AI_SEND_RESPONSE_LIMIT', tr('AI 回复超过大小限制，请缩小问题范围。'))); return; }
-              text += decoder.write(chunk);
+              // Some endpoints ignore stream:true. Inspect the first decoded character
+              // before splitting lines so a normal JSON reply keeps its usage intact.
+              if (streaming === undefined) {
+                text = decoder.write(chunk).trimStart();
+                if (!text) return;
+                streaming = expectsStream && !text.startsWith('{');
+              } else text += decoder.write(chunk);
               if (streaming) {
                 const lines = text.split('\n'); text = lines.pop();
                 for (const line of lines) if (line.startsWith('data:')) {

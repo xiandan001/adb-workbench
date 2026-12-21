@@ -1,0 +1,12 @@
+.trace-setup .trace-device-box { flex:1.1 1 175px; }
+.trace-setup .trace-seconds { width:128px; }
+.trace-target { flex:1.25 1 200px; min-width:0; }
+.trace-setup .wb-select-trigger, .trace-history .wb-select-trigger {
+  --control-height:36px;
+  --control-radius:9px;
+  --control-font:13px;
+}
+.trace-setup .trace-more summary { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
+.trace-setup .trace-more[open] summary > svg { transform:rotate(180deg); }
+.trace-more label { display:inline-flex; align-items:center; gap:6px; }
+.trace-more input { accent-color:var(--trace-accent); }

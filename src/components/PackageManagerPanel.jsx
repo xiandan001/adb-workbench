@@ -130,7 +130,8 @@ function PackageManagerPanel({
     setPackages([]); setSelectedPackage(null); setDetail(null); setPermissions([]);
     setSelectedPackageNames(new Set());
     setConfirmDialog(null); setDetailLoading(false); setLoadingPackages(false);
-    return () => { targetEpoch.current++; listRequestRef.current++; detailRequestRef.current++; };
+    const counters = [targetEpoch, listRequestRef, detailRequestRef];
+    return () => { for (const counter of counters) counter.current++; };
   }, [device.id, generation, isOnline]);
 
   const reportFailure = useCallback((message) => {
@@ -467,8 +468,8 @@ function PackageManagerPanel({
   const packageActionButton = (key, label, icon, onClick, tone = 'normal', vipRequired = true) => {
     const capability = actionCapability(key === 'disable' && detail?.enabled === false ? 'enable' : key);
     const toneClass = tone === 'danger'
-      ? 'border-red-500/30 text-red-400 hover:bg-red-500/10'
-      : isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100';
+      ? 'wb-btn wb-danger wb-compact'
+      : 'wb-btn wb-compact';
     return (
       <button
         type="button"
@@ -593,11 +594,11 @@ function PackageManagerPanel({
                     value={apkInstallPath}
                     readOnly
                     placeholder={isHarmony ? tr("选择已签名的 HAP/HSP 文件") : tr("选择 APK 文件")}
-                    className={`min-w-[260px] flex-[1_1_260px] px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 ${t.input}`}
+                    className={`min-w-0 flex-[1_1_240px] px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 ${t.input}`}
                   />
                   <button onClick={onSelectApkForInstall} disabled={isLoading(`install_${device.id}`)} className={`px-3 py-2 text-sm border rounded-lg transition-colors flex items-center gap-1 ${t.button.secondary}`}>
                     <FolderOpen size={14} />{tr("选择")}</button>
-                  <button onClick={onInstallApk} disabled={!isOnline || !installPathValid || isLoading(`install_${device.id}`)} className={`px-3 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''} disabled:opacity-50`}>
+                  <button onClick={onInstallApk} disabled={!isOnline || !installPathValid || isLoading(`install_${device.id}`)} className={`px-3 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary} disabled:opacity-50`}>
                     {isLoading(`install_${device.id}`) ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}{tr("安装")}</button>
                 </div>
                 {apkInstallPath && !installPathValid && <p className="mt-2 text-xs text-amber-500">{isHarmony ? tr('当前设备需要 HAP/HSP，不能安装 APK。') : tr('当前 Android 设备需要 APK 文件。')}</p>}
@@ -628,7 +629,7 @@ function PackageManagerPanel({
                   <span className={`text-sm font-medium ${t.text}`}>{tr("推送文件")}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <input type="text" value={apkPushPath} readOnly placeholder={tr("选择本地文件")} className={`min-w-[260px] flex-[1_1_260px] px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 ${t.input}`} />
+                  <input type="text" value={apkPushPath} readOnly placeholder={tr("选择本地文件")} className={`min-w-0 flex-[1_1_240px] px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 ${t.input}`} />
                   <button onClick={onSelectApkForPush} disabled={isLoading(`push_${device.id}`)} className={`px-3 py-2 text-sm border rounded-lg transition-colors flex items-center gap-1 ${t.button.secondary}`}>
                     <FolderOpen size={14} />{tr("选择")}</button>
                   <input
@@ -650,7 +651,7 @@ function PackageManagerPanel({
                     compact
                     className="w-36"
                   />}
-                  <button onClick={onPushApk} disabled={!isOnline || !apkPushPath || isLoading(`push_${device.id}`)} className={`px-3 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary.split(' ')[0]} ${t.button.primary.split(' ')[1] || ''} disabled:opacity-50`}>
+                  <button onClick={onPushApk} disabled={!isOnline || !apkPushPath || isLoading(`push_${device.id}`)} className={`px-3 py-2 text-sm rounded-lg transition-colors flex items-center gap-1 ${t.button.primary} disabled:opacity-50`}>
                     {isLoading(`push_${device.id}`) ? <RefreshCw size={14} className="animate-spin" /> : <Upload size={14} />}{tr("推送")}</button>
                 </div>
                 <OperationResult

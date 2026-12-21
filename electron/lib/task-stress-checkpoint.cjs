@@ -24,20 +24,28 @@ function addFailureGroup(task, targetIndex, round, step, reason) {
   else task.ungroupedFailures = count(task.ungroupedFailures) + 1;
 }
 
+const { newEvidence, observeRound } = require('./comparable-baseline.mjs');
+const evidence = new WeakMap();
+const {stepOutcome,roundOutcome,countUnsuccessfulStep}=require('./rs232-task-outcomes.mjs');
+
 function summary(task) {
   const runs = task.deviceRuns || [], successRounds = runs.reduce((n, r) => n + count(r.completedRounds), 0);
   const failedRounds = runs.reduce((n, r) => n + count(r.failedRounds), 0);
   const cancelledRounds = runs.reduce((n, r) => n + count(r.cancelledRounds), 0);
-  const totalRounds = successRounds + failedRounds + cancelledRounds;
+  const unverifiedRounds=runs.reduce((n,r)=>n+count(r.unverifiedRounds),0);
+  const totalRounds = successRounds + failedRounds + cancelledRounds + unverifiedRounds;
+  const plannedRounds=count(task.script?.loop?.count)*runs.length || count(task.plannedRounds);
+  const notRunRounds=Math.max(0,plannedRounds-totalRounds);
   const rawRate = totalRounds ? successRounds / totalRounds * 100 : 0;
   const successRate = Math.round(rawRate * 100) / 100;
   const policy = task.script?.acceptance || {}, strict = policy.failurePolicy !== 'min-rate';
   const minimum = Number.isFinite(policy.minSuccessRate) ? policy.minSuccessRate : 100;
   const early = runs.some(run => run.stressStoppedEarly);
-  const passed = totalRounds > 0 && !task.cancelled && !task.protocolStopReason && !early && !cancelledRounds && rawRate >= minimum && (!strict || failedRounds === 0);
+  const passed = totalRounds > 0 && !task.cancelled && !task.protocolStopReason && !early && !cancelledRounds && !unverifiedRounds && !task.unverifiedSteps && rawRate >= minimum && (!strict || failedRounds === 0);
   const reason = task.protocolStopReason || (task.cancelled || cancelledRounds ? tr('已取消') : !totalRounds ? tr('未完成任何压测轮次') : early ? tr('未达到计划轮数，测试已提前停止。') :
-    rawRate < minimum ? tr('成功率 {0}% 低于 {1}%', { 0: successRate, 1: minimum }) : strict && failedRounds ? tr('存在 {0} 个失败轮次', { 0: failedRounds }) : '');
-  return { scope: 'all-rounds', passed, reason, totalRounds, successRounds, failedRounds, cancelledRounds, successRate, failures: task.stressFailures || [],
+    unverifiedRounds || task.unverifiedSteps ? tr('未验证') : rawRate < minimum ? tr('成功率 {0}% 低于 {1}%', { 0: successRate, 1: minimum }) : strict && failedRounds ? tr('存在 {0} 个失败轮次', { 0: failedRounds }) : '');
+  return { scope: 'all-rounds', passed, reason, totalRounds, plannedRounds, notRunRounds, unverifiedRounds, successRounds, failedRounds, cancelledRounds, successRate, failures: task.stressFailures || [],
+    ...(evidence.has(task) && {evidence:evidence.get(task)}), ...(early && {stoppedEarly:true}),
     ...(task.failureGroups?.length && { failureGroups:task.failureGroups, ungroupedFailures:count(task.ungroupedFailures) }) };
 }
 
@@ -91,9 +99,10 @@ function save(root, task) {
     protocolReview: preview,
     failureGroups:task.failureGroups, ungroupedFailures:count(task.ungroupedFailures),
     createdAt: task.createdAt, startedAt: task.startedAt, updatedAt: new Date().toISOString(),
+    unverifiedSteps:count(task.committedUnverified),cancelledSteps:count(task.committedCancelled),plannedRounds:count(task.script?.loop?.count)*task.deviceRuns.length,
     completedSteps: count(task.committedStressSteps), failedSteps: count(task.committedStressFailedSteps), offset: count(task.stressJournalOffset),
     devices: task.deviceRuns.map(run => ({ id: text(run.originalDeviceId || run.deviceId, 300), completed: count(run.completedRounds),
-      failed: count(run.failedRounds), cancelled: count(run.cancelledRounds) })), failures: task.stressFailures || [] });
+      failed: count(run.failedRounds), unverified:count(run.unverifiedRounds), cancelled: count(run.cancelledRounds) })), failures: task.stressFailures || [] });
   checkpointAt.set(task,{ time:Date.now(), offset:count(task.stressJournalOffset), round:review.journal?.rows || 0 });
 }
 
@@ -101,10 +110,10 @@ function recordRound(root, task, run, round) {
   const targetIndex = task.deviceRuns.indexOf(run);
   if (round.status === 'cancelled') run.cancelledRounds = count(run.cancelledRounds) + 1;
   const failures = task.stressFailures ||= [];
-  for (const step of round.steps) if (step.status === 'failed') addFailureGroup(task,targetIndex,round.index,step,step.error);
+  for (const step of round.steps) if (stepOutcome(step) === 'failed') addFailureGroup(task,targetIndex,round.index,step,step.error);
   for (const warning of round.warnings) if (warning.fail) addFailureGroup(task,targetIndex,round.index,warning,warning.detail || warning.type);
   const transactions = protocolReview.takeRound(round.steps);
-  for (const step of round.steps) if (step.status === 'failed' && failures.length < MAX_FAILURES) {
+  for (const step of round.steps) if (stepOutcome(step) === 'failed' && failures.length < MAX_FAILURES) {
     failures.push({ deviceId: text(run.deviceId, 300), targetIndex, round: round.index, stepId:step.id, step: text(step.label), error: text(step.error, 512) });
   }
   for (const warning of round.warnings) if (warning.fail && failures.length < MAX_FAILURES) {
@@ -112,14 +121,20 @@ function recordRound(root, task, run, round) {
   }
   if (!root) return;
   task.committedStressSteps = count(task.committedStressSteps) + round.steps.filter(step => step.status === 'success').length;
-  task.committedStressFailedSteps = count(task.committedStressFailedSteps) + round.steps.filter(step => step.status === 'failed').length;
+  for(const step of round.steps){
+    const status=stepOutcome(step);
+    if(status==='failed')task.committedStressFailedSteps=count(task.committedStressFailedSteps)+1;
+    if(status==='unverified')task.committedUnverified=count(task.committedUnverified)+1;
+    if(status==='cancelled')task.committedCancelled=count(task.committedCancelled)+1;
+  }
   const dir = directory(root, task.id), file = path.join(dir, JOURNAL);
   if (fs.existsSync(file) && (!fs.lstatSync(file).isFile() || fs.statSync(file).nlink !== 1)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
   const indexed = task.deviceRuns.length === 1 && (transactions.length || task.protocolReview?.journal ||
     task.script?.steps?.some(step => step.type === 'rs232Query' || step.type === 'ipControlQuery'));
   const fd = fs.openSync(file, 'a', 0o600);
+  let row;
   try {
-    const row = { deviceId: run.deviceId, originalDeviceId: run.originalDeviceId || run.deviceId, targetIndex, index: round.index, startedAt: round.startedAt,
+    row = { deviceId: run.deviceId, originalDeviceId: run.originalDeviceId || run.deviceId, targetIndex, index: round.index, startedAt: round.startedAt,
       endedAt: round.endedAt, status: round.status,
       ...(indexed && { transactions, indexed:true, transactionTruncation:transactions.some(t=>t.truncated) }),
       steps: round.steps.map(s => ({ id: s.id, status: s.status, label: text(s.label), index:s.index, type:s.type,
@@ -131,6 +146,8 @@ function recordRound(root, task, run, round) {
     const bytes = Buffer.from(JSON.stringify(row) + '\n');
     if (bytes.length > MAX_LINE) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
     fs.writeFileSync(fd, bytes); fs.fsyncSync(fd);
+    if (!evidence.has(task)) evidence.set(task,newEvidence());
+    observeRound(evidence.get(task),row,task.script?.steps);
     if (indexed) {
       const review = task.protocolReview ||= protocolReview.plan(task.script,1);
       review.journal = appendIndex(dir,review.journal,row,bytes,count(task.stressJournalOffset));
@@ -140,6 +157,7 @@ function recordRound(root, task, run, round) {
   const last = checkpointAt.get(task);
   if (!indexed || !last?.round || task.cancelled || round.index - last.round >= MAX_PENDING ||
       task.stressJournalOffset - last.offset >= MAX_PENDING_BYTES || Date.now() - last.time >= 1000) save(root, task);
+  return row;
 }
 
 function copyJournal(root, task, outputDir) {
@@ -183,9 +201,9 @@ function discardIndex(raw) {
 function reconcileRow(dir,raw,bytes,offset) {
   const row = JSON.parse(bytes.toString('utf8'));
   const device = raw.devices.find(d => d.id === (row.originalDeviceId || row.deviceId));
-  const key = { success: 'completed', failed: 'failed', cancelled: 'cancelled' }[row.status];
-  if (!key || !device || row.index !== device.completed + device.failed + device.cancelled + 1 || !Array.isArray(row.steps) || !Array.isArray(row.warnings)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
-  device[key]++;
+  const key = { success: 'completed', failed: 'failed', cancelled: 'cancelled', unverified:'unverified' }[Array.isArray(row.steps)&&Array.isArray(row.warnings)?roundOutcome(row):''];
+  if (!key || !device || row.index !== device.completed + device.failed + device.cancelled + count(device.unverified) + 1 || !Array.isArray(row.steps) || !Array.isArray(row.warnings)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
+  device[key]=count(device[key])+1;
   const targetIndex = raw.devices.indexOf(device);
   if (raw.protocolReview?.version === 1 && Array.isArray(raw.protocolReview.transactions)) {
     for (const item of (Array.isArray(row.transactions) ? row.transactions : []).slice(0,128)) {
@@ -198,13 +216,13 @@ function reconcileRow(dir,raw,bytes,offset) {
       catch { discardIndex(raw); }
     }
   }
-  for (const step of row.steps) if (step.status === 'failed') addFailureGroup(raw,targetIndex,row.index,step,step.error);
+  for (const step of row.steps) if (stepOutcome(step) === 'failed') addFailureGroup(raw,targetIndex,row.index,step,step.error);
   for (const w of row.warnings) if (w.fail) addFailureGroup(raw,targetIndex,row.index,w,w.detail || w.type);
   raw.updatedAt = row.endedAt;
   raw.completedSteps = count(raw.completedSteps) + row.steps.filter(s => s.status === 'success').length;
-  raw.failedSteps = count(raw.failedSteps) + row.steps.filter(s => s.status === 'failed').length;
+  for(const step of row.steps)if(['failed','cancelled'].includes(step.status))countUnsuccessfulStep(raw,step);
   raw.failures = Array.isArray(raw.failures) ? raw.failures : [];
-  for (const step of row.steps) if (step.status === 'failed' && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, targetIndex, round: row.index, stepId:step.id, step: step.label, error: step.error });
+  for (const step of row.steps) if (stepOutcome(step) === 'failed' && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, targetIndex, round: row.index, stepId:step.id, step: step.label, error: step.error });
   for (const w of row.warnings) if (w.fail && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, round: row.index, step: w.label, error: w.type });
 }
 
@@ -262,7 +280,7 @@ function recovered(root, id, allowedBases) {
   reconcileTail(dir, raw);
   const error = tr('压测已中断，仅保留已记录结果；未自动重发命令。');
   const deviceRuns = raw.devices.map(d => ({ deviceId: text(d.id, 300), status: 'cancelled', completedRounds: d.completed,
-    failedRounds: d.failed, cancelledRounds: d.cancelled, steps: [], stressRounds: [] }));
+    failedRounds: d.failed, unverifiedRounds: count(d.unverified), cancelledRounds: d.cancelled, steps: [], stressRounds: [] }));
   const failures = Array.isArray(raw.failures) ? raw.failures.slice(0, MAX_FAILURES).filter(x => x && typeof x === 'object').map(f => ({
     deviceId: text(f.deviceId, 300), round: count(f.round), step: text(f.step), error: text(f.error, 512),
     ...(typeof f.stepId === 'string' && {stepId:text(f.stepId)}), ...(Number.isSafeInteger(f.targetIndex) && {targetIndex:f.targetIndex}) })) : [];
@@ -270,8 +288,8 @@ function recovered(root, id, allowedBases) {
   const record = { id, scriptName: text(raw.scriptName), mode: 'stress', status: 'cancelled', interrupted: true, error,
     ...(raw.protocolReview?.version === 1 && {protocolReview:raw.protocolReview}),
     createdAt: text(raw.createdAt, 40), startedAt: text(raw.startedAt, 40), endedAt: text(raw.updatedAt, 40),
-    completedSteps: count(raw.completedSteps), failedSteps: count(raw.failedSteps), deviceRuns, logs: [], artifactDir: output,
-    runResultPath: path.join(output, 'run-result.json'), stressSummary: { ...summary({ deviceRuns, cancelled: true, stressFailures: failures,
+    completedSteps: count(raw.completedSteps), failedSteps: count(raw.failedSteps), unverifiedSteps:count(raw.unverifiedSteps), cancelledSteps:count(raw.cancelledSteps), deviceRuns, logs: [], artifactDir: output,
+    runResultPath: path.join(output, 'run-result.json'), stressSummary: { ...summary({ deviceRuns, plannedRounds:count(raw.plannedRounds), cancelled: true, stressFailures: failures,
       failureGroups:raw.failureGroups, ungroupedFailures:raw.ungroupedFailures }), reason: error } };
   try { atomicJson(record.runResultPath, { schemaVersion: 1, ...record }); }
   catch (e) {

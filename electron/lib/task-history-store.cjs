@@ -44,21 +44,29 @@ function detailPath(root, hash, create = false) {
 
 function summary(row) {
   const fields = ['id', 'scriptId', 'scriptName', 'scriptHash', 'inputHash', 'parentTaskId', 'targetPlatform', 'comparisonVersion',
-    'mode', 'status', 'createdAt', 'startedAt', 'endedAt', 'error', 'completedSteps', 'failedSteps', 'totalSteps', 'interrupted',
+    'mode', 'status', 'createdAt', 'startedAt', 'endedAt', 'error', 'completedSteps', 'failedSteps', 'unverifiedSteps', 'cancelledSteps', 'totalSteps', 'interrupted',
+    'comparisonContext','stressPolicyHash',
     'artifactDir', 'artifactBaseDir', 'runResultPath', 'stressReportPath', 'stressResultPath'];
   const item = Object.fromEntries(fields.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]));
+  if (row.simulated===true || row.source==='simulated' || row.protocolReview?.transactions?.some?.(item=>item.simulated===true)) item.simulated=true;
   item.historySummary = true;
+  if (row.mode==='replay') item.replayComplete=row.historySummary ? row.replayComplete===true : Boolean(row.scriptSteps?.length && row.deviceRuns?.length &&
+    row.deviceRuns.every(run=>run.steps?.length===row.scriptSteps.length && run.steps.every((step,i)=>
+      step.id===row.scriptSteps[i].id && ['success','failed'].includes(step.status))));
   item.deviceRuns = (row.deviceRuns || []).map(({ deviceId, originalDeviceId, comparisonIdentity, status, startedAt, endedAt,
-    completedRounds, failedRounds, cancelledRounds }) => ({ deviceId, originalDeviceId, comparisonIdentity, status, startedAt, endedAt,
-    completedRounds, failedRounds, cancelledRounds }));
+    completedRounds, failedRounds, unverifiedRounds, cancelledRounds,firmwareBuild }) => ({ deviceId, originalDeviceId, comparisonIdentity, status, startedAt, endedAt,
+    ...(firmwareBuild && {firmwareBuild}),
+    completedRounds, failedRounds, unverifiedRounds, cancelledRounds }));
   if (row.scriptSteps) item.scriptSteps = row.scriptSteps.map(({ id, type }) => ({ id, type }));
   if (row.analysisOrigin) {
     const { caseId, turnId, casebookId, historyId, findingIndex } = row.analysisOrigin;
     item.analysisOrigin = { caseId, turnId, casebookId, historyId, findingIndex };
   }
   if (row.stressSummary) {
-    const { scope, passed, totalRounds, successRounds, failedRounds, cancelledRounds, successRate } = row.stressSummary;
-    item.stressSummary = { scope, passed, totalRounds, successRounds, failedRounds, cancelledRounds, successRate };
+    const { scope, passed, totalRounds, plannedRounds, notRunRounds, successRounds, failedRounds, unverifiedRounds, cancelledRounds, successRate } = row.stressSummary;
+    item.stressSummary = { scope, passed, totalRounds, plannedRounds, notRunRounds, successRounds, failedRounds, unverifiedRounds, cancelledRounds, successRate };
+    if (row.stressSummary.evidence) item.stressSummary.evidence=row.stressSummary.evidence;
+    if (row.stressSummary.stoppedEarly) item.stressSummary.stoppedEarly=true;
   }
   return item;
 }

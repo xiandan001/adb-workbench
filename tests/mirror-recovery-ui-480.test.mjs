@@ -15,15 +15,29 @@ function component(name, translate) {
 }
 const button = (tree, label) => nodes(tree).find(node => node.type === 'button' && text(node).trim() === label);
 
-test('texture readiness is not labelled a confirmed picture, remembering is explicit and stale device state cannot appear on another generation', () => {
+test('only failed mirrors take up card space; active sessions and all profile states stay silent', () => {
   const View = component('DeviceMirrorStatus'), actions = [], device = { id: 'A', generation: 1, status: 'device' };
-  const props = { session: { id: 'session', deviceId: 'A', generation: 1, transport: 'adb', phase: 'running', readiness: 'texture', pictureConfirmed: false, profileStatus: 'none' }, device, theme,
-    onRemember: () => actions.push('remember'), onRetry: mode => actions.push(mode), onDiagnostics: () => actions.push('diagnostic') };
-  const running = View(props); assert.match(text(running), /请核对画面/); assert.doesNotMatch(text(running), /画面已确认/); assert.deepEqual(actions, []);
-  button(running, '画面正常，记住配置').props.onClick(); assert.deepEqual(actions, ['remember']);
-  assert.equal(View({ ...props, device: { ...device, generation: 2 } }), null);
-  const ended = View({ ...props, session: { ...props.session, phase: 'exited', exitCode: 1, profileStatus: 'saved' } });
-  assert.match(text(ended), /异常结束/); button(ended, '使用全局设置重试').props.onClick(); assert.deepEqual(actions, ['remember', 'global']);
+  const session = { id: 'session', deviceId: 'A', generation: 1, transport: 'adb', phase: 'running', readiness: 'texture' };
+  const render = patch => View({ session: { ...session, ...patch }, device, theme,
+    onRetry: mode => actions.push(mode), onDiagnostics: () => actions.push('diagnostic') });
+  for (const phase of ['starting','unconfirmed','running']) {
+    for (const profileStatus of ['none','available','saving','changed','saved','unavailable','error']) {
+      for (const pictureConfirmed of [false,true]) assert.equal(render({ phase, profileStatus, pictureConfirmed }), null);
+    }
+  }
+  assert.deepEqual(actions, []);
+  assert.equal(render({ phase: 'failed', generation: 2 }), null);
+  const failed = render({ phase: 'failed', profileStatus: 'saved' });
+  assert.doesNotMatch(text(failed), /记住配置|忘记配置|已记住/);
+  button(failed, '查看全局诊断').props.onClick();
+  button(failed, '重试投屏').props.onClick();
+  button(failed, '使用全局设置重试').props.onClick();
+  assert.deepEqual(actions, ['diagnostic', 'remembered', 'global']);
+  const exhausted = render({ phase: 'exited', exitCode: 1, profileStatus: 'available', globalFallback: true, readiness: 'none' });
+  assert.match(text(exhausted), /已使用全局设置重试/);
+  assert.equal(button(exhausted, '使用全局设置重试'), undefined);
+  button(exhausted, '重试投屏').props.onClick();
+  assert.equal(actions.at(-1), 'global');
 });
 
 test('successful Android and Harmony exits are hidden, but early exits and renderer failures can be dismissed', () => {

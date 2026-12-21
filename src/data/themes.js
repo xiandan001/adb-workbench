@@ -10,13 +10,13 @@ const themes = {
     card: 'bg-white border-slate-200',
     header: 'bg-white border-b border-slate-200',
     button: {
-      primary: 'bg-emerald-500 hover:bg-emerald-600 text-white',
-      secondary: 'bg-slate-100 hover:bg-slate-200 text-slate-700',
-      outline: 'border border-slate-200 hover:border-emerald-400 text-slate-700'
+      primary: 'bg-emerald-500 hover:bg-emerald-600 text-white wb-btn wb-primary',
+      secondary: 'bg-slate-100 hover:bg-slate-200 text-slate-700 wb-btn',
+      outline: 'border border-slate-200 hover:border-emerald-400 text-slate-700 wb-btn wb-outline'
     },
     text: 'text-slate-700',
     textMuted: 'text-slate-500',
-    input: 'border-slate-200 bg-white',
+    input: 'border-slate-200 bg-white wb-field',
       terminal: {
         bg: 'bg-[#202124]',
         output: 'bg-[#0D0E10]',
@@ -26,65 +26,65 @@ const themes = {
   },
   cute: {
     get name() { return tr("可爱甜心"); },
-    preview: 'bg-pink-50 border-pink-200',
+    preview: 'bg-[#fdf6fa] border-[#ecd5df]',
     primary: 'pink',
-    card: 'bg-white border-pink-100',
-    header: 'bg-gradient-to-r from-pink-100 to-rose-50 border-b border-pink-200',
+    card: 'bg-white border-[#ecd5df]',
+    header: 'bg-[#ffeff4] border-b border-[#ecd5df]',
     button: {
-      primary: 'bg-gradient-to-r from-pink-400 to-rose-400 hover:from-pink-500 hover:to-rose-500 text-white shadow-lg shadow-pink-200',
-      secondary: 'bg-pink-50 hover:bg-pink-100 text-pink-600 border border-pink-200',
-      outline: 'border border-pink-200 hover:border-pink-400 text-pink-600'
+      primary: 'bg-[#b03267] hover:bg-[#922651] text-white wb-palette-action wb-btn wb-primary',
+      secondary: 'bg-[#ffeff4] hover:bg-[#f9dce7] text-[#942753] border border-[#ecd5df] wb-palette-action wb-btn',
+      outline: 'border border-[#ecd5df] hover:border-[#b03267] hover:bg-[#ffeff4] text-[#942753] wb-palette-action wb-btn wb-outline'
     },
-    text: 'text-pink-700',
-    textMuted: 'text-pink-400',
-    input: 'border-pink-200 bg-pink-50/50',
+    text: 'text-[#412936]',
+    textMuted: 'text-[#725464]',
+    input: 'border-[#ecd5df] bg-[#fff9fb] text-[#412936] placeholder:text-[#725464] wb-field',
     terminal: {
-      bg: 'bg-gradient-to-br from-pink-900 to-rose-900',
-      output: 'bg-pink-950/50',
-      text: 'text-pink-100',
-      accent: 'text-rose-300'
+      bg: 'bg-[#341f30]',
+      output: 'bg-black/25',
+      text: 'text-[#f1f5f9]',
+      accent: 'text-[#ffadd1]'
     }
   },
   ocean: {
     get name() { return tr("清新海洋"); },
-    preview: 'bg-gradient-to-br from-blue-50 to-teal-50 border-blue-200',
+    preview: 'bg-[#f3f8fc] border-[#cfdfea]',
     primary: 'blue',
-    card: 'bg-white/90 border-blue-100 backdrop-blur',
-    header: 'bg-gradient-to-r from-blue-100 to-teal-50 border-b border-blue-200',
+    card: 'bg-white border-[#cfdfea]',
+    header: 'bg-[#eaf5ff] border-b border-[#cfdfea]',
     button: {
-      primary: 'bg-gradient-to-r from-blue-500 to-teal-500 hover:from-blue-400 hover:to-teal-400 text-white shadow-lg shadow-blue-200',
-      secondary: 'bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200',
-      outline: 'border border-blue-300 hover:border-blue-500 text-blue-600'
+      primary: 'bg-[#11689c] hover:bg-[#0b537f] text-white wb-palette-action wb-btn wb-primary',
+      secondary: 'bg-[#eaf5ff] hover:bg-[#d6ebfa] text-[#135681] border border-[#cfdfea] wb-palette-action wb-btn',
+      outline: 'border border-[#cfdfea] hover:border-[#11689c] hover:bg-[#eaf5ff] text-[#135681] wb-palette-action wb-btn wb-outline'
     },
-    text: 'text-slate-700',
-    textMuted: 'text-blue-400',
-    input: 'border-blue-200 bg-blue-50/30',
+    text: 'text-[#1d344b]',
+    textMuted: 'text-[#49637a]',
+    input: 'border-[#cfdfea] bg-[#f8fcff] text-[#1d344b] placeholder:text-[#49637a] wb-field',
     terminal: {
-      bg: 'bg-gradient-to-br from-slate-800 to-slate-900',
-      output: 'bg-slate-900/80',
-      text: 'text-[#E8EAED]',
-      accent: 'text-cyan-400'
+      bg: 'bg-[#13293b]',
+      output: 'bg-black/25',
+      text: 'text-[#f1f5f9]',
+      accent: 'text-[#85daf7]'
     }
   },
   forest: {
     get name() { return tr("自然森林"); },
-    preview: 'bg-green-50 border-green-200',
+    preview: 'bg-[#f3f9f5] border-[#cee2d7]',
     primary: 'green',
-    card: 'bg-white border-green-100',
-    header: 'bg-gradient-to-r from-green-100 to-emerald-50 border-b border-green-200',
+    card: 'bg-white border-[#cee2d7]',
+    header: 'bg-[#e9f6ee] border-b border-[#cee2d7]',
     button: {
-      primary: 'bg-gradient-to-r from-green-600 to-emerald-500 hover:from-green-500 hover:to-emerald-400 text-white shadow-lg shadow-green-200',
-      secondary: 'bg-green-50 hover:bg-green-100 text-green-600 border border-green-200',
-      outline: 'border border-green-300 hover:border-green-500 text-green-600'
+      primary: 'bg-[#216f50] hover:bg-[#16573f] text-white wb-palette-action wb-btn wb-primary',
+      secondary: 'bg-[#e9f6ee] hover:bg-[#d3ebde] text-[#19583e] border border-[#cee2d7] wb-palette-action wb-btn',
+      outline: 'border border-[#cee2d7] hover:border-[#216f50] hover:bg-[#e9f6ee] text-[#19583e] wb-palette-action wb-btn wb-outline'
     },
-    text: 'text-slate-700',
-    textMuted: 'text-green-500',
-    input: 'border-green-200 bg-green-50/30',
+    text: 'text-[#203d32]',
+    textMuted: 'text-[#496659]',
+    input: 'border-[#cee2d7] bg-[#f8fcf9] text-[#203d32] placeholder:text-[#496659] wb-field',
     terminal: {
-      bg: 'bg-gradient-to-br from-slate-800 to-green-900',
-      output: 'bg-slate-900/80',
-      text: 'text-green-100',
-      accent: 'text-green-400'
+      bg: 'bg-[#152e28]',
+      output: 'bg-black/25',
+      text: 'text-[#f1f5f9]',
+      accent: 'text-[#91e2bb]'
     }
   },
   graphite: {
@@ -95,34 +95,34 @@ const themes = {
     card: 'bg-[#212121] border-[#3a3a3a]',
     header: 'bg-[#212121] border-b border-[#3a3a3a]',
     button: {
-      primary: 'bg-[#00ba83] hover:bg-[#11cf98] text-[#0b1511]',
-      secondary: 'bg-[#2c2c2c] hover:bg-[#343434] text-[#e5e5e5] border border-[#454545]',
-      outline: 'border border-[#454545] hover:border-[#00ba83] text-[#e5e5e5]'
+      primary: 'bg-[#00ba83] hover:bg-[#11cf98] text-[#0b1511] wb-btn wb-primary',
+      secondary: 'bg-[#2c2c2c] hover:bg-[#343434] text-[#e5e5e5] border border-[#454545] wb-btn',
+      outline: 'border border-[#454545] hover:border-[#00ba83] text-[#e5e5e5] wb-btn wb-outline'
     },
     text: 'text-[#e5e5e5]',
     textMuted: 'text-[#a3a3a3]',
-    input: 'border-[#454545] bg-[#242424] text-[#e5e5e5] placeholder-[#8b8b8b]',
+    input: 'border-[#454545] bg-[#242424] text-[#e5e5e5] placeholder-[#8b8b8b] wb-field',
     terminal: { bg: 'bg-[#181818]', output: 'bg-[#121212]', text: 'text-[#e5e5e5]', accent: 'text-emerald-400' }
   },
   sunset: {
     get name() { return tr("落日余晖"); },
-    preview: 'bg-gradient-to-br from-orange-50 to-amber-50 border-orange-200',
+    preview: 'bg-[#fcf7f2] border-[#ead8c8]',
     primary: 'orange',
-    card: 'bg-white border-orange-100',
-    header: 'bg-gradient-to-r from-orange-100 to-amber-50 border-b border-orange-200',
+    card: 'bg-white border-[#ead8c8]',
+    header: 'bg-[#fff1e5] border-b border-[#ead8c8]',
     button: {
-      primary: 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-white shadow-lg shadow-orange-200',
-      secondary: 'bg-orange-50 hover:bg-orange-100 text-orange-600 border border-orange-200',
-      outline: 'border border-orange-300 hover:border-orange-500 text-orange-600'
+      primary: 'bg-[#a9471b] hover:bg-[#883612] text-white wb-palette-action wb-btn wb-primary',
+      secondary: 'bg-[#fff1e5] hover:bg-[#fce2cd] text-[#8e3c18] border border-[#ead8c8] wb-palette-action wb-btn',
+      outline: 'border border-[#ead8c8] hover:border-[#a9471b] hover:bg-[#fff1e5] text-[#8e3c18] wb-palette-action wb-btn wb-outline'
     },
-    text: 'text-slate-700',
-    textMuted: 'text-orange-400',
-    input: 'border-orange-200 bg-orange-50/30',
+    text: 'text-[#473126]',
+    textMuted: 'text-[#785846]',
+    input: 'border-[#ead8c8] bg-[#fffbf7] text-[#473126] placeholder:text-[#785846] wb-field',
     terminal: {
-      bg: 'bg-gradient-to-br from-slate-800 to-orange-900',
-      output: 'bg-slate-900/80',
-      text: 'text-orange-100',
-      accent: 'text-amber-400'
+      bg: 'bg-[#36261f]',
+      output: 'bg-black/25',
+      text: 'text-[#f1f5f9]',
+      accent: 'text-[#ffc585]'
     }
   }
 };

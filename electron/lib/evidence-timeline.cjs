@@ -2,6 +2,7 @@ const path = require('node:path');
 const { assetPath } = require('./evidence-zip.cjs');
 const { automaticLogKind } = require('./reproduction-auto-logs.cjs');
 const { isHarmonyDevice } = require('./device-platform.cjs');
+const { measuredFps } = require('./performance-fps.mjs');
 
 const ROOT = 'evidence/';
 const RUN = ROOT + 'run-result.json';
@@ -145,7 +146,7 @@ function reproductionRecord(source, name, row, line, sink, aligned, deviceId) {
   } else if (row.snapshot && typeof row.snapshot === 'object') {
     const snap = row.snapshot;
     sink.add({ ...fields, kind: 'sample', anomaly: false, metrics: { cpu: metric(snap.cpu?.usage), memory: metric(snap.memory?.usage),
-      fps: metric(snap.fps?.foreground?.fps ?? snap.fps?.surfaceFlinger?.fps) } });
+      fps: metric(measuredFps(snap.fps?.foreground) ?? measuredFps(snap.fps?.surfaceFlinger)) } });
   } else sink.limited();
 }
 

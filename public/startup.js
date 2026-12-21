@@ -115,7 +115,11 @@
     else if (!animationEnabled() || document.documentElement.dataset.reducedMotion === 'true' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) remove();
     else setTimeout(remove, 180);
   }
-  retry.addEventListener('click', () => { if (state === 'slow' || state === 'error') window.location.reload(); });
+  retry.addEventListener('click', () => {
+    if (retry.disabled || (state !== 'slow' && state !== 'error')) return;
+    retry.disabled = true;
+    try { window.location.reload(); } catch { retry.disabled = false; }
+  });
   window.addEventListener('error', unexpectedError, true);
   window.__workbenchStartup = Object.freeze({ complete, fail });
   performance.mark('workbench-startup-visible');

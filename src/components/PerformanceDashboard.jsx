@@ -9,6 +9,7 @@ import { isDarkTheme } from '../shared/theme';
 import PerformanceTrendChart from './PerformanceTrendChart';
 import PerformanceIncidentEvidence from './PerformanceIncidentEvidence';
 import { buildPerformanceTimeline } from '../shared/performanceChart';
+import { measuredFps, displayRefreshRate } from '../../electron/lib/performance-fps.mjs';
 
 const INTERVAL_OPTIONS = () => ([
   { value: 1000, label: tr("1 秒"), description: tr("高频采样") },
@@ -77,16 +78,18 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   }, [devices, selectedDeviceId, locale]);
   const intervalOptions = useMemo(() => { void locale; return INTERVAL_OPTIONS().map(option => ({
     ...option,
+    disabled: loading,
     description: option.value < 5000 && !isVip ? tr("{0} · 会员", { 0: option.description }) : option.description
-  })); }, [isVip, locale]);
+  })); }, [isVip, locale, loading]);
   const chartPoints = useMemo(() => { void locale; return buildPerformanceTimeline(history.map(item => ({
     timestamp: item.timestamp,
     cpu: item.cpu?.usage,
     memory: item.memory?.usage,
     data: getDataDisk(item)?.usage,
-    temp: getDeviceTemperature(item),
-    foregroundFps: item.fps?.foreground?.fps,
-    surfaceFps: item.fps?.surfaceFlinger?.fps,
+    temp: getBatteryTemperature(item),
+    thermal: item.thermal?.hottest,
+    foregroundFps: measuredFps(item.fps?.foreground),
+    surfaceFps: measuredFps(item.fps?.surfaceFlinger),
     warnings: item.warnings
   }))); }, [history, locale]);
   const selectIncident = point => {
@@ -100,18 +103,22 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
       ? { ...previous, logTimes } : previous);
   }, []);
   const dataDisk = getDataDisk(snapshot);
-  const deviceTemperature = getDeviceTemperature(snapshot);
+  const batteryTemperature = getBatteryTemperature(snapshot);
+  const thermalTemperature = snapshot?.thermal?.hottest;
+  const thermalName = snapshot?.thermal?.sensors?.find(sensor=>sensor.value===thermalTemperature)?.name;
   // 当前 FPS 指标快照。
   const foregroundFps = snapshot?.fps?.foreground;
   const surfaceFlingerFps = snapshot?.fps?.surfaceFlinger;
+  const surfaceFps = measuredFps(surfaceFlingerFps);
+  const refreshRate = displayRefreshRate(surfaceFlingerFps);
 
-  const applyPerformanceSnapshot = useCallback((nextSnapshot) => {
+  const applyPerformanceSnapshot = useCallback((nextSnapshot, historyLimit) => {
     setDataDeviceId(selectedDeviceId);
     setSnapshot(nextSnapshot);
     setHistory(prev => {
       const sameDevice = dataDeviceId === selectedDeviceId ? prev : [];
       const retained = sameDevice.at(-1)?.timestamp === nextSnapshot.timestamp ? sameDevice.slice(0, -1) : sameDevice;
-      return [...retained, nextSnapshot].slice(-720);
+      return [...retained, nextSnapshot].slice(-historyLimit);
     });
   }, [dataDeviceId, selectedDeviceId]);
 
@@ -167,16 +174,30 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   useEffect(() => {
     if (!window.electronAPI?.onPerformanceUpdate) return undefined;
     const context = deviceContextRef.current;
+    const visibility = () => {
+      clearTimeout(uiUpdateTimerRef.current);
+      uiUpdateTimerRef.current = null;
+      if (document.hidden || deviceContextRef.current !== context || !pendingUpdateRef.current) return;
+      const latest = pendingUpdateRef.current;
+      pendingUpdateRef.current = null;
+      lastUiUpdateRef.current = Date.now();
+      applyPerformanceSnapshot(latest.snapshot, latest.historyLimit);
+      // The worker kept sampling. Restore its full bounded history rather than
+      // plotting every skipped tick or starting another monitor.
+      void refreshPerformanceState(selectedDeviceId, { replaceHistory:false }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', visibility);
     const unsubscribe = window.electronAPI.onPerformanceUpdate((event) => {
       if (event.deviceId !== selectedDeviceId || deviceContextRef.current !== context) return;
       if (Number.isSafeInteger(event.revision)) {
         if (event.revision <= latestEventRevision.current) return;
         latestEventRevision.current = event.revision;
       }
+      if (event.intervalMs) setIntervalMs(event.intervalMs);
       if (!event.ok || event.snapshot?.sampleError) {
         if (uiUpdateTimerRef.current) clearTimeout(uiUpdateTimerRef.current);
         uiUpdateTimerRef.current = null;
-        if (pendingUpdateRef.current && !event.historyInvalidated) applyPerformanceSnapshot(pendingUpdateRef.current);
+        if (pendingUpdateRef.current && !event.historyInvalidated) applyPerformanceSnapshot(pendingUpdateRef.current.snapshot, pendingUpdateRef.current.historyLimit);
         pendingUpdateRef.current = null; lastUiUpdateRef.current = 0;
         if (event.historyInvalidated) { setSnapshot(null); setHistory([]); }
         setDataDeviceId(selectedDeviceId); setSampleError(event.error || event.snapshot?.sampleError || tr('性能采样失败'));
@@ -184,35 +205,44 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
         if (typeof event.running === 'boolean') { setRunning(event.running); runningDeviceRef.current = event.running ? selectedDeviceId : ''; }
         return;
       }
+      if (event.running === false) { setRunning(false); runningDeviceRef.current = ''; }
       if (!event.snapshot) return;
+      if (document.hidden && event.running) {
+        pendingUpdateRef.current = event;
+        return;
+      }
       setSampleError(''); setHasMonitorSample(true);
       if (event.running) { setRunning(true); runningDeviceRef.current = selectedDeviceId; }
       const now = Date.now();
       const elapsed = now - lastUiUpdateRef.current;
       if (elapsed >= 900) {
+        clearTimeout(uiUpdateTimerRef.current);
+        uiUpdateTimerRef.current = null;
+        pendingUpdateRef.current = null;
         lastUiUpdateRef.current = now;
-        applyPerformanceSnapshot(event.snapshot);
+        applyPerformanceSnapshot(event.snapshot, event.historyLimit);
         return;
       }
-      pendingUpdateRef.current = event.snapshot;
+      pendingUpdateRef.current = event;
       if (!uiUpdateTimerRef.current) {
         uiUpdateTimerRef.current = setTimeout(() => {
           if (deviceContextRef.current !== context) return;
           uiUpdateTimerRef.current = null;
           if (!pendingUpdateRef.current) return;
           lastUiUpdateRef.current = Date.now();
-          applyPerformanceSnapshot(pendingUpdateRef.current);
+          applyPerformanceSnapshot(pendingUpdateRef.current.snapshot, pendingUpdateRef.current.historyLimit);
           pendingUpdateRef.current = null;
         }, 900 - elapsed);
       }
     });
     return () => {
+      document.removeEventListener('visibilitychange', visibility);
       unsubscribe?.();
       if (uiUpdateTimerRef.current) clearTimeout(uiUpdateTimerRef.current);
       uiUpdateTimerRef.current = null;
       pendingUpdateRef.current = null;
     };
-  }, [applyPerformanceSnapshot, selectedDeviceId]);
+  }, [applyPerformanceSnapshot, selectedDeviceId, refreshPerformanceState]);
 
   useEffect(() => {
     return () => {
@@ -334,8 +364,35 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
     }
   };
 
+  const changeInterval = async value => {
+    if (value === intervalMs || monitorActionRef.current) return;
+    if (value < 5000 && !isVip) {
+      requireVip(tr("高频采样"));
+      return;
+    }
+    if (!running) {
+      setIntervalMs(value);
+      return;
+    }
+    const context = deviceContextRef.current;
+    const action = {}; monitorActionRef.current = action;
+    setLoading(true);
+    try {
+      const result = await window.electronAPI.perfStart({ deviceId: selectedDeviceId, intervalMs: value, updateInterval: true }).catch(() => null);
+      if (deviceContextRef.current !== context) return;
+      if (result?.ok) setIntervalMs(result.intervalMs);
+      else {
+        showToast?.(tr('采样间隔未更改，请重试。'));
+        await refreshPerformanceState(selectedDeviceId).catch(() => {});
+      }
+    } finally {
+      if (monitorActionRef.current === action) { monitorActionRef.current = null; setLoading(false); }
+    }
+  };
+
   // 切换设备只切换当前视图，已启动的采样任务继续留在后台运行。
   const switchDevice = async (nextDeviceId) => {
+    if (nextDeviceId === selectedDeviceId) return;
     stateRequestSeqRef.current += 1;
     if (onActiveDeviceChange) onActiveDeviceChange(nextDeviceId);
     else setLocalDeviceId(nextDeviceId);
@@ -354,7 +411,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
       if (selectedDeviceIdRef.current !== selectedDeviceId || deviceContextRef.current !== context) return;
       if (res.ok) {
         setSampleError('');
-        applyPerformanceSnapshot(res.snapshot);
+        applyPerformanceSnapshot(res.snapshot, res.historyLimit);
       } else {
         setSampleError(res.error || tr('性能采样失败'));
         showToast?.(tr("采样失败：{0}", { 0: res.error || tr("未知错误") }));
@@ -424,12 +481,13 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   const panelClass = isDark ? 'bg-slate-800/80 border-[#3E4145]' : 'bg-white border-slate-200';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
   const reportActive = reportTask?.deviceId === selectedDeviceId && reportTask.status === 'running';
+  const exportButton = isVip ? 'wb-btn' : 'wb-btn text-amber-600! dark:text-amber-400!';
 
   return (
-    <div className="space-y-6">
+    <div className="@container space-y-6">
       <div className={`p-4 lg:p-5 rounded-xl border shadow-sm ${panelClass}`}>
         <div className="space-y-4">
-          <div className="flex flex-col 2xl:flex-row 2xl:items-center gap-4">
+          <div className="flex flex-col @min-[56rem]:flex-row @min-[56rem]:items-center gap-4">
             <div className="flex items-start gap-3 min-w-0 flex-1">
               <div className="w-10 h-10 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
                 <Gauge size={20} />
@@ -439,7 +497,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
                 <div className={`text-sm mt-1 truncate ${muted}`}>{selectedDevice?.name || selectedDeviceId || tr("未选择设备")}</div>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-[minmax(220px,1fr)_140px_auto] gap-2 w-full 2xl:w-auto 2xl:min-w-[620px]">
+            <div className="grid w-full min-w-0 gap-2 @min-[33rem]:grid-cols-[minmax(0,1fr)_9rem_auto] @min-[56rem]:max-w-[39rem]">
               <CustomSelect
                 value={selectedDeviceId}
                 options={deviceOptions}
@@ -450,28 +508,22 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
               <CustomSelect
                 value={intervalMs}
                 options={intervalOptions}
-                onChange={(value) => {
-                  if (value < 5000 && !isVip) {
-                    requireVip(tr("高频采样"));
-                    return;
-                  }
-                  setIntervalMs(value);
-                }}
+                onChange={changeInterval}
                 isDark={isDark}
                 className="w-full"
               />
               {running ? (
-                <button onClick={stopMonitor} disabled={loading} className="px-4 py-2 rounded-lg bg-red-500 text-white hover:bg-red-600 disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap">
+                <button onClick={stopMonitor} disabled={loading} className="wb-btn wb-danger">
                   {loading ? <RefreshCw size={16} className="animate-spin" /> : <Square size={16} />}{tr("停止")}</button>
               ) : (
-                <button onClick={startMonitor} disabled={!selectedDeviceOnline || loading} className="px-4 py-2 rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap">
+                <button onClick={startMonitor} disabled={!selectedDeviceOnline || loading} className="wb-btn wb-primary">
                   {loading ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}{tr("开始")}</button>
               )}
             </div>
           </div>
 
           {selectedDeviceId && !selectedDeviceOnline && <div role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-500">{tr("所选设备 ")}{selectedDeviceId} {selectedDevice?.status === 'unauthorized' ? tr("未授权") : tr("已离线")}{tr("。保留当前设备和已有结果，不会自动切换到其他设备。")}</div>}
-          <div className={`rounded-lg border p-3 flex flex-col xl:flex-row xl:items-center gap-3 ${isDark ? 'bg-[#202124]/70 border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
+          <div className={`rounded-lg border p-3 flex flex-wrap items-center gap-3 ${isDark ? 'bg-[#202124]/70 border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
             <label className={`inline-flex items-center gap-2 w-fit rounded-lg border px-3 py-2 text-xs ${isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200'} ${muted}`}>
               <input
                 type="checkbox"
@@ -479,17 +531,17 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
                 onChange={(e) => setIncludeAiSummary(e.target.checked)}
                 className="h-4 w-4 accent-emerald-500"
               />{tr("报告包含 AI 分析")}</label>
-            <div className={`min-w-0 flex-1 truncate text-xs ${muted}`}>{tr("保存目录：")}{performancePath || tr("默认 %APPDATA%/adb-workbench/performance-monitor/")}</div>
-            <div className="flex flex-wrap gap-2">
-              <button onClick={takeSnapshot} disabled={!selectedDeviceOnline || loading} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 disabled:opacity-50 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-white'}`}>
+            <div className={`min-w-0 flex-[1_1_12rem] truncate text-xs ${muted}`}>{tr("保存目录：")}{performancePath || tr("默认 %APPDATA%/adb-workbench/performance-monitor/")}</div>
+            <div className="wb-actions">
+              <button onClick={takeSnapshot} disabled={!selectedDeviceOnline || loading} className="wb-btn">
                 <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />{tr("采样")}</button>
-              <button onClick={exportHistory} disabled={!selectedDeviceId || history.length === 0} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 disabled:opacity-50 ${isVip ? (isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-white') : 'border-amber-500/30 text-amber-400 hover:bg-amber-500/10'}`}>
+              <button onClick={exportHistory} disabled={!selectedDeviceId || history.length === 0} className={exportButton}>
                 {isVip ? <Download size={15} /> : <Lock size={15} />}{tr("导出")}</button>
-              <button onClick={exportReport} disabled={!selectedDeviceId || history.length === 0 || reportActive} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 disabled:opacity-50 ${isVip ? (isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-white') : 'border-amber-500/30 text-amber-400 hover:bg-amber-500/10'}`}>
+              <button onClick={exportReport} disabled={!selectedDeviceId || history.length === 0 || reportActive} className={exportButton}>
                 {isVip ? (reportActive ? <RefreshCw size={15} className="animate-spin" /> : <FileText size={15} />) : <Lock size={15} />}
                 {reportActive ? tr("生成中") : tr("报告")}
               </button>
-              <button onClick={() => openPerformanceDir('')} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-2 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-white'}`}>
+              <button onClick={() => openPerformanceDir('')} className="wb-btn">
                 <FolderOpen size={15} />{tr("打开目录")}</button>
             </div>
           </div>
@@ -507,14 +559,20 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
             {snapshot?.timestamp ? tr('上次成功采样：{0}', { 0: new Date(snapshot.timestamp).toLocaleTimeString(locale) }) : tr('尚无成功采样')}
             {' · '}{running ? tr('采样失败：{0}', { 0: sampleError }) : `${tr('性能监控已停止')}：${sampleError}`}
           </p>}
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+          <div className="grid gap-4 @min-[26rem]:grid-cols-2 @min-[40rem]:grid-cols-3 @min-[76rem]:grid-cols-6">
             <MetricCard icon={<Cpu size={20} />} label="CPU" value={formatPercent(snapshot?.cpu?.usage)} sub={running && hasMonitorSample && !sampleError ? tr("实时") : tr("最近采样")} color="emerald" theme={t} />
             <MetricCard icon={<Activity size={20} />} label={tr("内存")} value={formatPercent(snapshot?.memory?.usage)} sub={formatKb(snapshot?.memory?.usedKb, snapshot?.memory?.totalKb)} color="sky" theme={t} />
             <MetricCard icon={<Database size={20} />} label={tr("存储空间")} value={formatPercent(dataDisk?.usage)} sub={formatKb(dataDisk?.usedKb, dataDisk?.sizeKb)} color="amber" theme={t} />
-            <MetricCard icon={<Thermometer size={20} />} label={tr("温度")} value={formatTemp(deviceTemperature)} sub={formatBatterySub(snapshot?.battery)} color="red" theme={t} />
-            {/* 展示前台应用 FPS 与当前屏幕 SurfaceFlinger 合成 FPS。 */}
-            <MetricCard icon={<Gauge size={20} />} label={tr("前台 FPS")} value={formatFps(foregroundFps?.fps)} sub={formatForegroundFpsSub(foregroundFps)} color="violet" theme={t} />
-            <MetricCard icon={<Zap size={20} />} label={tr("合成 FPS")} value={formatFps(surfaceFlingerFps?.fps)} sub={formatSurfaceFpsSub(surfaceFlingerFps)} color="cyan" theme={t} />
+            <MetricCard icon={<Thermometer size={20} />}
+              label={batteryTemperature!=null?tr('电池温度'):thermalTemperature!=null?tr('热区温度'):tr('温度')}
+              value={formatTemp(batteryTemperature??thermalTemperature)}
+              sub={batteryTemperature!=null ? formatBatterySub(snapshot?.battery) : thermalTemperature!=null ?
+                [thermalName,formatBatterySub(snapshot?.battery)].filter(Boolean).join(' · ') : tr('温度缺测')}
+              color="red" theme={t} />
+            <MetricCard icon={<Gauge size={20} />} label={tr("前台 FPS")} value={formatFps(measuredFps(foregroundFps))} sub={formatForegroundFpsSub(foregroundFps)} color="violet" theme={t} />
+            <MetricCard icon={<Zap size={20} />} label={surfaceFps == null ? tr('屏幕刷新率') : tr("合成 FPS")}
+              value={surfaceFps == null ? formatRefreshRate(refreshRate) : formatFps(surfaceFps)}
+              sub={formatSurfaceFpsSub(surfaceFlingerFps)} color="cyan" theme={t} />
           </div>
 
           {snapshot?.unavailable?.length > 0 && (
@@ -555,7 +613,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
             </div>
           )}
 
-          <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(250px,340px)]">
+          <div className="grid items-start gap-6 @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(250px,340px)]">
             <div className={`min-w-0 rounded-xl border p-5 shadow-sm ${panelClass}`}>
               <div className="flex items-center justify-between mb-4">
                 <h3 className={`text-base font-semibold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("异常时间线")}</h3>
@@ -577,7 +635,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
                 <ThresholdInput label={tr("内存")} value={thresholds.memory} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, memory: value }))} isDark={isDark} />
                 <ThresholdInput label={tr("电池温度")} value={thresholds.batteryTemp} suffix="°C" onChange={(value) => setThresholds(prev => ({ ...prev, batteryTemp: value }))} isDark={isDark} />
                 <ThresholdInput label={tr("存储空间")} value={thresholds.dataUsed} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, dataUsed: value }))} isDark={isDark} />
-                <button onClick={saveThresholds} disabled={savingThresholds} className="w-full px-4 py-2 rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 flex items-center justify-center gap-2">
+                <button onClick={saveThresholds} disabled={savingThresholds} className="wb-btn wb-primary w-full">
                   {savingThresholds ? <RefreshCw size={16} className="animate-spin" /> : <Save size={16} />}{tr("保存阈值")}</button>
               </div>
             </div>}
@@ -654,7 +712,7 @@ function PathRow({ label, path, isDark, onOpen }) {
       <button
         type="button"
         onClick={onOpen}
-        className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+        className="wb-btn wb-compact shrink-0"
       >{tr("打开")}</button>
     </div>
   );
@@ -745,7 +803,7 @@ function CustomSelect({ value, options, onChange, isDark, className = '' }) {
         width: menuStyle.width,
         maxHeight: menuStyle.maxHeight
       }}
-      className={`z-[120] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}
+      className="wb-select-menu" data-dark={isDark}
     >
       {options.map((option, index) => {
         const Icon = option.icon || Gauge;
@@ -764,16 +822,16 @@ function CustomSelect({ value, options, onChange, isDark, className = '' }) {
               onChange(option.value);
               setOpen(false);
             }}
-            className={`w-full rounded-lg px-3 py-2.5 text-left transition-colors flex items-start gap-3 disabled:cursor-not-allowed disabled:opacity-60 ${active && !option.disabled ? 'bg-emerald-500/10' : isDark ? 'hover:bg-[#2D2F33]' : 'hover:bg-slate-50'}`}
+            data-active={active && !option.disabled}
           >
-            <span className={`mt-0.5 h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${selectedOption ? 'bg-emerald-500 text-white' : 'bg-emerald-500/10 text-emerald-400'}`}>
+            <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--control-tint)] text-[var(--control-accent)]">
               <Icon size={15} />
             </span>
             <span className="min-w-0 flex-1">
-              <span className={`block text-sm font-medium truncate ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{option.label}</span>
-              {option.description && <span className={`block text-xs mt-0.5 leading-snug truncate ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{option.description}</span>}
+              <span className="block truncate font-medium">{option.label}</span>
+              {option.description && <span className="mt-0.5 block truncate text-xs text-[var(--control-muted)]">{option.description}</span>}
             </span>
-            {selectedOption && <Check size={15} className="mt-1 text-emerald-400 shrink-0" />}
+            {selectedOption && <Check size={15} className="shrink-0" />}
           </button>
         );
       })}
@@ -782,12 +840,12 @@ function CustomSelect({ value, options, onChange, isDark, className = '' }) {
   ) : null;
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div ref={rootRef} className={`relative min-w-0 ${className}`}>
       <button
         type="button"
         disabled={allDisabled}
         onClick={() => setOpen(prev => !prev)}
-        className={`w-full px-3 py-2 rounded-lg border text-sm transition-colors flex items-center justify-between gap-3 disabled:cursor-not-allowed disabled:opacity-60 ${isDark ? 'bg-[#2D2F33] border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+        className="wb-select-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
       >
@@ -795,7 +853,7 @@ function CustomSelect({ value, options, onChange, isDark, className = '' }) {
           <SelectedIcon size={15} className="text-emerald-400 shrink-0" />
           <span className="truncate">{selected.label}</span>
         </span>
-        <ChevronDown size={15} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={15} className="transition-transform" />
       </button>
       {menu}
     </div>
@@ -844,10 +902,14 @@ function formatForegroundFpsSub(fps) {
   return tr("等待前台应用");
 }
 
+function formatRefreshRate(value) {
+  return value == null ? '--' : value.toFixed(1) + ' Hz';
+}
+
 function formatSurfaceFpsSub(fps) {
   if (!fps) return 'SurfaceFlinger -';
-  if (fps.layer) return tr("刷新率 {0}", { 0: formatFps(fps.refreshRate) });
-  if (fps.refreshRate != null) return tr("刷新率 {0}", { 0: formatFps(fps.refreshRate) });
+  if (measuredFps(fps) != null) return tr("刷新率 {0}", { 0: formatRefreshRate(displayRefreshRate(fps)) });
+  if (displayRefreshRate(fps) != null) return 'SurfaceFlinger';
   if (fps.error) return tr("合成数据不可用");
   return tr("等待合成数据");
 }
@@ -862,10 +924,8 @@ function getDataDisk(snapshot) {
   return disks.find(item => item.mount === '/data') || disks.find(item => item.mount === '/storage/emulated') || null;
 }
 
-function getDeviceTemperature(snapshot) {
-  const batteryTemp = snapshot?.battery?.temperature;
-  if (batteryTemp != null && batteryTemp > 0) return batteryTemp;
-  return snapshot?.thermal?.hottest ?? null;
+function getBatteryTemperature(snapshot) {
+  return snapshot?.battery?.present===false ? null : snapshot?.battery?.temperature ?? null;
 }
 
 function formatBatterySub(battery) {

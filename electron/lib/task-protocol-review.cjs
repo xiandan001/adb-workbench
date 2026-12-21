@@ -154,6 +154,7 @@ function reviewRecord(record) {
   }
   return { id:record.id, title:text(record.scriptName), mode:record.mode, status:record.status, interrupted:record.interrupted === true, plannedRounds:integer(frozen?.plannedRounds),
     targets, summary:{ totalRounds:integer(s.totalRounds), successRounds:integer(s.successRounds), failedRounds:integer(s.failedRounds),
+      ...(record.mode==='stress' && {baseline:require('./task-run-comparison.mjs').baselineAudit(record,require('./localization.cjs').tr)}),
       cancelledRounds:integer(s.cancelledRounds), passed:typeof s.passed === 'boolean' ? s.passed : null,
       successRate:Number.isFinite(s.successRate) ? s.successRate : null, reason:text(s.reason || record.error,512),
       policy:frozen?.policy ?? null },

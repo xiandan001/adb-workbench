@@ -6,12 +6,10 @@ const path = require('path');
 const fs = require('fs');
 
 require('./lib/installer-startup-guard.cjs').runUnlessInstalling({ app }, () => {
-// Use the redirected window surface on Windows 11. This keeps the frame and
-// client on the same desktop composition path without disabling GPU rendering.
-if (process.platform === 'win32' && Number(require('node:os').release().split('.')[2]) >= 22000) {
-  app.commandLine.appendSwitch('disable-direct-composition');
-}
 configureUserDataPath();
+const { createMainTitleBar, loadMainCaption } = require('./lib/main-titlebar.cjs');
+const mainCaption = () => loadMainCaption({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot: app.getAppPath() });
+const graphics = require('./lib/desktop-graphics.cjs').configureDesktopGraphics({ app, driver: () => mainCaption()?.displaySignature?.() });
 const applicationLog = require('./lib/application-log.cjs');
 applicationLog.installEarlyHooks?.();
 
@@ -63,7 +61,6 @@ const feedback = require('./lib/feedback.cjs');
 const { createStartupPresentation } = require('./lib/startup-presentation.cjs');
 const { attachWindowRenderContinuity } = require('./lib/window-render-continuity.cjs');
 const { getMainWindowBounds } = require('./lib/main-window-bounds.cjs');
-const { createMainTitleBar, loadMainCaption } = require('./lib/main-titlebar.cjs');
 const { confirmSerialQuit } = require('./lib/serial-quit.cjs');
 const { confirmRecordingQuit } = require('./lib/recording-quit.cjs');
 const environmentCheck = require('./lib/environment-check.cjs');
@@ -101,6 +98,7 @@ const gotTheLock = app.requestSingleInstanceLock();
 let startupPresentation = null;
 let disposeIpControl;
 let directFirmware;
+let flashJournal;
 let flashQuitNotice;
 let startupPresented = false;
 let mainTitleBar;
@@ -127,7 +125,7 @@ if (!gotTheLock) {
 let attachSerialTerminalShortcuts = () => {};
 
 // 主窗口创建（Log Analyzer 窗口的创建由 log-analyzer 模块负责）
-function createWindow() {
+function createWindow(playIntro = false) {
   const presentStartup = !startupPresented;
   const mainWindow = new BrowserWindow({
     title: tr('卓控台'),
@@ -157,7 +155,12 @@ function createWindow() {
   ctx.setMainWindow(mainWindow);
   attachSerialTerminalShortcuts(mainWindow);
   mainTitleBar?.attachWindow(mainWindow);
-  const presentation = presentStartup ? createStartupPresentation({ BrowserWindow, ipcMain, screen, mainWindow }) : null;
+  const loadWorkspace = () => isDev
+    ? mainWindow.loadURL('http://localhost:5173')
+    : mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  const presentation = presentStartup ? createStartupPresentation({
+    BrowserWindow, ipcMain, screen, mainWindow, playIntro, retryLoad: loadWorkspace
+  }) : null;
   startupPresentation = presentation;
   mainWindow.on('closed', () => {
     presentation?.dispose();
@@ -168,6 +171,7 @@ function createWindow() {
   mainWindow.webContents.once('did-finish-load', () => feedback.record({ level: 'info', module: 'app', operation: 'ready', outcome: 'success' }));
 
   // Permit retrying the current document, but never navigate to another URL.
+  require('./lib/workbench-bounds.cjs').limitPanel(mainWindow,screen);
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const currentUrl = mainWindow.webContents.getURL();
     if (!currentUrl || url !== currentUrl) event.preventDefault();
@@ -180,12 +184,8 @@ function createWindow() {
     }
   });
 
-  if (isDev) {
-    mainWindow.loadURL('http://localhost:5173').catch(() => presentation?.reveal());
-    mainWindow.webContents.openDevTools();
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html')).catch(() => presentation?.reveal());
-  }
+  loadWorkspace().catch(() => presentation?.loadFailed());
+  if (isDev) mainWindow.webContents.openDevTools();
 }
 
 app.whenReady().then(async () => {
@@ -209,13 +209,14 @@ app.whenReady().then(async () => {
     app.exit(1);
     return;
   }
+  vip.preload();
   installApplicationMenu({ Menu, getMainWindow: ctx.getMainWindow, getLogAnalyzerWindow: ctx.getLogAnalyzerWindow });
   attachSerialTerminalShortcuts = registerSerialTerminalShortcuts({ ipcMain, getMainWindow: ctx.getMainWindow });
   if (process.platform === 'win32') {
     const { mainTitleBarColor } = await settings.readSettings().catch(() => ({}));
     const appRoot = app.getAppPath();
     mainTitleBar = createMainTitleBar({ initialColor: mainTitleBarColor, getOwner: ctx.getMainWindow,
-      appRoot, isDev, snapBridge: loadMainCaption({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot }),
+      appRoot, isDev, graphics, snapBridge: mainCaption(),
       saveColor: color => settings.writeSettingsPatch({ mainTitleBarColor: color }) });
     mainTitleBar.register(ipcMain);
     app.on('browser-window-created', (_, win) => {
@@ -225,7 +226,7 @@ app.whenReady().then(async () => {
   // 因为 createWindow() 会立即加载页面，渲染进程会马上调用 app:checkChangelog
   // 查询 pendingChangelog；如果此时还没设置标志位，弹窗就会丢失。
   version.cleanupPendingUpdater();
-  version.checkVersionAndNotifyChangelog();
+  const playIntro = version.checkVersionAndNotifyChangelog();
 
   // 注册所有领域模块的 IPC handlers
   // 顺序无依赖（每个模块独立注册自己的 ipcMain.handle/on）
@@ -236,8 +237,11 @@ app.whenReady().then(async () => {
   feedback.record({ level: 'info', module: 'app', operation: 'startup', outcome: 'success' });
   version.register(diagnosticIpc);
   updater.register(diagnosticIpc, { canInstall: () => !directFirmware?.isProtected() });
-  const mirroring = require('./lib/mirror-workflow.cjs').register(diagnosticIpc);
+  const activities = require('./lib/runtime-activity.cjs').createRuntimeActivities(workbenchActivity);
+  const mirroring = require('./lib/mirror-workflow.cjs').register(diagnosticIpc, activities);
   adb.register(diagnosticIpc, mirroring);
+  require('./lib/device-studio.cjs').register(ipcMain, { getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev });
+  require('./lib/desk-ide.cjs').register(ipcMain, { getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev });
   // Wi-Fi credentials must not enter generic IPC feedback or application logs.
   require('./lib/device-wifi-ipc.cjs').registerDeviceWifi(ipcMain, {
     getOwner: ctx.getMainWindow, appRoot: app.getAppPath(), isDev
@@ -247,7 +251,7 @@ app.whenReady().then(async () => {
   localization.register(diagnosticIpc);
   startupSettings.register(diagnosticIpc);
   history.register(diagnosticIpc);
-  logAnalyzer.register(diagnosticIpc);
+  logAnalyzer.register(diagnosticIpc, activities);
   logCloseGuard.register(diagnosticIpc, { getOwner: ctx.getLogAnalyzerWindow,
     getActivity: () => Boolean(logAnalyzer.hasCaptureActivity?.() || logAnalyzer.getLogcatProc() || aiAnalyze.hasActiveAiRequest()),
     getSourceIdentity: () => logAnalyzer.getSourceIdentity?.() || '',
@@ -260,20 +264,31 @@ app.whenReady().then(async () => {
     readDraft: () => require('./lib/mcp-task-draft.cjs').readDesktopDraft(),
   });
   autoDiagnose.register(diagnosticIpc);
-  aiAnalyze.register(diagnosticIpc);
+  const sharedReviews = require('./lib/shared-ai-review.cjs').register(diagnosticIpc);
+  aiAnalyze.register(diagnosticIpc, sharedReviews);
   smartSearch.register(diagnosticIpc);
   vip.register(diagnosticIpc, mcp.synchronizeMcpMembership);
   // 注册设备巡检报告、App 包管理与性能监控模块
   inspection.register(diagnosticIpc);
   troubleshooting.register(diagnosticIpc);
   packageManager.register(diagnosticIpc);
-  performanceMonitor.register(diagnosticIpc);
+  performanceMonitor.register(diagnosticIpc, activities);
   taskCenter.register(diagnosticIpc);
+  const stationQueue=require('./lib/station-leases.cjs').getStationLeases();
+  taskCenter.attachStationQueue(stationQueue);
+  app.once('will-quit',require('./lib/station-queue-ipc.cjs').registerStationQueue(diagnosticIpc,{
+    queue:stationQueue,mainWindow:ctx.getMainWindow,taskCenter,appRoot:app.getAppPath(),isDev,ask:appMessageDialog.ask,
+  }));
   artifactCenter.register(diagnosticIpc);
+  require('./lib/lab-network.cjs').register(diagnosticIpc);
+  require('./lib/engineering-bridge.cjs').register(diagnosticIpc);
   dataMigration.register(diagnosticIpc, { canImport: () => !directFirmware?.isProtected() });
   deviceMedia.register(diagnosticIpc);
   shortcutCapabilities.register(diagnosticIpc);
   serial.register(diagnosticIpc);
+  app.once('will-quit', require('./lib/protocol-simulation-ipc.cjs').registerSimulation(diagnosticIpc, {
+    getOwner:ctx.getMainWindow, appRoot:app.getAppPath(), isDev,
+  }));
   require('./lib/serial-driver-ipc.cjs').registerSerialDrivers(diagnosticIpc, {
     getOwner: ctx.getMainWindow,
     chooseDirectory: (owner, title) => dialog.showOpenDialog(owner, { title, defaultPath: app.getPath('downloads'), properties: ['openDirectory'] }),
@@ -297,16 +312,42 @@ app.whenReady().then(async () => {
   });
   app.once('will-quit', disposeIpControl);
   appMessageDialog.register(diagnosticIpc);
-  ssh.register(diagnosticIpc);
+  ssh.register(diagnosticIpc, activities);
   aiTools.register(diagnosticIpc);
-  aiWorkspace.register(diagnosticIpc);
+  aiWorkspace.register(diagnosticIpc, sharedReviews);
   aiHandoff.register(diagnosticIpc);
   aiOutbound.register(diagnosticIpc);
   workbenchActivity.register(diagnosticIpc);
+  require('./lib/workbench-find.cjs').register(diagnosticIpc,ctx,app.getPath('userData'));
+  require('./lib/workbench-drop.cjs').register(diagnosticIpc,ctx);
+  require('./lib/workbench-panel.cjs').register(ipcMain,ctx,BrowserWindow);
+  const resources=require('./lib/workbench-resources.cjs');
+  resources.setCriticalProbe(()=>Boolean(directFirmware?.isProtected()));
+  ipcMain.handle('desktop:cancel-resource',(event,id)=>{
+    const main=ctx.getMainWindow();
+    if(!main||main.isDestroyed()||event.sender!==main.webContents||event.senderFrame!==main.webContents.mainFrame||
+      !Number.isSafeInteger(id))return {ok:false};
+    return {ok:resources.cancel(id)};
+  });
+  const desktopHealth=require('./lib/desktop-health.cjs').createDesktopHealth();
+  app.once('will-quit',desktopHealth.close);
+  ipcMain.handle('desktop:vitals', event => {
+    const main = ctx.getMainWindow();
+    if (!main || main.isDestroyed() || event.sender !== main.webContents || event.senderFrame !== main.webContents.mainFrame) return {ok:false};
+    const rows = app.getAppMetrics().map(row => ({
+      type: row.type, cpu: Number(row.cpu?.percentCPUUsage || 0),
+      workingMiB: Math.round((row.memory?.workingSetSize || 0) / 1024),
+    }));
+    return {ok:true,rows,mainLoop:desktopHealth.sample(),queue:resources.stats(),workingMiB:rows.reduce((sum,row)=>sum+row.workingMiB,0),
+      cpu:rows.reduce((sum,row)=>sum+row.cpu,0)};
+  });
   workbenchWorksets.register(diagnosticIpc);
   reproduction.register(diagnosticIpc);
   environmentCheck.register(diagnosticIpc);
+  flashJournal = require('./lib/firmware-journal.cjs').registerJournal(diagnosticIpc, app, ctx.getMainWindow);
   const firmware = firmwareWorkspace.register(diagnosticIpc, {
+    journal:flashJournal,
+    direct:{ claimStation:require('./lib/station-admission.cjs').firmwareClaim(stationQueue) },
     automationStation: mcp.isFirmwareStationConfigured(),
     canStartDirect: () => !quitCleanupRunning && !quitCleanupFinished &&
       !updater.isQuitAndInstallInProgress() && !dataMigration.isImporting(),
@@ -317,9 +358,8 @@ app.whenReady().then(async () => {
   acceptanceSuite.register(diagnosticIpc);
   deviceGuard.register(diagnosticIpc);
 
-  vip.preload();
-
-  createWindow();
+  createWindow(playIntro);
+  void require('./lib/device-discovery.cjs').warmDeviceDiscovery().catch(() => {});
   void firmware.warmup();
   void startupSettings.initialize();
   void mcp.initMcpServer().catch(error => console.error('[MCP] Server failed:', error));
@@ -340,8 +380,8 @@ function cleanupRuntimeResources() {
   startupSettings.cleanup();
   // 清理 AI 相关资源
   aiAnalyze.resetAiState();
-  aiWorkspace.cleanup();
   aiHandoff.cleanup();
+  const workspaceDrain = aiWorkspace.cleanup();
   aiOutbound.cleanup();
   workbenchActivity.cleanup();
   mcp.closeMcpServer();
@@ -351,12 +391,17 @@ function cleanupRuntimeResources() {
     logWin.destroy();
   }
   // 停止性能监控定时器，避免退出时仍有 ADB 采样任务。
-  performanceMonitor.cleanup();
+  const monitorDrain = performanceMonitor.cleanup();
   // 取消任务中心仍在执行的复现脚本，避免退出后残留 ADB 子进程。
+  require('./lib/lab-network.cjs').close();
   taskCenter.cleanup();
   deviceGuard.cleanup();
   // 终止终端中未结束的 shell 命令（如挂起的 su）
-  adb.stopAllShellProcs();
+  const commandDrain = adb.stopAllShellProcs();
+  const resourceDrain=require('./lib/workbench-resources.cjs').shutdown();
+  return Promise.allSettled([workspaceDrain, monitorDrain, resourceDrain, commandDrain]).then(results => {
+    if (results.some(item => item.status === 'rejected')) console.warn('[App] Worker shutdown failed');
+  });
 }
 
 async function cleanupBeforeQuit({ forUpdateInstall = false } = {}) {
@@ -370,19 +415,21 @@ async function cleanupBeforeQuit({ forUpdateInstall = false } = {}) {
   try { feedbackCleanup = Promise.resolve(feedback.cleanup()).catch(() => {}); }
   catch { feedbackCleanup = Promise.resolve(); }
   // Invalidate pending AI dialogs/CLI launches immediately after quit confirmation.
+  const ideCleanup = require('./lib/desk-ide.cjs').cleanup().catch(() => console.warn('[IDE] quit cleanup failed'));
   const aiCleanup = aiTools.cleanup().catch(() => console.warn('[AI Tools] quit cleanup failed'));
   await reproduction.cleanup().catch(() => console.warn('[Reproduction] quit cleanup failed'));
   // Quit is already confirmed; keep other cleanup running even if a driver refuses to close.
   await serial.cleanup().catch(error => console.warn('[Serial] quit cleanup failed:', error.message));
   await ssh.cleanup().catch(() => console.warn('[SSH] quit cleanup failed'));
-  await aiCleanup;
+  await Promise.all([aiCleanup,ideCleanup]);
   await require('./lib/harmony-media-window.cjs').shutdownAll().catch(() => console.warn('[HDC] media cleanup failed'));
   const applicationLogCleanup = applicationLog.cleanup().catch(() => {});
-  cleanupRuntimeResources();
-  // Flush optional diagnostic records without delaying device cleanup or waiting indefinitely on disk IO.
+  const workerDrain = cleanupRuntimeResources();
+  // Drain workers before Electron closes its event loop. Optional diagnostics
+  // share the existing shutdown deadline and cannot hold the app open.
   await new Promise(resolve => {
     const timer = setTimeout(resolve, 1000);
-    Promise.all([feedbackCleanup, applicationLogCleanup]).then(() => { clearTimeout(timer); resolve(); });
+    Promise.all([workerDrain, feedbackCleanup, applicationLogCleanup, flashJournal?.flush()]).then(() => { clearTimeout(timer); resolve(); });
   });
   if (forUpdateInstall) {
     await updater.prepareForUpdateInstall();

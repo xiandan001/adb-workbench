@@ -53,6 +53,24 @@ test('sidebar uses compact and rail widths while full labels may wrap and naviga
   assert.equal(sidebarDeclaration('.workbench-sidebar[data-mode="rail"] .workbench-sidebar-label', 'display'), 'none');
   assert.equal(declaration('.workbench-sidebar', 'width', '(min-width: 1024px)'), undefined);
 });
+test('center and IDE tab bars load the same grouped controls and selection rules independently', () => {
+  for (const name of ['WorkbenchCenterTabs', 'DeskIde', 'WorkbenchHome', 'FirmwareWorkspace', 'SettingsCategoryTabs', 'SettingsSoftwareDirectory']) {
+    const source = read('src/components/' + name + '.jsx');
+    assert.match(source, /import '\.\/WorkbenchTabs\.css'/);
+    assert.match(source, /className="[^"]*\bworkbench-tabs\b[^"]*" data-dark=/);
+  }
+  const get = (selector, property, media) => declaration(selector, property, media, 'src/components/WorkbenchTabs.css');
+  assert.equal(get('.workbench-tabs', 'border'), '1px solid var(--line)');
+  assert.equal(get('.workbench-tabs', 'border-radius'), '14px');
+  assert.equal(get('.workbench-tabs', 'flex-wrap'), 'wrap');
+  const button = '.workbench-tabs[data-dark] > button';
+  assert.equal(get(button, 'min-height'), '38px');
+  assert.equal(get(button + ':is([aria-pressed=true],[aria-selected=true],[aria-current=true])', 'background'), 'var(--tint)');
+  assert.equal(get('.workbench-tabs.workbench-tabs-scroll','overflow-x'),'auto');
+  assert.equal(get('.workbench-tabs[data-dark] > .workbench-tab-item:has(> [aria-selected=true])','color'),'var(--accent)');
+  assert.equal(get(button + ':focus-visible', 'outline'), '2px solid var(--accent)');
+  assert.equal(get(button, 'padding-inline', '(max-width:790px)'), '5px');
+});
 test('center layout retains the main landmark and scopes one panel to the selected tab', () => {
   const app = read('src/App.jsx');
   const names = ['aiCenterActive', 'centerTabs', 'currentCenterTab'];
@@ -131,7 +149,7 @@ test('header selector and wireless fields keep original content proportions with
   assert.equal(declaration('.workbench-wireless-form > input', 'flex'), '1');
   assert.equal(declaration('.workbench-wireless-form', 'width', '(min-width: 1280px)'), 'auto');
   assert.equal(declaration('.workbench-wireless-form', 'flex', '(min-width: 1280px)'), undefined);
-  assert.match(app, /className=\{`min-w-0 flex-1 xl:w-64 /);
+  assert.match(app, /className="wb-field min-w-0 flex-1 xl:w-64"/);
   assert.equal(declaration('.workbench-wireless-form', 'flex-wrap'), 'wrap');
 });
 test('long identifiers and translated toolbar content have shrink and wrapping boundaries', () => {
@@ -173,7 +191,7 @@ test('inspection still submits the full target and original options, never a sho
   await action(); assert.equal(calls.length, 1);
 });
 test('native shortcut dialogs retain top-layer menu hosting, full targets and confirmation semantics', () => {
-  assert.match(read('src/components/SelectMenu.jsx'), /triggerRef\.current\?\.closest\('dialog\[open\]'\) \|\| document\.body/);
+  assert.match(read('src/components/SelectMenu.jsx'), /triggerRef\.current\?\.closest\('dialog\[open\], \[popover\]:popover-open'\) \|\| triggerRef\.current\?\.ownerDocument\.body \|\| document\.body/);
   assert.match(read('src/components/SelectMenu.jsx'), /title=\{selected\?\.label \|\| placeholder\}/);
   assert.match(read('src/components/DeviceShortcutConfirm.jsx'), /\{request\.deviceId\}/);
   assert.match(read('src/components/DeviceShortcutConfirm.jsx'), /\{request\.command\}/);

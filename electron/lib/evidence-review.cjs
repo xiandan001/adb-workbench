@@ -98,8 +98,10 @@ async function readPackageManifest(zip) {
     } catch { /* Optional timeline metadata cannot make otherwise valid files inaccessible. */ }
   }
 
-  const timeline = await createEvidenceTimeline({ type: manifest.type, entries, info, videoName: reproduction?.videoName,
+  const timeline = manifest.type==='flight' ? await require('./unified-playback.cjs').readPackage(entries,
+    name=>readPrefix(zip,name,entries.get(name).bytes)) : await createEvidenceTimeline({ type: manifest.type, entries, info, videoName: reproduction?.videoName,
     readText: (name, limit) => readTimelineText(zip, name, limit) });
+  for(const name of timeline?.rejected||[])entries.delete(name);
   for (const event of timeline?.events || []) event.eventRef = 'ep-' + randomUUID();
   return { metadata: { id: randomUUID(), title: manifest.title, deviceId: manifest.deviceId, exportedAt: manifest.exportedAt,
     type: manifest.type, reproduction, ...(timeline ? { timeline } : {}),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isSerialOnlyTask, prepareSavedTaskRun } from '../src/shared/taskQuickRun.js';
-import { getTaskReadiness } from '../src/shared/taskLibrary.js';
+import { getTaskReadiness, prefillTaskApplication } from '../src/shared/taskLibrary.js';
 import { applyAndConnectSerialScheme } from '../src/shared/serialSchemeConnection.js';
 import { defaultSerialPreferences } from '../src/shared/serialSettings.js';
 import { addSerialScheme } from '../src/shared/serialSchemes.js';
@@ -30,11 +30,14 @@ test('actual saved-card callback opens a detached preview and never starts a tas
   const selected = ['A'], source = sample(), dirtyDraft = { name: 'unsaved', steps: [] };
   const preview = instantiate(task.previewSavedRun, { runInFlightRef: { current: false }, selectedDeviceIds: selected,
     getTaskReadiness, isSerialOnlyTask, devices: [{ id: 'A', status: 'device' }],
-    taskPlatformForDevice, adaptPristineBuiltin, cloneScript: value => JSON.parse(JSON.stringify(value)), setSavedRun: value => { request = value; },
+    taskPlatformForDevice, adaptPristineBuiltin, cloneScript: value => JSON.parse(JSON.stringify(value)),
+    openReview: instantiate(task.openReview, { document: { activeElement: null }, reviewOrigin: {}, activeDeviceId: 'A',
+      devices: [{ id:'A',status:'device' }], reviewTargets: ids => ids.join(','), setSavedRun: value => { request = value; } }),
     draft: dirtyDraft, window: { electronAPI: { taskRun: () => calls++ } } });
   preview(source); source.steps[0].durationMs = 999; selected.push('B');
   assert.deepEqual(request.deviceIds, ['A']); assert.equal(request.script.steps[0].durationMs, 50);
   assert.equal(calls, 0); assert.equal(dirtyDraft.name, 'unsaved');
+  assert.equal(request.targetKey, 'A');
 });
 
 test('actual saved-card Run and Edit handlers are independent and Edit retains the dirty-draft review', () => {
@@ -54,7 +57,8 @@ test('actual saved-card Run and Edit handlers are independent and Edit retains t
   instantiate(handlers.run, { script: selected, onRunScript: script => { assert.equal(script, selected); runs++; } })();
   assert.equal(runs, 1); assert.equal(edits, 0);
   const replaceDraft = instantiate(task.replaceDraft, { draftDirty: true, setPendingDraftAction: update => { pending = update(); } });
-  const selectScript = instantiate(task.selectScript, { replaceDraft, resolveScriptAfterSave: value => value, setSelectedScriptId() {}, setDraft() { changed++; }, setSavedFingerprint() {}, cloneScript: value => value, draftFingerprint: () => '' });
+  const selectScript = instantiate(task.selectScript, { replaceDraft, prefillTaskApplication, taskTarget: null,
+    resolveScriptAfterSave: value => value, setSelectedScriptId() {}, setDraft() { changed++; }, setSavedFingerprint() {}, cloneScript: value => value, draftFingerprint: () => '' });
   const open = instantiate(task.openScriptEditor, { selectScript, getTaskReadiness, selectedDeviceIds, devices, setEditorMode() {}, setWorkspaceView: view => views.push(view), setConfigurationFocus: next => focus.push(next) });
   instantiate(handlers.edit, { script: selected, onOpenScript: script => { edits++; open(script); } })();
   assert.equal(runs, 1); assert.equal(edits, 1); assert.equal(changed, 0); assert.equal(typeof pending, 'function');

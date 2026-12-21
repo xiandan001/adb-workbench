@@ -7,7 +7,7 @@ const { ask } = require('./app-message-dialog.cjs');
 
 let controller;
 let analysisSessions;
-function register(ipcMain) {
+function register(ipcMain, activities) {
   const { app, dialog, safeStorage, shell } = require('electron');
   const { Client } = require('ssh2');
   const ctx = require('./app-context.cjs');
@@ -41,7 +41,10 @@ function register(ipcMain) {
     }
     return sessions.getSftp(id);
   }, assertSession: id => sessions.getSessionContext(id).assertCurrent(),
-    onChange: event => controller?.publish(event) });
+    onChange: event => {
+      controller?.publish(event);
+      if (event.type === 'transfer') activities?.transfer(event.transfer, files);
+    } });
   controller = createSshController({ sessions, files, profiles, history, getOwner,
     openLocalDirectory: directory => shell.openPath(directory),
     dialogs: { ask, open: options => dialog.showOpenDialog(getOwner(), options) },

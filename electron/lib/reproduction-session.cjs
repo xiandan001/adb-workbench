@@ -4,6 +4,8 @@ const { randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { tr } = require('./localization.cjs');
 const { createReproductionStore } = require('./reproduction-store.cjs');
+const { trackCapture } = require('./reproduction-segments.cjs');
+const { appName, identityRelation } = require('./reproduction-target.cjs');
 
 const ACTIVE = new Set(['starting', 'recording', 'stopping']);
 const plain = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -25,8 +27,8 @@ function normalizeSelection(value) {
   return result;
 }
 
-function createReproductionService({ directory, recording, startLog, samplePerformance, sourceSnapshots, verifyDevice,
-  broadcast = () => {}, now = Date.now, monotonic = () => performance.now(), intervalMs = 1000,
+function createReproductionService({ directory, recording, startLog, samplePerformance, sourceSnapshots, verifyDevice, currentTarget, readAppVersion,
+  broadcast = () => {}, now = Date.now, monotonic = () => performance.now(), intervalMs = 1000, backgroundFirstSample = false,
   setTimer = setTimeout, clearTimer = clearTimeout, store = createReproductionStore(directory) }) {
   let active = null, initializing, starting = false, pendingStart = null, closed = false;
   const listeners = new Set();
@@ -64,11 +66,39 @@ function createReproductionService({ directory, recording, startLog, samplePerfo
     if (data?.error) warning(runtime, data.error);
     return item;
   }
+  async function openLog(runtime, resumeBytes) {
+    const { session, tracker } = runtime;
+    const logPath = await store.filePath(session.id, 'device.log', resumeBytes !== undefined);
+    if (runtime.stopping) return;
+    runtime.logger = await startLog({ deviceId:session.deviceId, deviceRef:tracker?.ref, isCurrent:tracker?.current, recheck:tracker?.check,
+      videoPath:logPath.replace(/\.log$/, '.mp4'), onChunk:runtime.timeline.write, resumeBytes });
+  }
+  async function closeLog(runtime) {
+    const logger = runtime.logger;
+    runtime.logger = null;
+    if (!logger) return;
+    try { file(runtime, 'device.log', tr('设备日志'), await logger.stop()); }
+    catch (error) { warning(runtime, error.message); }
+  }
+  async function checkSegment(runtime, final) {
+    const tracker = runtime.tracker;
+    if (!tracker || await tracker.check()) return true;
+    await closeLog(runtime);
+    if (final || runtime.stopping || !await tracker.resume() || runtime.stopping) return false;
+    runtime.lastPerformance = -Infinity;
+    const previous = runtime.session.files.find(item=>item.name==='device.log');
+    if (previous && !previous.truncated) {
+      try { await openLog(runtime, previous.bytes); } catch(error) { warning(runtime,error.message); }
+    }
+    return true;
+  }
   async function sample(runtime, initial = false, final = false) {
     if (active !== runtime || (closed || runtime.stopping) && !final) return;
+    if (!await checkSegment(runtime, final)) { await notify(runtime); return; }
     const sources = await sourceSnapshots(runtime.session.selection, runtime.cursors, false);
     if (active !== runtime || runtime.stopping && !final) return;
     runtime.cursors = sources.cursors;
+    if (runtime.tracker && !runtime.tracker.current() && !await runtime.tracker.check()) { await notify(runtime); return; }
     for (const item of sources.items) {
       if (item.warning) warning(runtime, item.warning);
       if (!item.text) continue;
@@ -76,30 +106,59 @@ function createReproductionService({ directory, recording, startLog, samplePerfo
       file(runtime, item.name, item.label, { ...result, truncated: result.truncated || item.truncated });
       if (result.truncated) warning(runtime, tr('部分来源达到采集上限，已保留已有内容并标记不完整。'));
     }
-    if (!final && !runtime.stopping && runtime.session.selection.performance && (initial || now() - runtime.lastPerformance >= 5000)) {
-      runtime.lastPerformance = now();
+    if (!final && !runtime.stopping && runtime.session.selection.performance && (initial || monotonic() - runtime.lastPerformance >= 5000)) {
       try {
-        const snapshot = await samplePerformance(runtime.session.deviceId);
-        if (active !== runtime || runtime.stopping) return;
-        const result = await store.append(runtime.session.id, 'performance.jsonl', { at: now(), offsetMs: Math.max(0, monotonic() - runtime.monotonicStart), sourceTime: 'host-sample', snapshot }, 2 * 1024 * 1024);
+        if (runtime.tracker && !runtime.tracker.current() && !await runtime.tracker.check()) { await notify(runtime); return; }
+        if (closed || runtime.stopping || active!==runtime) return;
+        runtime.lastPerformance = monotonic();
+        const snapshot = await samplePerformance(runtime.session.deviceId, runtime.tracker?.ref, runtime.session.id);
+        // The worker timestamps CPU/memory before the slower frame queries. Only
+        // accept a clock mapping inside this request, never across a wall-clock jump.
+        const received=monotonic(), wall=now(), elapsed=received-runtime.lastPerformance;
+        const lag=wall-snapshot.timestamp;
+        const stamp=Number.isFinite(lag)&&lag>=0&&lag<=elapsed+1 ? received-Math.min(lag,elapsed) : received;
+        if (active !== runtime || (runtime.stopping && stamp>runtime.stopAt)) return;
+        if (runtime.tracker && !await runtime.tracker.check()) { await notify(runtime); return; }
+        if (snapshot.sampleError) throw Error(snapshot.sampleError);
+        const { conditions, deviceId } = runtime.session;
+        if (conditions) {
+          const foreground = appName(snapshot.fps?.foreground?.packageName);
+          if (foreground && !conditions.packageName) {
+            let version = '';
+            try { version = await readAppVersion?.(deviceId, runtime.tracker.ref, foreground); }
+            catch { /* Optional version metadata must not discard the sample. */ }
+            if (!runtime.tracker.current() && !await runtime.tracker.check()) { await notify(runtime); return; }
+            conditions.packageName = foreground;
+            conditions.appVersion = version || '';
+          }
+          conditions.foregroundPackage = foreground;
+          if (!foreground) conditions.foregroundUnverified = true;
+          else if (foreground !== conditions.packageName) conditions.foregroundMismatch ||= foreground;
+        }
+        const result = await store.append(runtime.session.id, 'performance.jsonl', { at: Math.round(wall-(received-stamp)), offsetMs: Math.max(0, stamp-runtime.monotonicStart),
+          segment:runtime.session.segments?.length, sourceTime: 'host-sample', snapshot }, 2 * 1024 * 1024);
         file(runtime, 'performance.jsonl', tr('性能采样'), result);
       } catch (error) { warning(runtime, tr('性能采样未完成：{0}', { 0: clean(error.message, 500) })); }
     }
     if (runtime.logger) file(runtime, 'device.log', tr('设备日志'), runtime.logger.info());
     await notify(runtime);
   }
+  function sampleInBackground(runtime,initial=false) {
+    runtime.sampling = sample(runtime,initial).catch(error => warning(runtime, error.message)).finally(() => {
+      runtime.sampling = null;
+      if (!closed && active === runtime && !runtime.stopping) schedule(runtime);
+    });
+  }
   function schedule(runtime) {
+    const remaining=runtime.session.selection.performance?runtime.lastPerformance+5000-monotonic():intervalMs;
     runtime.timer = setTimer(() => {
       if (closed || active !== runtime || runtime.stopping) return;
       if (monotonic() - runtime.monotonicStart >= runtime.session.durationLimitMs) { void stop({ id: runtime.session.id }).catch(() => {}); return; }
-      runtime.sampling = sample(runtime).catch(error => warning(runtime, error.message)).finally(() => {
-        runtime.sampling = null;
-        if (!closed && active === runtime && !runtime.stopping) schedule(runtime);
-      });
-    }, intervalMs);
+      sampleInBackground(runtime);
+    }, remaining>0?Math.min(intervalMs,Math.ceil(remaining)):intervalMs);
     runtime.timer?.unref?.();
   }
-  async function start(args = {}) {
+  async function start(args = {}, {traceId} = {}) {
     if (closed || starting || active) return { ok: false, error: tr('已有复现采集正在进行，请先结束当前会话。') };
     starting = true;
     let resolveStart;
@@ -113,36 +172,67 @@ function createReproductionService({ directory, recording, startLog, samplePerfo
       if (typeof args.deviceId !== 'string' || !/^[A-Za-z0-9_.:[\]-]{1,160}$/.test(args.deviceId)
         || typeof args.title !== 'string' || !args.title.trim() || args.title.length > 100
         || !Number.isInteger(args.durationMs) || args.durationMs < 10000 || args.durationMs > 300000) throw new Error(tr('复现会话的名称、设备或时长无效。'));
-      await verifyDevice(args.deviceId);
+      const baseline = args.retestOf ? await store.load(args.retestOf) : null;
+      assertStarting();
+      if (args.ideRetest && (!baseline || baseline.automatic || baseline.deviceId !== args.deviceId ||
+        !appName(args.packageName) || args.packageName !== baseline.conditions?.packageName ||
+        (args.projectName && baseline.projectName && args.projectName !== baseline.projectName))) {
+        throw Error(tr('设备或采集条件已变化，请重新核对。'));
+      }
+      const packageName = appName(baseline?.conditions?.packageName) || args.packageName;
+      const target = await verifyDevice(args.deviceId, args.binding, packageName);
       assertStarting();
       const initialSources = await sourceSnapshots(selection, {}, true);
       assertStarting();
       if (initialSources.items.some(item => item.unavailable)) throw new Error(tr('所选串口或 SSH 会话已变化，请重新选择。'));
       const session = { schemaVersion: 1, id: randomUUID(), title: clean(args.title, 100), deviceId: args.deviceId,
         status: 'starting', selection, startedAt: now(), durationLimitMs: args.durationMs, files: [], markers: [], warnings: [], clockBasis: 'host-monotonic' };
+      if(traceId)session.traceId=traceId;
+      const projectName = baseline?.projectName || args.projectName;
+      if (typeof projectName === 'string' && projectName.trim()) session.projectName = clean(projectName.trim(), 128);
+      if(args.retestOf){
+        if(!['completed','partial'].includes(baseline.status)||!require('./reproduction-insights.cjs').compatible(session,baseline))
+          throw Error(tr('设备或采集条件已变化，请重新核对。'));
+        if (identityRelation(baseline.conditions, target?.conditions) === 'different') throw Error(tr('设备或采集条件已变化，请重新核对。'));
+        session.retestOf=baseline.id;
+      }
       await store.create(session);
       let resolveLaunched;
       const runtime = { session, startToken, launched: new Promise(resolve => { resolveLaunched = resolve; }), cursors: initialSources.cursors,
         monotonicStart: monotonic(), lastPerformance: 0, sampling: null, timer: null, stopping: false };
       active = runtime;
+      runtime.tracker = trackCapture(session,target,{ currentTarget,verifyDevice,
+        offset:()=>Math.max(0,monotonic()-runtime.monotonicStart),
+        warn:()=>warning(runtime,tr('设备连接发生变化，缺口期间未合并设备数据。')) });
       try {
         await notify(runtime);
         assertStarting();
         if (selection.video) {
           runtime.videoMonotonicStart = monotonic();
-          const result = await recording.start({ deviceId: session.deviceId, withLogs: false });
+          session.videoAnchorMs = Math.max(0,runtime.videoMonotonicStart-runtime.monotonicStart);
+          const result = await recording.start({ deviceId: session.deviceId, deviceRef:runtime.tracker?.ref, withLogs: false });
           if (!result.success) throw new Error(result.error || tr('复现录屏未能启动。'));
           runtime.recordingId = result.session.id; session.recordingId = runtime.recordingId; session.videoStartedAt = result.session.startedAt;
           assertStarting();
         }
         if (selection.logs) {
-          const logPath = await store.filePath(session.id, 'device.log');
           assertStarting();
-          runtime.logger = await startLog({ deviceId: session.deviceId, videoPath: logPath.replace(/\.log$/, '.mp4') });
+          runtime.timeline = require('./reproduction-receipt.cjs').createReceipt({
+            offset:()=>Math.max(0,monotonic()-runtime.monotonicStart),now,
+            appendJsonl:(block,limit)=>store.appendJsonl(session.id,'device-timeline.jsonl',block,limit)
+          });
+          await openLog(runtime);
           assertStarting();
         }
         session.status = 'recording';
-        await sample(runtime, true); assertStarting(); resolveLaunched(); schedule(runtime);
+        if(backgroundFirstSample&&selection.performance){
+          await notify(runtime);
+          assertStarting();
+          resolveLaunched();
+          sampleInBackground(runtime,true);
+        }else{
+          await sample(runtime, true); assertStarting(); resolveLaunched(); schedule(runtime);
+        }
         return { ok: true, session: visible(session) };
       } catch (error) {
         warning(runtime, error.message);
@@ -167,16 +257,21 @@ function createReproductionService({ directory, recording, startLog, samplePerfo
     const runtime = active;
     if (!runtime || runtime.session.id !== id) return { ok: false, error: tr('当前会话没有正在采集。') };
     if (runtime.stopPromise) return runtime.stopPromise;
+    runtime.stopAt=monotonic();
     runtime.stopping = true; runtime.startToken.cancelled = true; clearTimer(runtime.timer);
     runtime.stopPromise = (async () => {
       await runtime.launched;
       runtime.session.status = 'stopping';
       try { await notify(runtime); } catch (error) { warning(runtime, error.message); }
       await runtime.sampling?.catch(error => warning(runtime, error.message));
+      if(runtime.session.selection.performance&&!runtime.session.files.some(item=>item.name==='performance.jsonl'&&item.bytes))
+        warning(runtime,tr('缺少证据：{0}。',{0:tr('性能采样')}));
       try { await sample(runtime, false, true); } catch (error) { warning(runtime, error.message); }
-      if (runtime.logger) {
-        try { file(runtime, 'device.log', tr('设备日志'), await runtime.logger.stop()); }
-        catch (error) { warning(runtime, error.message); }
+      await closeLog(runtime);
+      if(runtime.timeline){
+        const info=await runtime.timeline.end();
+        if(info.bytes)file(runtime,'device-timeline.jsonl',tr('日志时间线'),info);
+        if(info.truncated)warning(runtime,tr('日志时间线不完整，请以设备原始日志为准。'));
       }
       if (runtime.recordingId) {
         try {

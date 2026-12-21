@@ -107,6 +107,24 @@ test('MTK quick review and same-volume staging never stream a partition and keep
   await fs.writeFile(f.image, 'now writable');
 });
 
+test('MTK stale selections fail before helper startup and a concurrent change fails under lease',async t=>{
+  const f=await fixture(t);
+  const original=await prepareMtkQuickReview(f.manifest);
+  await fs.writeFile(f.image,'changed-before-lease');
+  let count=0,released=false;
+  const openLease=async()=>{
+    count++;
+    await fs.writeFile(f.image,'changed-while-opening-lease');
+    return {isActive:()=>true,release:async()=>{released=true;}};
+  };
+  await assert.rejects(stageMtkQuickReview(original,{openLease}),{code:'firmware-changed'});
+  assert.equal(count,0);
+  const fresh=await prepareMtkQuickReview(f.manifest);
+  await assert.rejects(stageMtkQuickReview(fresh,{openLease}),{code:'firmware-changed'});
+  assert.equal(count,1);
+  assert.equal(released,true);
+});
+
 test('MTK quick preparation rejects a same-sized changed dependency before staging', { skip: process.platform !== 'win32' }, async t => {
   const f = await fixture(t);
   const base = path.dirname(f.image);

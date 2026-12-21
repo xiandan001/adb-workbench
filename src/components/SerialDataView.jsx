@@ -46,7 +46,7 @@ function SerialEntryDetail({ entry, mode, theme, onClose, onCopy, guidance }) {
   const content = entryContent(entry, mode);
   useEffect(() => { const element = dialog.current; element.showModal(); return () => element.close(); }, []);
   return <dialog ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }} className={`m-auto w-[min(760px,calc(100vw-32px))] max-h-[80vh] overflow-auto rounded-xl border p-4 shadow-2xl backdrop:bg-black/50 ${theme.card} ${theme.text}`}>
-    <div className="flex items-center justify-between gap-3"><h3 id={titleId} className="font-semibold">{tr("串口记录详情")}</h3><button type="button" aria-label={tr("关闭记录详情")} onClick={onClose}><X size={18} /></button></div>
+    <div className="flex items-center justify-between gap-3"><h3 id={titleId} className="font-semibold">{tr("串口记录详情")}</h3><button type="button" aria-label={tr("关闭记录详情")} onClick={onClose} className="wb-icon-btn wb-ghost"><X size={18} /></button></div>
     <p className={`mt-2 break-all text-xs leading-5 ${theme.textMuted}`}>{directionLabel(entry.direction)} · {entry.path} · {new Date(entry.time).toLocaleDateString(getLocale())} {timeFormat.format(entry.time)}{entry.endTime > entry.time ? ` — ${timeFormat.format(entry.endTime)}` : ''} · {entry.bytes} B{recordLabel(entry) ? ` · ${recordLabel(entry)}` : ''}<br />{tr("会话：")}{entry.sessionId}<br />{tr("参数：")}{entry.config?.baudRate} / {entry.config?.dataBits} / {entry.config?.stopBits} / {entry.config?.parity} / {entry.config?.flowControl}</p>
     {entry.kind === 'frame' && entry.protocol === 'ab' && <p className="mt-2 text-xs text-emerald-500">{tr("本条 AB 响应的长度与 CRC 已校验，为完整报文。")}</p>}
     {entry.kind === 'frame' && ['tcl-nfc', 'tcl-extended'].includes(entry.protocol) && <p className="mt-2 text-xs text-emerald-500">{tr('本条 TCL 响应的长度与 CRC 已校验。')}</p>}
@@ -56,7 +56,7 @@ function SerialEntryDetail({ entry, mode, theme, onClose, onCopy, guidance }) {
     {guidance && <div className="mt-3 rounded-lg border border-current/20 p-2.5 text-xs"><strong>{guidance.label}</strong>
       {Number.isSafeInteger(guidance.observedRxBytes) && <span className={`ml-2 ${theme.textMuted}`}>{tr('等待窗口内接收 {0} B', { 0: guidance.observedRxBytes })}</span>}
       <p className={`mt-1 leading-5 ${theme.textMuted}`}>{guidance.hint}</p></div>}
-    <div className="mt-3 flex items-center justify-between"><span className="text-sm">{mode === 'hex' ? tr("HEX 原始字节") : mode === 'ascii' ? tr("ASCII（不可见字节显示转义）") : tr("UTF-8 文本")}</span><button type="button" className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs ${theme.button.secondary}`} onClick={() => onCopy(content)}><Copy size={13} />{tr("复制完整内容")}</button></div>
+    <div className="mt-3 flex items-center justify-between"><span className="text-sm">{mode === 'hex' ? tr("HEX 原始字节") : mode === 'ascii' ? tr("ASCII（不可见字节显示转义）") : tr("UTF-8 文本")}</span><button type="button" className="wb-btn wb-compact" onClick={() => onCopy(content)}><Copy size={13} />{tr("复制完整内容")}</button></div>
     <pre className={`mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg border p-3 text-xs ${theme.input}`}>{content || tr("（此记录没有完整 UTF-8 字符，请查看 HEX）")}</pre>
     {mode !== 'hex' && <details className="mt-3 text-xs"><summary className="cursor-pointer">{tr("查看对应 HEX 原始字节")}</summary><pre className="mt-2 whitespace-pre-wrap break-all">{formatHex(entry.hex)}</pre></details>}
   </dialog>;
@@ -115,7 +115,7 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
   const visibleTop = following ? maximumScroll : Math.min(scrollRow * ROW_HEIGHT, maximumScroll);
   const start = Math.max(0, Math.floor(visibleTop / ROW_HEIGHT) - 3);
   const rows = entries.slice(start, start + Math.ceil(VIEW_HEIGHT / ROW_HEIGHT) + 7);
-  const button = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 ${theme.button.secondary}`;
+  const button = 'wb-btn wb-compact';
   const clearCurrent = confirmClear && confirmClear.owner === owner && resolveSerialRecord(entries, confirmClear.id, confirmClear.sessionId);
 
   useLayoutEffect(() => {
@@ -193,8 +193,8 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
   };
 
   return <section ref={container} className="serial-records min-w-0 space-y-2" aria-label={tr('收发记录')}>
-    <div className="serial-record-toolbar flex min-w-0 flex-wrap items-center gap-2">
-      <SerialRecordTabs label={tr('串口记录视图')} viewMode={viewMode} wide={wide} responseCount={transactions.length} theme={theme} isDark={isDark}
+    <div className="serial-record-toolbar wb-actions">
+      <SerialRecordTabs label={tr('串口记录视图')} viewMode={viewMode} wide={wide} responseCount={transactions.length} isDark={isDark}
         onViewMode={value => { setHighlighted(null); pendingJump.current = null; setViewMode(value); }} />
       {showRaw && <div className="ml-auto flex min-w-0 items-center"><label className="sr-only" htmlFor={`${id}-receive`}>{tr("接收显示格式")}</label><SelectMenu id={`${id}-receive`} isDark={isDark} compact value={receiveMode} onChange={onMode} options={[{ value: 'text', label: tr("文本 UTF-8") }, { value: 'hex', label: 'HEX' }, { value: 'ascii', label: 'ASCII（7-bit）' }]} className="w-32" /></div>}
       {entries.length > 0 && extraActions}
@@ -207,7 +207,7 @@ export default function SerialDataView({ theme, isDark, snapshot, receiveMode, o
       </div>
     </div>
     {saving && <p role="status" className="text-xs">{tr('保存中…')}</p>}
-    {active && confirmClear && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs"><span className="flex-1 basis-64">{clearCurrent ? tr("清空后无法恢复，请先保存。只清理当前记录和统计，不发送命令或清理硬件缓冲。") : tr('收发记录已变化，请核对当前会话后重试。')}</span>{clearCurrent && <button type="button" disabled={busy} onClick={submitClear} className="rounded bg-amber-600 px-3 py-1.5 text-white disabled:opacity-40">{tr("确认清空")}</button>}<button type="button" onClick={closeClear} className={button}>{tr("取消")}</button></div>}
+    {active && confirmClear && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs"><span className="flex-1 basis-64">{clearCurrent ? tr("清空后无法恢复，请先保存。只清理当前记录和统计，不发送命令或清理硬件缓冲。") : tr('收发记录已变化，请核对当前会话后重试。')}</span>{clearCurrent && <button type="button" disabled={busy} onClick={submitClear} className="wb-btn wb-compact wb-danger">{tr("确认清空")}</button>}<button type="button" onClick={closeClear} className={button}>{tr("取消")}</button></div>}
     <div className="serial-record-panes" data-split={showRaw && showReply}>
     {showRaw && <section aria-label={tr('原始收发')} className="min-w-0 space-y-2">{showReply && <h4 className="text-xs font-medium">{tr('原始收发')}</h4>}<div ref={scrollRef} role="region" aria-label={tr("串口收发记录")} tabIndex={0} style={{ height: VIEW_HEIGHT }} onScroll={onScroll} className={`serial-record-viewport overflow-auto rounded-lg border ${theme.input}`}>
       {!entries.length ? <div className={`flex h-full items-center justify-center px-5 text-center text-xs ${theme.textMuted}`}>{tr("暂无收发数据。连接串口后开始接收；发送操作不会自动执行。")}</div> : <div style={{ height: entries.length * ROW_HEIGHT, position: 'relative' }}>

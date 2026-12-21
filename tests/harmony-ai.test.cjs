@@ -43,7 +43,7 @@ test('native AI checks use fixed HDC reads, redact HiLog and preserve Bundle unk
   assert.match(result.entries[2].text, /"granted": null/); assert.match(result.entries[2].text, /"enabled": null/);
   assert.ok(h.calls.every(call => call.id === deviceId && call.options.timeoutMs <= 12000));
   assert.ok(!h.calls.some(call => call.args.some(arg => ['dumpsys', 'logcat', 'pm', '-r'].includes(arg))));
-  assert.deepEqual(h.calls.filter(call => call.args[1] === 'hilog').map(call => call.args), [['shell', 'hilog', '-x', '-v', 'time', '-z', '2000']]);
+  assert.deepEqual(h.calls.filter(call => call.args[1] === 'hilog').map(call => call.args), [['shell', 'hilog', '-x', '-v', 'time']]);
 });
 
 test('Ready and registry generation changes cannot produce a trusted frozen native capture', async () => {
@@ -53,6 +53,20 @@ test('Ready and registry generation changes cannot produce a trusted frozen nati
   register(); let checks = 0;
   const changed = createEvidenceAdapter({ harmony: { ...h.provider, verifyTarget: async () => ({ generation: checks++ }) } });
   await assert.rejects(changed.collect({ deviceId, selectedChecks: ['logcat_snapshot'] }), { code: 'AI_SOURCE_CHANGED' });
+});
+
+test('HiLog retains a full read-only snapshot and rejects maxBuffer partial output', async () => {
+  register();
+  const text = 'hello\n'.repeat(2500) + 'last';
+  const h = native({ runHdc: async (id, args, options) => {
+    assert.equal(id, deviceId);
+    assert.deepEqual(args, ['shell', 'hilog', '-x', '-v', 'time']);
+    assert.equal(options.maxBuffer, 64 * 1024 * 1024);
+    return { ok: true, stdout: text };
+  } });
+  assert.equal((await h.provider.readCheck(deviceId, 'logcat_snapshot')).text, text);
+  const failed = native({ runHdc: async () => ({ ok: false, code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stdout: 'partial' }) });
+  await assert.rejects(failed.provider.readCheck(deviceId, 'logcat_snapshot'), { code: 'AI_LOG_BUFFER' });
 });
 
 test('missing native checks and refiltering remain unavailable, never a healthy zero sample', async () => {

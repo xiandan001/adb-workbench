@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 
 export default function StartupReady() {
-  useEffect(() => {
+  // Schedule the paint check before passive effects start connection discovery.
+  useLayoutEffect(() => {
     let paintedFrame; let active = true;
     const frame = requestAnimationFrame(() => {
       if (!active) return;

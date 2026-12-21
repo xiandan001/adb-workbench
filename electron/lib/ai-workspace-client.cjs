@@ -1,6 +1,8 @@
 const { tr } = require('./localization.cjs');
 const { analysisMessages } = require('./analysis-language.cjs');
 const { publicWireError } = require('./ai-chatgpt-wire.cjs');
+const { createWorkspaceStreamDecoder } = require('./ai-workspace-stream-decoder.cjs');
+const { LIMITS: wireLimits } = require('./ai-outbound-policy.cjs');
 
 const LIMITS = Object.freeze({ timeoutMs: 90000, inputBytes: require('./ai-workspace-limits.cjs').inputBytes, responseBytes: 256 * 1024, outputBytes: 64 * 1024, maxTokens: 4096 });
 
@@ -93,9 +95,8 @@ function readUsage(raw) {
   return { inputTokens: raw.prompt_tokens, outputTokens: raw.completion_tokens, totalTokens: total };
 }
 
-function parseResponse(body) {
+function parseResponse(json) {
   try {
-    const json = JSON.parse(body);
     if (json.error || !Array.isArray(json.choices) || json.choices.length !== 1) return failure('response');
     const choice = json.choices[0];
     if (choice?.finish_reason === 'length') return failure('output_limit');
@@ -107,7 +108,7 @@ function parseResponse(body) {
   } catch { return failure('response'); }
 }
 
-function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, { deferred, requireBuiltinSlot }) {
+function prepareRequest({ systemPrompt, userContent, maxTokens, stream }, getConfig, { deferred, requireBuiltinSlot }) {
   if (typeof systemPrompt !== 'string' || !systemPrompt.trim() || typeof userContent !== 'string' || !userContent.trim()
     || Buffer.byteLength(systemPrompt, 'utf8') + Buffer.byteLength(userContent, 'utf8') > LIMITS.inputBytes
     || !Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > LIMITS.maxTokens) return { error: failure('invalid_input') };
@@ -117,7 +118,8 @@ function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, { d
     if (url.protocol !== 'https:' || url.username || url.password || url.hash
       || (requireBuiltinSlot && (!Number.isSafeInteger(config.slot) || config.slot < 0))
       || typeof config.model !== 'string' || !config.model.trim()) return { error: failure('unavailable') };
-    const payload = { model: config.model, messages: analysisMessages(systemPrompt, [], userContent), stream: false, temperature: 0.2, max_tokens: maxTokens };
+    const payload = { model: config.model, messages: analysisMessages(systemPrompt, [], userContent), stream,
+      ...(stream && { stream_options: { include_usage: true } }), temperature: 0.2, max_tokens: maxTokens };
     const body = deferred ? '' : JSON.stringify(payload);
     return { body, ...(deferred ? { payload } : {}), options: {
       protocol: 'https:', hostname: url.hostname, port: url.port || 443, path: `${url.pathname}${url.search}`, method: 'POST', rejectUnauthorized: true,
@@ -129,9 +131,10 @@ function prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, { d
 
 function createClientMethods({ request = (...args) => require('./ai-outbound-transport.cjs').request(...args), getConfig = builtinConfig,
   serializeBody, deferTimeoutUntilAuthorized = false, requireBuiltinSlot = true } = {}) {
-  async function prepare({ systemPrompt, userContent, signal, maxTokens = 2200 } = {}) {
+  async function prepare({ systemPrompt, userContent, signal, maxTokens = 2200, onDelta } = {}) {
     if (signal?.aborted) return { error: failure('cancelled') };
-    const prepared = prepareRequest({ systemPrompt, userContent, maxTokens }, getConfig, { deferred: Boolean(serializeBody), requireBuiltinSlot });
+    const stream = typeof onDelta === 'function';
+    const prepared = prepareRequest({ systemPrompt, userContent, maxTokens, stream }, getConfig, { deferred: Boolean(serializeBody), requireBuiltinSlot });
     if (prepared.error) return { error: prepared.error };
     if (serializeBody) {
       try {
@@ -141,6 +144,7 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
         prepared.options.headers['Content-Length'] = Buffer.byteLength(prepared.body);
       } catch { return { error: failure(signal?.aborted ? 'cancelled' : 'invalid_input') }; }
     }
+    if (stream) prepared.onDelta = onDelta;
     return prepared;
   }
   function send(prepared, signal) {
@@ -179,7 +183,7 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
           res.on('error', onError);
           const interrupted = () => finish(failure(res.appProvider ? 'network_interrupted' : 'network', res.appProvider === true), true);
           res.on('aborted', interrupted);
-          res.on('close', () => { if (!res.complete) interrupted(); });
+          res.on('close', () => { if (!settled) interrupted(); });
           if (settled) { stop(); return; }
           if (res.statusCode !== 200) {
             const code = [401, 403].includes(res.statusCode) ? 'auth' : res.statusCode === 429 ? 'rate_limit'
@@ -188,18 +192,30 @@ function createClientMethods({ request = (...args) => require('./ai-outbound-tra
             finish(failure(res.chatGptPlan ? chatGptHttpCode(res.statusCode, code) : code, res.appProvider === true), true);
             return;
           }
+          const stream = prepared.onDelta && createWorkspaceStreamDecoder(delta => {
+            if (!settled && !signal?.aborted) prepared.onDelta(delta);
+          }, LIMITS);
+          // SSE repeats the envelope for each token. Cap its wire overhead separately
+          // from the assembled answer, which retains the normal workspace limit.
+          const maxBytes = stream ? wireLimits.responseBytes : LIMITS.responseBytes;
+          const invalid = error => failure(error instanceof RangeError ? 'output_limit' : 'response', res.appProvider === true);
           const declaredLength = Number(res.headers?.['content-length']);
-          if (declaredLength > LIMITS.responseBytes) { finish(failure('output_limit'), true); return; }
+          if (declaredLength > maxBytes) { finish(failure('output_limit'), true); return; }
           const chunks = [];
           let size = 0;
           res.on('data', chunk => {
             if (settled) return;
             const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             size += bytes.length;
-            if (size > LIMITS.responseBytes) { finish(failure('output_limit'), true); return; }
-            chunks.push(bytes);
+            if (size > maxBytes) { finish(failure('output_limit'), true); return; }
+            if (!stream) { chunks.push(bytes); return; }
+            try { stream.write(bytes, size); } catch (error) { finish(invalid(error), true); }
           });
-          res.on('end', () => { if (!settled) finish(parseResponse(Buffer.concat(chunks).toString('utf8'))); });
+          res.on('end', () => {
+            if (settled) return;
+            try { finish(parseResponse(stream ? stream.end() : JSON.parse(Buffer.concat(chunks).toString('utf8')))); }
+            catch (error) { finish(invalid(error)); }
+          });
         });
         req.on('error', onError);
         if (deferTimeoutUntilAuthorized) req.once('ai:authorized', startTimer);
@@ -221,17 +237,21 @@ function createBuiltinClient(options) {
 
 function createBuiltinBatchClient(options) {
   const { prepare, send } = createClientMethods(options);
-  return async (requests, { signal, run }) => {
+  return async (requests, { signal, run, onDelta, onAnswer }) => {
     // Finish all asynchronous worker serialization before the gate freezes this
     // immutable batch. No partially prepared batch can authorize a first send.
     const prepared = [];
     for (const value of requests) {
-      const item = await prepare({ ...value, signal }); prepared.push(item);
+      const item = await prepare({ ...value, signal, onDelta: requests.length === 1 ? onDelta : undefined }); prepared.push(item);
       if (item.error) break;
     }
     const failed = prepared.find(value => value.error);
     if (failed || signal?.aborted) return requests.map(() => failed?.error || failure('cancelled'));
-    return run(() => Promise.all(prepared.map(value => send(value, signal))));
+    return run(() => Promise.all(prepared.map(async (value, index) => {
+      const answer = await send(value, signal);
+      if (onAnswer && answer.ok) await onAnswer(index, answer);
+      return answer;
+    })));
   };
 }
 
