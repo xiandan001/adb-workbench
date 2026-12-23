@@ -3,6 +3,16 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '6.1.2': {
+    title: 'v6.1.2',
+    date: '2026-12-23',
+    items: [
+      { type: 'feature', get text() { return tr('新增更新后自动恢复 Wi-Fi ADB 连接，支持多台设备和自定义端口。恢复成功后，设备列表会自动刷新。'); } },
+      { type: 'improve', get text() { return tr('只尝试恢复更新前在线的设备，不会重连已手动断开的设备，也不会自动续跑投屏或测试任务。'); } },
+      { type: 'improve', get text() { return tr('首次从旧版升级到 6.1.2 时，可能仍需手动连接一次。从 6.1.2 开始，更新前的连接记录会在本机加密保存，有效期为 30 分钟。'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '6.1.1': {
     title: 'v6.1.1',
     date: '2026-12-23',

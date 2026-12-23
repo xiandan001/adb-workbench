@@ -1,4 +1,7 @@
 {
+  "新增更新后自动恢复 Wi-Fi ADB 连接，支持多台设备和自定义端口。恢复成功后，设备列表会自动刷新。": "Wi-Fi ADB connections can now be restored automatically after an update, including multiple devices and custom ports. The device list refreshes when connections are restored.",
+  "只尝试恢复更新前在线的设备，不会重连已手动断开的设备，也不会自动续跑投屏或测试任务。": "Only devices that were online before the update are eligible. Devices you disconnected manually stay disconnected. Screen mirroring and test tasks do not resume automatically.",
+  "首次从旧版升级到 6.1.2 时，可能仍需手动连接一次。从 6.1.2 开始，更新前的连接记录会在本机加密保存，有效期为 30 分钟。": "When upgrading from an older version to 6.1.2, you may need to reconnect manually once. Starting with 6.1.2, connection details are encrypted locally before an update and are valid for 30 minutes.",
   "Android 投屏失败后，可在设备卡片上一键检查设备连接、文件传输和临时目录权限，按提示处理后直接重试。": "If Android mirroring fails, check the device connection, file transfer and temporary folder permissions in one click on the device card. Follow the guidance and retry right there.",
   "投屏前自动检查 ADB 文件传输。遇到可恢复的传输中断时，仅对当前设备自动重试一次，并保留已知可用的无声模式。": "ADB file transfer is checked before mirroring. Recoverable transfer failures are retried once for the current device only, keeping audio off if that mode worked before.",
   "更换 RK 或 MTK 固件后，首次点击“准备上电自动刷机”即可自动复核失效的文件信息。检测到固件被替换或依赖变化时仍会停止准备。": "After switching RK or MTK firmware, the first click to prepare for automatic flashing at power-on now rechecks stale file information. Preparation still stops if the firmware was replaced or its dependencies changed.",

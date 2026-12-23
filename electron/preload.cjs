@@ -297,6 +297,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('serial:changed', listener);
   },
   getDevices,
+  onAdbConnectionsRestored: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('adb:connections-restored', listener);
+    return () => ipcRenderer.off('adb:connections-restored', listener);
+  },
   firmwareStatus: (platform, refresh) => ipcRenderer.invoke('firmware:status', platform, refresh === true),
   firmwareChooseTools: platform => ipcRenderer.invoke('firmware:chooseTools', platform),
   firmwareChooseFile: platform => ipcRenderer.invoke('firmware:chooseFile', platform),

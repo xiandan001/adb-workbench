@@ -14,7 +14,16 @@ const { recordMedia } = require('./device-media.cjs');
 const { isHarmonyDevice, unsupportedDeviceOperation } = require('./device-platform.cjs');
 const applicationLog = require('./application-log.cjs');
 const { createMirrorDiagnostics } = require('./mirror-diagnostics.cjs');
-const { assertDeviceDiscoveryConfirmed, resolveDeviceRef, onConnectionChange } = require('./device-registry.cjs');
+const { assertDeviceDiscoveryConfirmed, resolveDeviceRef, onConnectionChange, knownDevices } = require('./device-registry.cjs');
+
+let updateRecovery;
+function startUpdateRecovery(directory, version, upgradeFrom, notify) {
+  const { createAdbUpdateRecovery } = require('./adb-update-recovery.cjs');
+  updateRecovery = createAdbUpdateRecovery({
+    directory, version, storage: require('electron').safeStorage, runAdb, knownDevices, notify,
+  });
+  void updateRecovery.start(upgradeFrom);
+}
 
 // 终端 shell 执行：记录运行中的进程，支持主动中断
 // key: requestId, value: { proc, deviceId, timer, settle }
@@ -733,7 +742,9 @@ function register(ipcMain, mirrorWorkflow = null) {
   // Wi-Fi Connection
   ipcMain.handle('adb:connect', async (event, ipAddress, options) => {
     try {
-      return await require('./device-connection.cjs').connectDevice(ipAddress, { adbOnly: options?.adbOnly === true, source: options?.source });
+      const { connectionAddress, connectDevice } = require('./device-connection.cjs');
+      if (!isHarmonyDevice(ipAddress)) await updateRecovery?.cancel(connectionAddress(ipAddress));
+      return await connectDevice(ipAddress, { adbOnly: options?.adbOnly === true, source: options?.source });
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -814,6 +825,8 @@ function register(ipcMain, mirrorWorkflow = null) {
   ipcMain.handle('adb:disconnect', async (event, deviceId, binding) => {
     try {
       if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true,allowOffline:true});
+      await updateRecovery?.cancel(deviceId, true);
+      if (binding) resolveDeviceRef(deviceId,{deviceRef:binding,requireBinding:true,allowOffline:true});
       return await require('./device-connection.cjs').disconnectDevice(deviceId);
     } catch (error) {
       return { success: false, error: error.message };
@@ -824,6 +837,8 @@ function register(ipcMain, mirrorWorkflow = null) {
 
 module.exports = {
   register,
+  startUpdateRecovery,
+  saveUpdateConnections: updating => updateRecovery?.save(updating),
   stopAllShellProcs,
   stopAllScreenRecords,
   hasActiveScreenRecords,

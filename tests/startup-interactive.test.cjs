@@ -67,7 +67,7 @@ test('R07: same-version launch respects a late native paint and slow-page recove
 });
 
 test('R07: fresh install and upgrade play once without consuming the changelog', () => {
-  for (const [last, shouldPlay] of [[null, true], ['5.0.16', true], ['5.0.17', false]]) {
+  for (const [last, shouldPlay] of [[null, true], ['5.0.16', true], ['5.0.17', false], ['6.0.0', false]]) {
     const module = { exports: {} };
     let marker = last;
     const modules = {
@@ -80,9 +80,11 @@ test('R07: fresh install and upgrade play once without consuming the changelog',
     });
     const api = module.exports;
     assert.equal(api.checkVersionAndNotifyChangelog(), shouldPlay);
-    assert.equal(api.consumePendingChangelog().needsShow, shouldPlay);
+    assert.equal(api.getUpgradeSource(), last === '5.0.16' ? last : null);
+    assert.equal(api.consumePendingChangelog().needsShow, last !== '5.0.17');
     assert.equal(api.consumePendingChangelog().needsShow, false);
     assert.equal(api.checkVersionAndNotifyChangelog(), false);
+    assert.equal(api.getUpgradeSource(), null);
   }
   assert.match(source('electron/main.cjs'), /const playIntro = version\.checkVersionAndNotifyChangelog\(\)/);
   assert.match(source('electron/main.cjs'), /createWindow\(playIntro\);/);

@@ -27,7 +27,12 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, acti
     return () => { const current = getOwner(); if (current !== owner || owner.isDestroyed() || contents.isDestroyed() || contents !== current.webContents || generation !== ownerGenerations.get(contents)) throw fail('MIRROR_OWNER'); };
   }
   function connection(context) {
-    const current = resolveRef(context.ticket.deviceId, { deviceRef: context.ref });
+    let current;
+    try { current = resolveRef(context.ticket.deviceId, { deviceRef: context.ref }); }
+    catch (error) {
+      if (error.code === 'DEVICE_CHANGED') throw fail('MIRROR_DEVICE_CHANGED');
+      throw error;
+    }
     if (current.status !== 'device' || current.generation !== context.ref.generation || current.targetKey !== context.ref.targetKey || current.transport !== context.ref.transport) throw fail('MIRROR_DEVICE_CHANGED');
     return current;
   }

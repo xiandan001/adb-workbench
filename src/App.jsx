@@ -747,6 +747,7 @@ function App() {
     };
   }, [setDevices]);
   const refreshDevicesManually = () => fetchDevices({ manual: true });
+  useEffect(() => window.electronAPI?.onAdbConnectionsRestored?.(() => { void fetchDevices(); }), [fetchDevices]);
 
   const previousDevicePageRef = useRef(activeTab);
   useEffect(() => {

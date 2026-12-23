@@ -59,7 +59,9 @@ function cleanupPendingUpdater() {
 // 检测版本升级并设置标志（渲染进程通过 IPC 主动查询）
 // 在 userData 目录中存储 last-version.txt，对比当前版本判断是否需要显示更新说明
 let pendingChangelog = { needsShow: false, version: null };
+let upgradeFrom = null;
 function checkVersionAndNotifyChangelog() {
+  upgradeFrom = null;
   try {
     const currentVersion = getAppVersion();
     const userDataPath = app.getPath('userData');
@@ -76,8 +78,9 @@ function checkVersionAndNotifyChangelog() {
     }
     // 更新存储的版本号
     fs.writeFileSync(versionFile, currentVersion, 'utf-8');
+    if (lastVersion && compareVersions(currentVersion, lastVersion) > 0) upgradeFrom = lastVersion;
     // Share this launch's version check without consuming the renderer's changelog.
-    return !lastVersion || compareVersions(currentVersion, lastVersion) > 0;
+    return !lastVersion || Boolean(upgradeFrom);
   } catch (err) {
     console.warn('[Version] 版本检测失败:', err.message);
     return false;
@@ -129,6 +132,7 @@ module.exports = {
   compareVersions,
   cleanupPendingUpdater,
   checkVersionAndNotifyChangelog,
+  getUpgradeSource: () => upgradeFrom,
   consumePendingChangelog,
   register,
 };

@@ -101,7 +101,7 @@ function harness() {
     startupSettings: cleanupModule('settings'), aiAnalyze: { resetAiState: () => {} }, aiWorkspace: cleanupModule('ai-workspace'), mcp: { closeMcpServer: () => {} },
     aiHandoff: cleanupModule('ai-handoff'), aiOutbound: cleanupModule('ai-outbound'), workbenchActivity: cleanupModule('activity'),
     reproduction: { cleanup: async () => calls.push('reproduction') },
-    performanceMonitor: cleanupModule('performance'), taskCenter: cleanupModule('tasks'), deviceGuard: cleanupModule('guard'), adb: { stopAllShellProcs: () => {} },
+    performanceMonitor: cleanupModule('performance'), taskCenter: cleanupModule('tasks'), deviceGuard: cleanupModule('guard'), adb: { stopAllShellProcs: () => {}, saveUpdateConnections: async () => {} },
   };
   vm.createContext(context);
   return { calls, windows, presentations, context, create: vm.runInContext(createSource, context), second: vm.runInContext(secondSource, context), cleanup: vm.runInContext(cleanupSource, context) };

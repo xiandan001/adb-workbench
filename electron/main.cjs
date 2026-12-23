@@ -357,6 +357,12 @@ app.whenReady().then(async () => {
 
   createWindow(playIntro);
   void require('./lib/device-discovery.cjs').warmDeviceDiscovery().catch(() => {});
+  if (app.isPackaged && !isDev) {
+    adb.startUpdateRecovery(app.getPath('userData'), version.getAppVersion(), version.getUpgradeSource(), () => {
+      const owner = ctx.getMainWindow();
+      if (owner && !owner.isDestroyed()) owner.webContents.send('adb:connections-restored');
+    });
+  }
   void firmware.warmup();
   void startupSettings.initialize();
   void mcp.initMcpServer().catch(error => console.error('[MCP] Server failed:', error));
@@ -403,6 +409,8 @@ function cleanupRuntimeResources() {
 
 async function cleanupBeforeQuit({ forUpdateInstall = false } = {}) {
   directFirmware?.cancelPending();
+  // Start before the device worker shuts down and before the installer stops adb.exe.
+  const connections = adb.saveUpdateConnections(forUpdateInstall);
   // Quit is confirmed: late animation callbacks must not reveal a closing app.
   startupPresentation?.dispose();
   startupPresentation = null;
@@ -418,7 +426,7 @@ async function cleanupBeforeQuit({ forUpdateInstall = false } = {}) {
   // Quit is already confirmed; keep other cleanup running even if a driver refuses to close.
   await serial.cleanup().catch(error => console.warn('[Serial] quit cleanup failed:', error.message));
   await ssh.cleanup().catch(() => console.warn('[SSH] quit cleanup failed'));
-  await Promise.all([aiCleanup,ideCleanup]);
+  await Promise.all([aiCleanup,ideCleanup,connections]);
   await require('./lib/harmony-media-window.cjs').shutdownAll().catch(() => console.warn('[HDC] media cleanup failed'));
   const applicationLogCleanup = applicationLog.cleanup().catch(() => {});
   const workerDrain = cleanupRuntimeResources();

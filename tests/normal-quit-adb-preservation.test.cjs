@@ -32,6 +32,7 @@ function fixture({ serialFailure = false, preparationFailure = false, workspaceD
     ctx: { getLogAnalyzerWindow: () => logWindow }, performanceMonitor: { cleanup: monitorDrain || remember('performance') },
     taskCenter: { cleanup: remember('tasks') }, deviceGuard: { cleanup: remember('device-guard') },
     adb: {
+      saveUpdateConnections(updating) { calls.push(updating ? 'save-before-update' : 'save-local-only'); },
       stopAllShellProcs() { calls.push('owned-shell'); owned.shell = false; },
       disconnect: () => forbidden.push('disconnect'), runAdb: args => forbidden.push(args),
     },
@@ -84,7 +85,7 @@ test('actual normal quit preserves the shared ADB server, USB/Wi-Fi transports a
   assert.deepEqual([...f.transports.values()], ['device', 'device', 'device']);
   assert.deepEqual(f.owned, { logCapture: false, shell: false });
   assert.deepEqual([...f.calls].sort(), ['startup', 'startup-settings', 'app-dialog', 'shutdown-record', 'feedback', 'ai-tools', 'reproduction', 'serial', 'ssh',
-    'application-log', 'ai-state', 'ai-workspace', 'ai-handoff', 'ai-outbound', 'activity', 'mcp', 'log-window', 'performance', 'tasks', 'device-guard', 'owned-shell', 'owned-hdc-media', 'owned-lab', 'owned-debug', 'owned-scheduler', 'flash-journal', 'cancel-pending-flash'].sort());
+    'application-log', 'ai-state', 'ai-workspace', 'ai-handoff', 'ai-outbound', 'activity', 'mcp', 'log-window', 'performance', 'tasks', 'device-guard', 'owned-shell', 'owned-hdc-media', 'owned-lab', 'owned-debug', 'owned-scheduler', 'flash-journal', 'cancel-pending-flash', 'save-local-only'].sort());
 });
 
 test('a failed owned serial cleanup does not fall back to killing the ADB server or skip the other owned cleanup', async () => {
@@ -96,6 +97,8 @@ test('a failed owned serial cleanup does not fall back to killing the ADB server
 
 test('acknowledged installation retains its separate awaited updater preparation path', async () => {
   const f = fixture(); await f.cleanup({ forUpdateInstall: true });
+  assert.equal(f.calls.filter(value => value === 'save-before-update').length, 1);
+  assert.ok(f.calls.indexOf('save-before-update') < f.calls.indexOf('owned-shell'));
   assert.deepEqual(f.forbidden, []); assert.equal(f.calls.filter(value => value === 'prepare-update').length, 1);
   assert.ok(f.calls.indexOf('prepare-update') > f.calls.indexOf('owned-shell')); assert.equal(f.owned.logCapture, false); assert.equal(f.owned.shell, false);
 });
