@@ -6,23 +6,20 @@ const {recordRound}=require('../electron/lib/flight-service.cjs');
 const {playback,buildPackage}=require('../electron/lib/unified-playback.cjs');
 const {registerEvidenceReview,getActiveEvidenceReview}=require('../electron/lib/evidence-review.cjs');
 const {exportArtifact}=require('../electron/lib/artifact-export.cjs');
-const {createSimulation}=require('../electron/lib/protocol-simulator.cjs');
 const {createSharedAiReview}=require('../electron/lib/shared-ai-review.cjs');
 const {fixture}=require('./helpers/mcp-scoped-fixture.cjs');
 const {evidenceIssues}=require('../electron/lib/comparable-baseline.mjs');
 const {decide}=require('../electron/lib/quality-trends.cjs');
 
-test('E03 offline: seeded ACK without final data on minute 31/round 37, frozen trace, ZIP, shared first log, one MCP read, no device operations',async t=>{
+test('E03 offline: archived ACK without final data on minute 31/round 37, frozen trace, ZIP, shared first log, one MCP read, no device operations',async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'e03-flight-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   let now=31*60000;
   const root=path.join(dir,'ring'),at=ms=>{now=31*60000+ms;};
   const ring=await createRing({root,clock:()=>now,wall:()=>1e12+now,owner:'fixture'});
-  const config={medium:'rs232',seed:903,model:'fixture'};
-  const run=fault=>createSimulation(config).run({commandId:'tcl-012',fault});
-  const first=run('ack-only');
-  assert.ok(first.ack);assert.equal(first.rx,null);assert.equal(first.status,'final-timeout');
-  assert.deepEqual(run('ack-only'),first);
+  // Legacy synthetic records must remain distinguishable from hardware evidence.
+  const first={simulated:true,commandId:'tcl-012',protocol:'tcl',status:'final-timeout',
+    tx:'AA0676001642',ack:'AB050ADF4E',rx:null,elapsedMs:5001};
   for(let i=-33;i<=15;i++){
     at(i*1000);
     ring.push({source:'metric',cpu:20});
@@ -72,7 +69,6 @@ test('E03 offline: seeded ACK without final data on minute 31/round 37, frozen t
   assert.ok(reply.missing.includes('final_rx'));
   assert.doesNotMatch(JSON.stringify(reply),/fixtureSECRET|[A-Za-z]:\\/);
   assert.equal(mcp.actions(),0);
-  assert.equal(run('normal').status,'pass');assert.equal(first.status,'final-timeout');
   const issuesAfter=evidenceIssues({simulated:true,stressSummary:{evidence:{version:1,rows:1,byTarget:[1],issues:[]}},comparisonContext:{version:1}});
   assert.ok(issuesAfter.some(value=>value.includes('模拟')));
   assert.equal(decide({success:1,actual:1,failed:0,cancelled:0,uncovered:0,issues:issuesAfter},

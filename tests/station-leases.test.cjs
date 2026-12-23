@@ -196,6 +196,28 @@ test('independent firmware coordinators cannot bypass the station write claim, e
   assert.equal(typeof second({id:'d',platform:'mtk'}),'function');
 });
 
+test('only the same unresolved local desktop firmware claim can be reconciled once', () => {
+  const {firmwareClaim}=require('../electron/lib/station-admission.cjs');
+  const q=create(), claim=firmwareClaim(q);
+  const finish=claim({id:'a',platform:'mtk'});
+  assert.equal(claim.pending(),null);
+  finish('failed',true);
+  const pending=claim.pending();
+  assert.equal(pending.platform,'MTK');
+  assert.equal(q.snapshot().jobs[0].status,'reconcile');
+  assert.equal(pending.release(),true);
+  assert.equal(claim.pending(),null);
+  claim({id:'b',platform:'rk'})('failed',true);
+  assert.equal(pending.release(),false);
+  assert.equal(q.snapshot().jobs.at(-1).status,'reconcile');
+  const state=q.snapshot();
+  for(const change of [{kind:'task'},{shared:true},{owner:'Other'},{targetGeneration:'c'},{resources:['flash:local','port:COM1']}]) {
+    const copy=structuredClone(state);
+    Object.assign(copy.jobs.at(-1),change);
+    assert.equal(firmwareClaim(create({initial:copy})).pending(),null);
+  }
+});
+
 test('loss of a shared lease halts future steps exactly once and cannot silently release the holder',()=>{
   const {createTaskAdmission}=require('../electron/lib/station-admission.cjs');
   const q=create(), stops=[], gate=createTaskAdmission(q,id=>stops.push(id));

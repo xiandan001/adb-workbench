@@ -43,6 +43,7 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
     const { progressStage, stagePercent, part, total, partPercent } = current;
     return { busy: active(), job: { id, platform, phase, percent, code, deadline, targetLabel, candidates: candidates.map(publicTarget),
       ...entry, ...preparing, ...cold, ...file, ...(current.autoPowerOn ? { autoPowerOn: true } : {}),
+      ...(current.platform === 'mtk' && phase === 'failed' && progressStage ? { mode: current.mode } : {}),
       ...(progressStage ? { progressStage, stagePercent, part, total, partPercent } : {}) } };
   };
   const expired = job => job.deadline !== undefined && now() >= job.deadline;
@@ -181,7 +182,8 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
       transition(job, 'waiting');
       await poll(job);
     } catch {
-      if (alive(job)) finish(job, 'failed', 'flash-preparation-failed');
+      if (alive(job)) finish(job, 'failed', ['authorizing', 'armed', 'writing'].includes(job.phase)
+        ? 'flash-completion-unconfirmed' : 'flash-preparation-failed');
     }
   }
 
@@ -319,6 +321,11 @@ function createFirmwareDirectFlow({ services, now = Date.now, waitMs = 300000, s
         'flash-mtk-auto-target-present', 'flash-rk-auto-target-unconfirmed', 'flash-platform-mismatch']);
       const nativeCodes = { 'mtk-uac-cancelled': 'flash-cancelled', 'mtk-target-mismatch': 'flash-plan-changed', 'mtk-mode-mismatch': 'flash-mode-mismatch',
         'mtk-tool-start-failed': 'flash-tool-unavailable', 'mtk-wait-expired': 'flash-wait-expired' };
+      // A failed transfer is not a live writer. Keep the fence if process exit is uncertain.
+      if (job.platform === 'mtk' && result?.processExited === true) {
+        nativeCodes['mtk-write-failed'] = 'flash-mtk-write-failed';
+        nativeCodes['mtk-receive-timeout'] = 'flash-mtk-receive-timeout';
+      }
       const code = safeCodes.has(result?.code) ? result.code :
         Object.hasOwn(nativeCodes, result?.code) ? nativeCodes[result.code] : 'flash-completion-unconfirmed';
       finish(job, code === 'flash-cancelled' || code === 'flash-wait-expired' ? 'cancelled' : 'failed', code);

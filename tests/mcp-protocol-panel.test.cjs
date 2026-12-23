@@ -39,7 +39,7 @@ test('ACK alone stays unverified and invalid inputs cannot touch a transport',()
   const read=()=>({sessionId:'fixture',rows:[{transaction:{id:4,status:'timeout',writeState:'written',protocol:'tcl'},tx:{id:1,hex:'AA01'},ack:{id:2,hex:'AB02'}}]});
   const dto=call(name,{medium:'rs232'},read).transactions[0];
   assert.equal(dto.status,'final-timeout');assert.equal(dto.rx,null);assert.equal(dto.recordIds.rx,null);
-  for(const args of [{medium:'rs232',hex:'FF'},{medium:'ip-control',transactionId:1},{medium:'rs232',limit:5000}]) {
+  for(const args of [{medium:'rs232',hex:'FF'},{medium:'ip-control',transactionId:1},{medium:'rs232',limit:5000},{medium:'rs232',source:'simulated'}]) {
     assert.equal(call(name,args,()=>assert.fail('invalid call')).ok,false);
   }
 });

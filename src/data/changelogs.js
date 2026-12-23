@@ -3,6 +3,28 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '6.1.0': {
+    title: 'v6.1.0',
+    date: '2026-12-23',
+    items: [
+      { type: 'feature', get text() { return tr('测试中心新增流程画布，支持拖动连线、框选、复制粘贴节点和整个循环，以及撤销和重做。'); } },
+      { type: 'feature', get text() { return tr('新增可视化循环节点，可按次数、时长或条件执行，支持 RS232 和 IP Control，可查看循环进度并定位失败步骤。'); } },
+      { type: 'feature', get text() { return tr('可直接在设备画面上录制点击、长按、直线和曲线滑动，并在任务中回放。'); } },
+      { type: 'feature', get text() { return tr('串口调试、串口终端和 IP Control 支持多会话切换、自动重连和定时发送。'); } },
+      { type: 'feature', get text() { return tr('可按 HEX、文本或命令查找收发记录，查看关联响应，并将支持的记录转为复测任务草稿。'); } },
+      { type: 'feature', get text() { return tr('性能监控可同步保留最近 15 分钟的设备日志，选择采样点即可查看附近的日志。'); } },
+      { type: 'feature', get text() { return tr('AI 工具支持收藏和排序供应商、快速切换本应用模型及低额度提醒。'); } },
+      { type: 'feature', get text() { return tr('可拖入项目目录自动识别项目信息，为不同项目单独配置启动工具和模型。'); } },
+      { type: 'feature', get text() { return tr('支持全文搜索本机会话，在支持的命令行工具中继续会话，按日期或模型查看用量并估算费用。'); } },
+      { type: 'improve', get text() { return tr('固件刷机支持清除当前选择、逐条移除或一键清空最近记录，不会删除本地固件文件。'); } },
+      { type: 'improve', get text() { return tr('MTK 刷机失败后可查看最后的分区进度；上次结果不明确时，可在刷机页核对后重新准备。'); } },
+      { type: 'improve', get text() { return tr('调整质量中心、任务库、运行记录、问题排查和 Perfetto 的布局。'); } },
+      { type: 'improve', get text() { return tr('移除串口调试和 IP Control 的设备模拟功能。'); } },
+      { type: 'improve', get text() { return tr('优化应用性能'); } },
+      { type: 'improve', get text() { return tr('优化用户体验'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '6.0.0': {
     title: 'v6.0.0',
     date: '2026-12-21',
@@ -25,7 +47,6 @@ const CHANGELOGS = {
       { type: 'improve', get text() { return tr('测试中心支持编排和复用步骤、管理工位队列、回放失败轮次，并查看质量趋势和待补测项。'); } },
       { type: 'feature', get text() { return tr('可对比多版固件的测试结果，查看疑似引入问题的版本区间和推荐复测的构建。'); } },
       { type: 'feature', get text() { return tr('局域网内可配对多台测试工位，批量派发任务、跟踪进度，并按授权共享画面和协作排障。'); } },
-      { type: 'feature', get text() { return tr('串口 / RS232 与 IP Control 支持在虚拟设备中模拟延迟、断连和异常回包。'); } },
       { type: 'feature', get text() { return tr('现场助手支持离线导入现场材料；团队可在授权后共享已验证的排障案例。'); } },
       { type: 'improve', get text() { return tr('固件刷机支持自动识别 RK、MTK 固件，按板卡推荐最近使用的文件。设备断电、未列入设备列表时也可准备上电刷机。'); } },
       { type: 'feature', get text() { return tr('可按台数连续刷机，换机后确认再上电；支持刷后检查启动、ADB 和系统版本，查看刷机历史与失败原因。'); } },

@@ -10,6 +10,8 @@ import PerformanceTrendChart from './PerformanceTrendChart';
 import PerformanceIncidentEvidence from './PerformanceIncidentEvidence';
 import { buildPerformanceTimeline } from '../shared/performanceChart';
 import { measuredFps, displayRefreshRate } from '../../electron/lib/performance-fps.mjs';
+import './DiagnosticWorkspace.css';
+import './PerformanceDashboard.css';
 
 const INTERVAL_OPTIONS = () => ([
   { value: 1000, label: tr("1 秒"), description: tr("高频采样") },
@@ -18,7 +20,7 @@ const INTERVAL_OPTIONS = () => ([
   { value: 10000, label: tr("10 秒"), description: tr("低负载") }
 ]);
 
-function PerformanceDashboard({ devices, theme, vipStatus, performancePath, showToast, onOpenMemberCenter, onRefreshVipStatus, activeDeviceId, onActiveDeviceChange }) {
+function PerformanceDashboard({ devices, deviceNames, theme, vipStatus, performancePath, showToast, onOpenMemberCenter, onRefreshVipStatus, activeDeviceId, onActiveDeviceChange }) {
   const locale = useLocale();
   const t = theme;
   const isDark = isDarkTheme(t);
@@ -44,6 +46,8 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   const [loading, setLoading] = useState(false);
   const [savingThresholds, setSavingThresholds] = useState(false);
   const [includeAiSummary, setIncludeAiSummary] = useState(true);
+  const [includeLogs, setIncludeLogs] = useState(true);
+  const [monitorLogs, setMonitorLogs] = useState(false);
   const [exportResult, setExportResult] = useState(null);
   const [reportResult, setReportResult] = useState(null);
   const lastExportPath = exportResult?.deviceId === selectedDeviceId ? exportResult.path : '';
@@ -65,17 +69,21 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   const selectedDeviceOnline = selectedDevice?.status === 'device';
   const deviceOptions = useMemo(() => {
     void locale;
-    const options = devices.map(device => ({
-      value: device.id,
-      label: device.name || device.id,
-      description: device.status === 'device' ? device.id : `${device.id} · ${device.status === 'unauthorized' ? tr("未授权") : tr("离线")}`,
-      disabled: device.status !== 'device',
-      icon: Smartphone
-    }));
+    const options = devices.map(device => {
+      const name = deviceNames?.[device.proof?.assetKey] || deviceNames?.[device.id] || device.model || device.name;
+      return {
+        value: device.id,
+        label: name || device.id,
+        selectedLabel: name && name !== device.id ? `${name} · ${device.id}` : device.id,
+        description: device.status === 'device' ? device.id : `${device.id} · ${device.status === 'unauthorized' ? tr("未授权") : tr("离线")}`,
+        disabled: device.status !== 'device',
+        icon: Smartphone
+      };
+    });
     if (selectedDeviceId && !devices.some(device => device.id === selectedDeviceId)) options.unshift({ value: selectedDeviceId, label: selectedDeviceId, description: tr("离线 · 保留所选设备，不自动切换"), disabled: true, icon: Smartphone });
     if (!selectedDeviceId) options.unshift({ value: '', label: tr("请选择设备"), description: tr("只操作明确选中的在线设备"), disabled: true, icon: Smartphone });
     return options;
-  }, [devices, selectedDeviceId, locale]);
+  }, [devices, deviceNames, selectedDeviceId, locale]);
   const intervalOptions = useMemo(() => { void locale; return INTERVAL_OPTIONS().map(option => ({
     ...option,
     disabled: loading,
@@ -128,6 +136,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
     setDataDeviceId(deviceId);
     const monitorRunning = res.monitor?.running === true;
     setRunning(monitorRunning);
+    setMonitorLogs(Boolean(res.monitor?.includeLogs));
     setSampleError(res.monitor?.sampleError || '');
     setHasMonitorSample(Boolean(res.monitor?.lastGoodAt));
     runningDeviceRef.current = monitorRunning ? deviceId : '';
@@ -313,12 +322,16 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
       const res = await window.electronAPI.perfStart({
         deviceId: targetDeviceId,
         intervalMs,
-        includeProcesses: hasVipAccess
+        includeProcesses: hasVipAccess,
+        includeLogs,
+        logBinding: includeLogs ? { id:targetDeviceId, generation:selectedDevice.generation, transportId:selectedDevice.transportId,
+          serverSession:selectedDevice.serverSession, targetKey:selectedDevice.targetKey } : undefined
       });
       if (deviceContextRef.current !== context || selectedDeviceIdRef.current !== targetDeviceId) return;
       if (res.ok) {
         flushSync(() => {
           setRunning(true);
+          setMonitorLogs(res.includeLogs === true);
           setSampleError(''); setHasMonitorSample(false);
           if (res.intervalMs) setIntervalMs(res.intervalMs);
         });
@@ -478,40 +491,61 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
     }
   };
 
-  const panelClass = isDark ? 'bg-slate-800/80 border-[#3E4145]' : 'bg-white border-slate-200';
-  const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
+  const panelClass = isDark ? 'bg-[#212121] border-[#3a3a3a]' : 'bg-white border-slate-200';
+  const muted = 'text-[var(--control-muted)]';
   const reportActive = reportTask?.deviceId === selectedDeviceId && reportTask.status === 'running';
   const exportButton = isVip ? 'wb-btn' : 'wb-btn text-amber-600! dark:text-amber-400!';
+  const folder = performancePath || tr("默认 %APPDATA%/adb-workbench/performance-monitor/");
+  const [showThresholds, setShowThresholds] = useState(false);
+  const latestPoint = snapshot?.warnings?.length ? chartPoints.find(point => point.timestamp === snapshot.timestamp) : null;
 
   return (
-    <div className="@container space-y-6">
-      <div className={`p-4 lg:p-5 rounded-xl border shadow-sm ${panelClass}`}>
-        <div className="space-y-4">
-          <div className="flex flex-col @min-[56rem]:flex-row @min-[56rem]:items-center gap-4">
-            <div className="flex items-start gap-3 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-                <Gauge size={20} />
-              </div>
-              <div className="min-w-0">
-                <h3 className={`text-lg font-semibold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("性能监控")}</h3>
-                <div className={`text-sm mt-1 truncate ${muted}`}>{selectedDevice?.name || selectedDeviceId || tr("未选择设备")}</div>
+    <div className="diagnostic-workspace perf-monitor" data-dark={isDark}>
+      <section className={`rounded-xl border ${panelClass}`}>
+        <header className="diagnostic-header">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--control-tint)] text-[var(--control-accent)]">
+              <Gauge size={22} />
+            </span>
+            <div>
+              <h3 className="text-base font-semibold">{tr("性能监控")}</h3>
+              <div className="perf-monitor-status" data-live={running}>
+                <span>{running ? tr("运行中") : tr("待开始")}</span>
+                {snapshot?.timestamp && <span>{tr("最近采样")} · {new Date(snapshot.timestamp).toLocaleTimeString(locale, { hour12:false })}</span>}
               </div>
             </div>
-            <div className="grid w-full min-w-0 gap-2 @min-[33rem]:grid-cols-[minmax(0,1fr)_9rem_auto] @min-[56rem]:max-w-[39rem]">
-              <CustomSelect
-                value={selectedDeviceId}
-                options={deviceOptions}
-                onChange={switchDevice}
-                isDark={isDark}
-                className="w-full"
-              />
-              <CustomSelect
-                value={intervalMs}
-                options={intervalOptions}
-                onChange={changeInterval}
-                isDark={isDark}
-                className="w-full"
-              />
+          </div>
+          <div className="wb-actions">
+            <button type="button" role="checkbox" aria-checked={includeAiSummary} className="perf-monitor-check"
+              onClick={() => setIncludeAiSummary(value => !value)}>
+              <span aria-hidden="true"><Check size={12} strokeWidth={3}/></span>{tr("报告包含 AI 分析")}
+            </button>
+            <button onClick={exportHistory} disabled={!selectedDeviceId || history.length === 0} className={exportButton}>
+              {isVip ? <Download size={15} /> : <Lock size={15} />}{tr("导出")}
+            </button>
+            <button onClick={exportReport} disabled={!selectedDeviceId || history.length === 0 || reportActive} className={exportButton}>
+              {isVip ? (reportActive ? <RefreshCw size={15} className="animate-spin" /> : <FileText size={15} />) : <Lock size={15} />}
+              {reportActive ? tr("生成中") : tr("报告")}
+            </button>
+            <button onClick={() => openPerformanceDir('')} className="wb-icon-btn" aria-label={tr("打开目录")}
+              title={tr("打开目录") + ' · ' + tr("保存目录：") + folder}><FolderOpen size={16} /></button>
+          </div>
+        </header>
+        <div className="diagnostic-setup">
+          <div className="perf-monitor-controls">
+            <div className="min-w-0">
+              <div className="mb-1.5 text-xs text-[var(--control-muted)]">{tr("目标设备")}</div>
+              <CustomSelect value={selectedDeviceId} options={deviceOptions} onChange={switchDevice}
+                isDark={isDark} ariaLabel={tr("目标设备")} className="w-full" />
+            </div>
+            <div className="min-w-0">
+              <div className="mb-1.5 text-xs text-[var(--control-muted)]">{tr("采样间隔")}</div>
+              <CustomSelect value={intervalMs} options={intervalOptions} onChange={changeInterval}
+                isDark={isDark} ariaLabel={tr("采样间隔")} className="w-full" />
+            </div>
+            <div className="perf-monitor-buttons">
+              <button onClick={takeSnapshot} disabled={!selectedDeviceOnline || loading} className="wb-btn">
+                <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />{tr("采样")}</button>
               {running ? (
                 <button onClick={stopMonitor} disabled={loading} className="wb-btn wb-danger">
                   {loading ? <RefreshCw size={16} className="animate-spin" /> : <Square size={16} />}{tr("停止")}</button>
@@ -521,33 +555,17 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
               )}
             </div>
           </div>
-
-          {selectedDeviceId && !selectedDeviceOnline && <div role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-500">{tr("所选设备 ")}{selectedDeviceId} {selectedDevice?.status === 'unauthorized' ? tr("未授权") : tr("已离线")}{tr("。保留当前设备和已有结果，不会自动切换到其他设备。")}</div>}
-          <div className={`rounded-lg border p-3 flex flex-wrap items-center gap-3 ${isDark ? 'bg-[#202124]/70 border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
-            <label className={`inline-flex items-center gap-2 w-fit rounded-lg border px-3 py-2 text-xs ${isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200'} ${muted}`}>
-              <input
-                type="checkbox"
-                checked={includeAiSummary}
-                onChange={(e) => setIncludeAiSummary(e.target.checked)}
-                className="h-4 w-4 accent-emerald-500"
-              />{tr("报告包含 AI 分析")}</label>
-            <div className={`min-w-0 flex-[1_1_12rem] truncate text-xs ${muted}`}>{tr("保存目录：")}{performancePath || tr("默认 %APPDATA%/adb-workbench/performance-monitor/")}</div>
-            <div className="wb-actions">
-              <button onClick={takeSnapshot} disabled={!selectedDeviceOnline || loading} className="wb-btn">
-                <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />{tr("采样")}</button>
-              <button onClick={exportHistory} disabled={!selectedDeviceId || history.length === 0} className={exportButton}>
-                {isVip ? <Download size={15} /> : <Lock size={15} />}{tr("导出")}</button>
-              <button onClick={exportReport} disabled={!selectedDeviceId || history.length === 0 || reportActive} className={exportButton}>
-                {isVip ? (reportActive ? <RefreshCw size={15} className="animate-spin" /> : <FileText size={15} />) : <Lock size={15} />}
-                {reportActive ? tr("生成中") : tr("报告")}
-              </button>
-              <button onClick={() => openPerformanceDir('')} className="wb-btn">
-                <FolderOpen size={15} />{tr("打开目录")}</button>
-            </div>
+          <div className="perf-log-option">
+            <button type="button" role="checkbox" aria-checked={running ? monitorLogs : includeLogs}
+              className="perf-monitor-check perf-log-toggle" disabled={running || loading}
+              onClick={() => setIncludeLogs(value => !value)}>
+              <span aria-hidden="true"><Check size={12} strokeWidth={3}/></span>{tr('同步保留附近日志')}
+            </button>
+            <span>{running && !monitorLogs ? tr('本次未同步日志；停止后可重新选择。') : tr('仅暂存于本机内存，最多 15 分钟，不随报告导出。')}</span>
           </div>
+          {selectedDeviceId && !selectedDeviceOnline && <div role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-500">{tr("所选设备 ")}{selectedDeviceId} {selectedDevice?.status === 'unauthorized' ? tr("未授权") : tr("已离线")}{tr("。保留当前设备和已有结果，不会自动切换到其他设备。")}</div>}
         </div>
-      </div>
-
+      </section>
       {!selectedDeviceId ? (
         <div className={`py-20 rounded-xl border border-dashed text-center ${isDark ? 'border-[#3E4145] text-[#80868B]' : 'border-slate-300 text-slate-400'}`}>
           <Smartphone size={44} className="mx-auto mb-3 opacity-50" />
@@ -559,24 +577,24 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
             {snapshot?.timestamp ? tr('上次成功采样：{0}', { 0: new Date(snapshot.timestamp).toLocaleTimeString(locale) }) : tr('尚无成功采样')}
             {' · '}{running ? tr('采样失败：{0}', { 0: sampleError }) : `${tr('性能监控已停止')}：${sampleError}`}
           </p>}
-          <div className="grid gap-4 @min-[26rem]:grid-cols-2 @min-[40rem]:grid-cols-3 @min-[76rem]:grid-cols-6">
-            <MetricCard icon={<Cpu size={20} />} label="CPU" value={formatPercent(snapshot?.cpu?.usage)} sub={running && hasMonitorSample && !sampleError ? tr("实时") : tr("最近采样")} color="emerald" theme={t} />
-            <MetricCard icon={<Activity size={20} />} label={tr("内存")} value={formatPercent(snapshot?.memory?.usage)} sub={formatKb(snapshot?.memory?.usedKb, snapshot?.memory?.totalKb)} color="sky" theme={t} />
-            <MetricCard icon={<Database size={20} />} label={tr("存储空间")} value={formatPercent(dataDisk?.usage)} sub={formatKb(dataDisk?.usedKb, dataDisk?.sizeKb)} color="amber" theme={t} />
-            <MetricCard icon={<Thermometer size={20} />}
+          <div className="perf-monitor-metrics">
+            <MetricCard icon={<Cpu size={16} />} label="CPU" value={formatPercent(snapshot?.cpu?.usage)} sub={running && hasMonitorSample && !sampleError ? tr("实时") : tr("最近采样")} color="emerald" />
+            <MetricCard icon={<Activity size={16} />} label={tr("内存")} value={formatPercent(snapshot?.memory?.usage)} sub={formatKb(snapshot?.memory?.usedKb, snapshot?.memory?.totalKb)} color="sky" />
+            <MetricCard icon={<Database size={16} />} label={tr("存储空间")} value={formatPercent(dataDisk?.usage)} sub={formatKb(dataDisk?.usedKb, dataDisk?.sizeKb)} color="amber" />
+            <MetricCard icon={<Thermometer size={16} />}
               label={batteryTemperature!=null?tr('电池温度'):thermalTemperature!=null?tr('热区温度'):tr('温度')}
               value={formatTemp(batteryTemperature??thermalTemperature)}
               sub={batteryTemperature!=null ? formatBatterySub(snapshot?.battery) : thermalTemperature!=null ?
                 [thermalName,formatBatterySub(snapshot?.battery)].filter(Boolean).join(' · ') : tr('温度缺测')}
-              color="red" theme={t} />
-            <MetricCard icon={<Gauge size={20} />} label={tr("前台 FPS")} value={formatFps(measuredFps(foregroundFps))} sub={formatForegroundFpsSub(foregroundFps)} color="violet" theme={t} />
-            <MetricCard icon={<Zap size={20} />} label={surfaceFps == null ? tr('屏幕刷新率') : tr("合成 FPS")}
+              color="red" />
+            <MetricCard icon={<Gauge size={16} />} label={tr("前台 FPS")} value={formatFps(measuredFps(foregroundFps))} sub={formatForegroundFpsSub(foregroundFps)} color="violet" />
+            <MetricCard icon={<Zap size={16} />} label={surfaceFps == null ? tr('屏幕刷新率') : tr("合成 FPS")}
               value={surfaceFps == null ? formatRefreshRate(refreshRate) : formatFps(surfaceFps)}
-              sub={formatSurfaceFpsSub(surfaceFlingerFps)} color="cyan" theme={t} />
+              sub={formatSurfaceFpsSub(surfaceFlingerFps)} color="cyan" />
           </div>
 
           {snapshot?.unavailable?.length > 0 && (
-            <div className={`p-4 rounded-xl border text-sm ${panelClass}`}>
+            <div className={`px-4 py-3 rounded-xl border text-xs ${panelClass}`}>
               {snapshot.unavailable.map(item => <div key={item.metric}>{item.reason}</div>)}
             </div>
           )}
@@ -586,15 +604,44 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
               <AlertTriangle size={18} className="mt-0.5" />
               <div className="flex flex-wrap gap-2 text-sm">
                 {snapshot.warnings.map(item => <button type="button" key={`${item.type}-${item.label}`}
-                  disabled={!chartPoints.some(point => point.timestamp === snapshot.timestamp)}
-                  onClick={() => selectIncident(chartPoints.find(point => point.timestamp === snapshot.timestamp))}
+                  disabled={!latestPoint}
+                  onClick={() => selectIncident(latestPoint)}
                   className="rounded border border-red-500/20 bg-red-500/10 px-2 py-1 hover:border-red-500/45 disabled:opacity-50">{item.label}</button>)}
               </div>
             </div>
           )}
 
+          <div className="perf-monitor-timeline" data-inspect={!!selectedIncident}>
+            <section className={`rounded-xl border min-w-0 ${panelClass}`}>
+              <header className="diagnostic-header">
+                <h3 className="flex items-center gap-2 text-sm font-semibold"><Activity size={17} className="text-[var(--control-accent)]" />{tr("异常时间线")}</h3>
+                <button type="button" className="wb-btn wb-compact" aria-expanded={showThresholds}
+                  onClick={() => setShowThresholds(open => !open)}>
+                  {!isVip && <Lock size={14} />}{tr("阈值设置")}<ChevronDown size={14} className={showThresholds ? 'rotate-180' : ''} />
+                </button>
+              </header>
+              {showThresholds && <div className="perf-monitor-thresholds">
+                <ThresholdInput label="CPU" value={thresholds.cpu} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, cpu: value }))} isDark={isDark} />
+                <ThresholdInput label={tr("内存")} value={thresholds.memory} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, memory: value }))} isDark={isDark} />
+                <ThresholdInput label={tr("电池温度")} value={thresholds.batteryTemp} suffix="°C" onChange={(value) => setThresholds(prev => ({ ...prev, batteryTemp: value }))} isDark={isDark} />
+                <ThresholdInput label={tr("存储空间")} value={thresholds.dataUsed} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, dataUsed: value }))} isDark={isDark} />
+                <button onClick={saveThresholds} disabled={savingThresholds} className="wb-btn wb-primary">
+                  {savingThresholds ? <RefreshCw size={16} className="animate-spin" /> : <Save size={16} />}{tr("保存阈值")}</button>
+              </div>}
+              <div className="perf-monitor-trend">
+                <PerformanceTrendChart key={selectedDeviceId} points={chartPoints} isDark={isDark}
+                  selectedTimestamp={selectedIncident?.point.timestamp} logTimes={selectedIncident?.logTimes}
+                  onSelectIncident={selectIncident} />
+              </div>
+            </section>
+            {selectedIncident && <PerformanceIncidentEvidence key={`${selectedIncident.deviceId}:${selectedIncident.point.timestamp}`}
+              incident={selectedIncident} deviceName={selectedDevice?.name} onClose={() => setIncident(null)}
+              monitoring={running && monitorLogs} latestTimestamp={snapshot?.timestamp}
+              onLogTimes={updateIncidentLogTimes} theme={t} panelClass={panelClass} />}
+          </div>
+
           {(lastExportPath || lastReportPath) && (
-            <div className={`p-4 rounded-xl border shadow-sm ${panelClass}`}>
+            <div className={`p-4 rounded-xl border ${panelClass}`}>
               <div className="flex flex-col gap-2 text-sm">
                 {lastExportPath && (
                   <PathRow label={tr("最近导出")} path={lastExportPath} isDark={isDark} onOpen={() => openPerformanceDir(lastExportPath)} />
@@ -612,44 +659,15 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
               </div>
             </div>
           )}
-
-          <div className="grid items-start gap-6 @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(250px,340px)]">
-            <div className={`min-w-0 rounded-xl border p-5 shadow-sm ${panelClass}`}>
-              <div className="flex items-center justify-between mb-4">
-                <h3 className={`text-base font-semibold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("异常时间线")}</h3>
-              </div>
-              <PerformanceTrendChart key={selectedDeviceId} points={chartPoints} isDark={isDark}
-                selectedTimestamp={selectedIncident?.point.timestamp} logTimes={selectedIncident?.logTimes}
-                onSelectIncident={selectIncident} />
-            </div>
-
-            {selectedIncident ? <PerformanceIncidentEvidence key={`${selectedIncident.deviceId}:${selectedIncident.point.timestamp}`}
-              incident={selectedIncident} deviceName={selectedDevice?.name} onClose={() => setIncident(null)}
-              onLogTimes={updateIncidentLogTimes} theme={t} panelClass={panelClass} /> : <div className={`p-5 rounded-xl border shadow-sm ${panelClass}`}>
-              <div className="flex items-center justify-between mb-4">
-                <h3 className={`text-base font-semibold ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{tr("阈值")}</h3>
-                {!isVip && <span className="text-xs text-amber-400 flex items-center gap-1"><Lock size={12} />{tr("会员")}</span>}
-              </div>
-              <div className="space-y-4">
-                <ThresholdInput label="CPU" value={thresholds.cpu} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, cpu: value }))} isDark={isDark} />
-                <ThresholdInput label={tr("内存")} value={thresholds.memory} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, memory: value }))} isDark={isDark} />
-                <ThresholdInput label={tr("电池温度")} value={thresholds.batteryTemp} suffix="°C" onChange={(value) => setThresholds(prev => ({ ...prev, batteryTemp: value }))} isDark={isDark} />
-                <ThresholdInput label={tr("存储空间")} value={thresholds.dataUsed} suffix="%" onChange={(value) => setThresholds(prev => ({ ...prev, dataUsed: value }))} isDark={isDark} />
-                <button onClick={saveThresholds} disabled={savingThresholds} className="wb-btn wb-primary w-full">
-                  {savingThresholds ? <RefreshCw size={16} className="animate-spin" /> : <Save size={16} />}{tr("保存阈值")}</button>
-              </div>
-            </div>}
-          </div>
-
-          <div className={`rounded-xl border shadow-sm overflow-hidden ${panelClass}`}>
-            <div className={`px-5 py-4 border-b flex items-center justify-between ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}>
-              <h3 className={`text-base font-semibold flex items-center gap-2 ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>
-                <Zap size={17} className="text-yellow-500" />{tr("进程占用")}</h3>
+          <div className={`perf-monitor-processes rounded-xl border overflow-hidden ${panelClass}`}>
+            <div className="diagnostic-header">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Cpu size={17} className="text-[var(--control-accent)]" />{tr("进程占用")}</h3>
               {!isVip && <button onClick={() => requireVip(tr("进程占用明细"))} className="text-xs text-amber-400 flex items-center gap-1"><Lock size={12} />{tr("会员")}</button>}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className={isDark ? 'bg-[#2D2F33] text-[#9AA0A6]' : 'bg-slate-50 text-slate-500'}>
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full table-fixed text-[13px]">
+                <thead className="sticky top-0 bg-[var(--control-field)] text-[var(--control-muted)]">
                   <tr>
                     <th className="text-left px-5 py-3 font-medium">PID</th>
                     <th className="text-left px-5 py-3 font-medium">{tr("进程")}</th>
@@ -665,7 +683,7 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
                   ) : snapshot.processes.map(proc => (
                     <tr key={`${proc.pid}-${proc.name}`} className={isDark ? 'text-[#E8EAED]' : 'text-slate-700'}>
                       <td className="px-5 py-3 font-mono text-xs">{proc.pid}</td>
-                      <td className="px-5 py-3 max-w-[520px] truncate">{proc.name}</td>
+                      <td className="px-5 py-3 truncate" title={proc.name}>{proc.name}</td>
                       <td className="px-5 py-3 text-right">{formatPercent(proc.cpu)}</td>
                       <td className="px-5 py-3 text-right">{formatPercent(proc.memory)}</td>
                     </tr>
@@ -680,25 +698,12 @@ function PerformanceDashboard({ devices, theme, vipStatus, performancePath, show
   );
 }
 
-function MetricCard({ icon, label, value, sub, color, theme }) {
-  useLocale();
-  const isDark = isDarkTheme(theme);
-  const colorClass = {
-    emerald: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
-    sky: 'text-sky-400 bg-sky-500/10 border-sky-500/20',
-    amber: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
-    red: 'text-red-400 bg-red-500/10 border-red-500/20',
-    violet: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
-    cyan: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20'
-  }[color];
+function MetricCard({ icon, label, value, sub, color }) {
   return (
-    <div className={`p-5 rounded-xl border shadow-sm ${isDark ? 'bg-slate-800/80 border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-      <div className="flex items-center justify-between">
-        <div className={`w-10 h-10 rounded-lg border flex items-center justify-center ${colorClass}`}>{icon}</div>
-        <span className={`text-xs ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{label}</span>
-      </div>
-      <div className={`text-3xl font-bold mt-4 ${isDark ? 'text-[#E8EAED]' : 'text-slate-800'}`}>{value}</div>
-      <div title={sub} className={`text-xs mt-1 truncate ${isDark ? 'text-[#9AA0A6]' : 'text-slate-500'}`}>{sub}</div>
+    <div className="perf-monitor-metric" data-color={color}>
+      <span>{icon}{label}</span>
+      <strong>{value}</strong>
+      <div title={sub} className="truncate text-xs text-[var(--control-muted)]">{sub}</div>
     </div>
   );
 }
@@ -718,7 +723,7 @@ function PathRow({ label, path, isDark, onOpen }) {
   );
 }
 
-function CustomSelect({ value, options, onChange, isDark, className = '' }) {
+function CustomSelect({ ariaLabel, value, options, onChange, isDark, className = '' }) {
   useLocale();
   const rootRef = useRef(null);
   const menuRef = useRef(null);
@@ -846,12 +851,14 @@ function CustomSelect({ value, options, onChange, isDark, className = '' }) {
         disabled={allDisabled}
         onClick={() => setOpen(prev => !prev)}
         className="wb-select-trigger"
+        aria-label={ariaLabel}
+        title={selected.selectedLabel || selected.label}
         aria-haspopup="listbox"
         aria-expanded={open}
       >
         <span className="flex items-center gap-2 min-w-0">
-          <SelectedIcon size={15} className="text-emerald-400 shrink-0" />
-          <span className="truncate">{selected.label}</span>
+          <SelectedIcon size={15} className="text-[var(--control-accent)] shrink-0" />
+          <span className="truncate">{selected.selectedLabel || selected.label}</span>
         </span>
         <ChevronDown size={15} className="transition-transform" />
       </button>
@@ -877,7 +884,7 @@ function ThresholdInput({ label, value, suffix, onChange, isDark }) {
         <span>{label}</span>
         <span>{value}{suffix}</span>
       </div>
-      <input type="range" min="1" max="100" value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-emerald-500" />
+      <input type="range" min="1" max="100" value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-[var(--control-solid)]" />
     </label>
   );
 }

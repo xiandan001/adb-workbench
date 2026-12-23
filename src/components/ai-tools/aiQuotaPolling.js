@@ -3,6 +3,13 @@ export const QUOTA_REFRESH_MS = 60000;
 const MAX_BACKOFF = 300000;
 const signature = result => result ? JSON.stringify([result.status, result.observedAt, result.retryAt, result.reason]) : '';
 
+export function quotaDisplay(metric, stale = false) {
+  const raw = quotaMetricRatio(metric);
+  const remaining = metric.remaining ?? (raw?.kind === 'used' ? Number((metric.total - metric.used).toFixed(6)) : null);
+  const ratio = raw?.kind === 'used' ? {kind:'remaining', value:100 - raw.value} : raw;
+  return { remaining, ratio, low:!stale && (remaining === 0 || (ratio != null && ratio.value <= 15)) };
+}
+
 export function quotaMetricRatio(metric) {
   if (!Number.isFinite(metric.total) || metric.total <= 0) return null;
   const kind = Number.isFinite(metric.remaining) ? 'remaining' : 'used'; const value = metric[kind];

@@ -91,7 +91,7 @@ export function mergeIpRead(previous, read, replace) {
     ? previous.transactions : ipTransactionSnapshot(retain ? previous.transactions : undefined, read.transactions, read.sessionId);
   const omitted = Boolean(read.dropped || read.omitted || (retain && previous.omitted) || incoming.length + prior.length > MAX_DISPLAY_ENTRIES);
   if (previous && entries === previous.entries && transactions === previous.transactions && previous.omitted === omitted &&
-    ['mode', 'sessionId', 'host', 'port', 'localPort', 'peerId', 'peerHost', 'peerPort', 'status', 'code', 'sending', 'nextAfter', 'historyRevision', 'recordEpoch', 'transactionRevision'].every(key => previous[key] === read[key])) return previous;
+    ['mode', 'sessionId', 'host', 'port', 'localPort', 'peerId', 'peerHost', 'peerPort', 'status', 'code', 'sending', 'autoReconnect', 'reconnecting', 'reconnectAttempt', 'nextAfter', 'historyRevision', 'recordEpoch', 'transactionRevision'].every(key => previous[key] === read[key])) return previous;
   return { ...read, entries, transactions, omitted };
 }
 

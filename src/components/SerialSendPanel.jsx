@@ -3,6 +3,8 @@ import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, use
 import { Calculator, ChevronDown, Clock, Code2, Pencil, Plus, Send, Star, Trash2, X } from 'lucide-react';
 import SelectMenu from './SelectMenu';
 import TclFrameDialog from './TclFrameDialog.jsx';
+import SerialFavorites from './SerialFavorites.jsx';
+import TimedSend from './TimedSend.jsx';
 import { encodeMessage } from '../shared/serialSettings';
 import { formatHex } from '../shared/serialFormat';
 import { fillProtocolDraft } from '../shared/rs232ProtocolDraft.js';
@@ -15,12 +17,13 @@ const compactHex = value => value.replace(/\s+/gu, '').toLowerCase();
 const commandPreview = item => item.mode === 'hex' ? formatHex(item.content.replace(/\s+/gu, '').slice(0, 80)) : item.content.slice(0, 120);
 const lineEndingBytes = { lf: '0A', cr: '0D', crlf: '0D 0A' };
 
-export default function SerialSendPanel({ theme, isDark, preferences, onPreferences, draft, onDraft, commandsOpen, onCommandsOpen, connected, sending, busy, onSend, history, showToast, desk = false, active = true, replySamples = [], memoryScope = { workspace: 'rs232', schemeId: '' } }) {
+export default function SerialSendPanel({ theme, isDark, preferences, onPreferences, draft, onDraft, commandsOpen, onCommandsOpen, connected, sessionKey, targetLabel, sending, busy, onSend, history, showToast, desk = false, active = true, replySamples = [], memoryScope = { workspace: 'rs232', schemeId: '' } }) {
   const locale = useLocale();
   const id = useId();
   const [favoriteName, setFavoriteName] = useState('');
   const [editingId, setEditingId] = useState('');
   const [favoriteError, setFavoriteError] = useState('');
+  const [timedOpen, setTimedOpen] = useState(false), [repeating, setRepeating] = useState(false);
   const [composer, setComposer] = useState('');
   if (!active && composer) setComposer('');
   const [protocolFilling, setProtocolFilling] = useState(false);
@@ -44,7 +47,8 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
   }, [message, locale]);
   const field = 'wb-field w-full';
   const button = 'wb-btn wb-compact';
-  const locked = !active || sending || busy || protocolFilling;
+  const locked = !active || sending || busy || protocolFilling || repeating;
+  const wireHex = useMemo(() => timedOpen && validation.data ? bytesHex(validation.data) : '', [timedOpen, validation]);
   const sendDisabled = !connected || locked || Boolean(validation.error);
   const appendedEnding = mode !== 'hex' && validation.preview ? lineEndingBytes[lineEnding] : '';
   const showChangedBytes = Boolean(tclCompletion && validation.preview || appendedEnding);
@@ -66,7 +70,7 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
     setFeedback(previous => previous.active ? { ...previous, active: false } : previous);
   };
   const fill = item => {
-    if (protocolFillRef.current) return false;
+    if (protocolFillRef.current || repeating) return false;
     protocolOrigin.current = null;
     dismissFeedback();
     onDraft(item.content);
@@ -79,7 +83,6 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
     setEditingId('');
     setFavoriteName('');
     setFeedback(previous => ({ sequence: previous.sequence + 1, active: true, kind, key, source }));
-    showToast?.(tr("已填入发送区，尚未发送"));
     feedbackTimer.current = setTimeout(() => setFeedback(previous => ({ ...previous, active: false })), 3000);
   };
   const saveFavorite = async () => {
@@ -95,13 +98,16 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
     if (protocolOrigin.current && compactHex(value) !== protocolOrigin.current.hex) protocolOrigin.current = null;
     dismissFeedback(); onDraft(value);
   };
-  const submit = () => {
-    if (sendDisabled || protocolFillRef.current) return;
+  const getMessage = () => {
+    dismissFeedback();
     const origin = protocolOrigin.current;
     const matches = origin && mode === 'hex' && memoryScope.workspace === 'rs232'
       && validation.bytes * 2 === origin.hex.length && bytesHex(validation.data) === origin.hex;
-    dismissFeedback();
-    onSend(matches ? { ...message, ...origin.checkMetadata } : message);
+    return matches ? { ...message, ...origin.checkMetadata } : message;
+  };
+  const submit = () => {
+    if (sendDisabled || protocolFillRef.current) return;
+    onSend(getMessage());
   };
   const useProtocol = async (frame, name, builtinId, customReplyCheck) => {
     if (locked || protocolFillRef.current || !aliveRef.current) return false;
@@ -115,13 +121,12 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
         ? { checkMetadata, hex: compactHex(frame.hex) } : null;
       dismissFeedback(); setEditingId(''); setFavoriteName(''); setFavoriteError(''); setComposer('');
       setFeedback(previous => ({ sequence: previous.sequence + 1, active: true, kind: 'protocol', key: '', source: tr('协议命令：{0}', { 0: name }) }));
-      showToast?.(tr('已填入发送区，尚未发送'));
       feedbackTimer.current = setTimeout(() => setFeedback(previous => ({ ...previous, active: false })), 3000);
       return true;
     } finally { if (protocolEpochRef.current === epoch) { protocolFillRef.current = false; if (aliveRef.current) setProtocolFilling(false); } }
   };
 
-  return <div data-serial-send-card className="min-w-0 space-y-3 rounded-xl border border-slate-400/20 p-3">
+  return <div data-serial-send-card className="serial-composer">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-semibold">{tr('发送数据')}</h3>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -129,7 +134,10 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
         {mode !== 'hex' && <><label className="sr-only" htmlFor={`${id}-ending`}>{tr('发送换行符')}</label><SelectMenu id={`${id}-ending`} isDark={isDark} compact value={lineEnding} disabled={locked} onChange={value => { if (!protocolFillRef.current) onPreferences({ lineEnding: value }); }} options={[{ value: 'none', label: tr('不追加换行') }, { value: 'lf', label: tr('追加 LF') }, { value: 'cr', label: tr('追加 CR') }, { value: 'crlf', label: tr('追加 CRLF') }]} className="w-32 max-w-full" /></>}
       </div>
     </div>
-    <textarea ref={textareaRef} disabled={protocolFilling} aria-label={tr('串口发送内容')} aria-describedby={description} data-command-feedback-sequence={feedback.sequence} data-command-highlighted={feedback.active ? 'true' : 'false'} value={draft} rows={4} maxLength={1048576} spellCheck={false} onChange={event => changeInput(event.target.value)} onKeyDown={event => { if (event.ctrlKey && event.key === 'Enter' && !event.isComposing && !event.nativeEvent?.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); } }} placeholder={mode === 'hex' ? tr('例如：AA 06 10 01 A7 EF（只发送这些字节）') : mode === 'ascii' ? tr('例如：AT（仅接受 7-bit ASCII 字符）') : tr('输入发送内容；Enter 换行，Ctrl+Enter 发送')} className={`${field} min-w-0 resize-y font-mono text-xs ${feedback.active ? 'ring-2 ring-emerald-400' : ''}`} />
+    <SerialFavorites items={favorites} active={active} disabled={locked}
+      canAdd={!commandsOpen && !validation.error && favorites.length < 30} onAdd={() => { setTimedOpen(false); onCommandsOpen(true); }}
+      onFill={item => selectCommand(item, 'favorite', item.id, tr("常用命令：{0}", { 0: item.name }))} />
+    <textarea ref={textareaRef} disabled={protocolFilling || repeating} aria-label={tr('串口发送内容')} aria-describedby={description} data-command-feedback-sequence={feedback.sequence} data-command-highlighted={feedback.active ? 'true' : 'false'} value={draft} rows={4} maxLength={1048576} spellCheck={false} onChange={event => changeInput(event.target.value)} onKeyDown={event => { if (event.ctrlKey && event.key === 'Enter' && !event.isComposing && !event.nativeEvent?.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); } }} placeholder={mode === 'hex' ? tr('例如：AA 06 10 01 A7 EF（只发送这些字节）') : mode === 'ascii' ? tr('例如：AT（仅接受 7-bit ASCII 字符）') : tr('输入发送内容；Enter 换行，Ctrl+Enter 发送')} className={`${field} min-w-0 resize-y font-mono text-xs ${feedback.active ? 'ring-2 ring-emerald-400' : ''}`} />
     <p id={`${id}-feedback`} role="status" aria-label={tr("命令回填反馈")} aria-live="polite" aria-atomic="true" data-command-feedback-sequence={feedback.sequence} data-command-feedback-active={feedback.active ? 'true' : 'false'} className={feedback.active ? `rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs ${isDark ? 'text-emerald-300' : 'text-emerald-700'}` : 'sr-only'}>{feedback.active && <span key={feedback.sequence}>{tr("已填入发送区，尚未发送 · {0}", { 0: feedback.source })}</span>}</p>
     <div className={`relative flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1 text-xs ${theme.textMuted}`}>
       <span>{draft && validation.error ? <span role="alert" className="text-amber-500">{tr(validation.error)}</span> : tr('待发送 {0} B · 单次最多 64 KiB', { 0: validation.bytes.toLocaleString(getLocale()) })}</span>
@@ -149,13 +157,18 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
       </details>
     </div>
     <p className={`text-xs ${theme.textMuted}`}>{!connected ? tr('请先连接串口，再发送数据。') : tr('写入成功不代表设备已执行或回应。')}</p>
-    <div className="wb-actions">
+    <div className="serial-composer-tools">
       <button type="button" disabled={locked} onClick={() => { if (!protocolFillRef.current) setComposer('protocol'); }} className={button}><Code2 size={15} />{tr('RS232 协议面板')}</button>
       {memoryScope.workspace === 'rs232' && <button type="button" disabled={locked} onClick={() => { if (!protocolFillRef.current) setComposer('tcl'); }} className={button}><Calculator size={15} />{tr('TCL 报文生成器')}</button>}
     </div>
+    {timedOpen && <TimedSend active={active} connected={connected} sessionKey={sessionKey} targetLabel={targetLabel}
+      disabled={sending || busy || protocolFilling || Boolean(validation.error)} wireHex={wireHex}
+      getMessage={getMessage} onSend={onSend} onRunningChange={setRepeating} />}
     <div data-serial-send-actions className="wb-actions justify-between border-t border-slate-400/15 pt-2.5">
-      <button type="button" aria-expanded={commandsOpen} aria-controls={commandsOpen ? `${id}-commands` : undefined} onClick={() => onCommandsOpen(!commandsOpen)} className={button}><Star size={14} />{tr('命令工具')}<ChevronDown size={13} className={commandsOpen ? 'rotate-180' : ''} /></button>
-      <button type="button" disabled={sendDisabled} onClick={submit} className="wb-btn wb-primary ml-auto"><Send size={14} />{sending ? tr("写入中…") : tr("发送")}<span className="hidden text-[10px] opacity-75 sm:inline">Ctrl+Enter</span></button>
+      <button type="button" disabled={repeating} aria-expanded={commandsOpen} aria-controls={commandsOpen ? `${id}-commands` : undefined} onClick={() => { setTimedOpen(false); onCommandsOpen(!commandsOpen); }} className={button}><Star size={14} />{tr('命令工具')}<ChevronDown size={13} className={commandsOpen ? 'rotate-180' : ''} /></button>
+      <button type="button" className={button} disabled={repeating || protocolFilling} aria-expanded={timedOpen}
+        onClick={() => { onCommandsOpen(false); setTimedOpen(!timedOpen); }}>{tr('定时发送')}</button>
+      <button type="button" disabled={sendDisabled} onClick={submit} className={timedOpen ? 'wb-btn ml-auto' : 'wb-btn wb-primary ml-auto'}><Send size={14} />{sending ? tr("写入中…") : tr("发送")}<span className="hidden text-[10px] opacity-75 sm:inline">Ctrl+Enter</span></button>
     </div>
     {validation.preview && (showChangedBytes ? <div aria-label={tr('实际发送字节预览')} className={`rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs ${theme.textMuted}`}>
       <p id={`${id}-change`} role="status" className={`mb-1 break-words font-medium ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>{tclCompletion ? tr('已自动补齐 TCL CRC：{0}', { 0: tclCompletion.crc }) : tr('已追加换行符：{0}', { 0: `${lineEnding.toUpperCase()} (${appendedEnding})` })}</p>
@@ -165,7 +178,7 @@ export default function SerialSendPanel({ theme, isDark, preferences, onPreferen
     </details>)}
     {commandsOpen && <div id={`${id}-commands`} className="space-y-3 rounded-lg border border-slate-400/20 p-3">
       <p className={`text-xs ${theme.textMuted}`}>{tr("点击仅回填编辑区，不会发送。常用命令可随数据导出迁移；历史仅保存在本机。")}</p>
-      <div className="wb-actions"><input aria-label={tr("常用命令名称")} value={favoriteName} maxLength={80} onChange={event => setFavoriteName(event.target.value)} placeholder={editingId ? tr("编辑常用命令名称") : tr("给当前发送内容起个名字")} className={`${field} wb-compact min-w-0 flex-1 basis-48`} /><button type="button" onClick={saveFavorite} disabled={!draft || Boolean(validation.error) || (!editingId && favorites.length >= 30)} className={button}><Plus size={13} />{editingId ? tr("保存修改") : tr("保存常用命令")}</button>{editingId && <button type="button" onClick={() => { setEditingId(''); setFavoriteName(''); setFavoriteError(''); }} className={button}><X size={13} />{tr("取消编辑")}</button>}</div>
+      <div className="wb-actions"><input autoFocus aria-label={tr("常用命令名称")} value={favoriteName} maxLength={80} onChange={event => setFavoriteName(event.target.value)} placeholder={editingId ? tr("编辑常用命令名称") : tr("给当前发送内容起个名字")} className={`${field} wb-compact min-w-0 flex-1 basis-48`} /><button type="button" onClick={saveFavorite} disabled={!draft || Boolean(validation.error) || (!editingId && favorites.length >= 30)} className={button}><Plus size={13} />{editingId ? tr("保存修改") : tr("保存常用命令")}</button>{editingId && <button type="button" onClick={() => { setEditingId(''); setFavoriteName(''); setFavoriteError(''); }} className={button}><X size={13} />{tr("取消编辑")}</button>}</div>
       {favoriteError && <p role="alert" className="text-xs text-amber-500">{tr(favoriteError)}</p>}
       <div className={desk ? 'grid gap-3' : 'grid gap-3 lg:grid-cols-2'}>
         <div className="min-w-0"><h4 className={`mb-2 text-xs ${theme.textMuted}`}>{tr("常用命令（{0}/30）", { 0: favorites.length })}</h4><div className="max-h-40 overflow-auto space-y-1">{favorites.length ? favorites.map(item => <div key={item.id} className="flex items-center gap-1 rounded-lg bg-slate-400/10 p-1"><button type="button" data-serial-favorite-id={item.id} data-command-selected={feedback.active && feedback.kind === 'favorite' && feedback.key === item.id ? 'true' : 'false'} onClick={() => selectCommand(item, 'favorite', item.id, tr("常用命令：{0}", { 0: item.name }))} className={`min-w-0 flex-1 rounded-md px-2 py-1 text-left ${feedback.active && feedback.kind === 'favorite' && feedback.key === item.id ? 'bg-emerald-500/15 ring-1 ring-emerald-500/60' : ''}`} title={tr("{0} · {1} · 仅回填", { 0: item.name, 1: item.mode.toUpperCase() })}><span className="block truncate text-xs">{item.name}</span><span className={`block truncate font-mono text-[11px] ${theme.textMuted}`}>{item.mode.toUpperCase()} · {commandPreview(item)}</span></button><button type="button" aria-label={tr("编辑常用命令 {0}", { 0: item.name })} onClick={() => { if (fill(item)) { setEditingId(item.id); setFavoriteName(item.name); } }} className="wb-icon-btn wb-compact wb-ghost"><Pencil size={13} /></button><button type="button" aria-label={tr("删除常用命令 {0}", { 0: item.name })} onClick={async () => { if (await onPreferences({ favorites: favorites.filter(previous => previous.id !== item.id) }) && editingId === item.id) { setEditingId(''); setFavoriteName(''); } }} className="wb-icon-btn wb-compact wb-danger"><Trash2 size={13} /></button></div>) : <p className={`py-2 text-xs ${theme.textMuted}`}>{tr("暂无常用命令")}</p>}</div></div>

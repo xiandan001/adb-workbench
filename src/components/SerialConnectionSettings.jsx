@@ -6,12 +6,12 @@ import SelectMenu from './SelectMenu';
 const BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 const STATUS_TEXT = () => ({ disconnected: tr("未连接"), connecting: tr("连接中…"), connected: tr("已连接"), disconnecting: tr("断开中…"), error: tr("连接错误") });
 
-export default function SerialConnectionSettings({ theme, isDark, ports, selectedPath, onSelectPath, config, onConfig, status, activePath, pending, connectingRequest, cancelling, refreshing, onRefresh, onConnect, onDisconnect, advanced, onAdvanced, schemeControls, connectionActions, initializing = false, unsaved = false, occupied = false }) {
+export default function SerialConnectionSettings({ theme, isDark, ports, selectedPath, onSelectPath, config, onConfig, status, activePath, pending, connectingRequest, cancelling, refreshing, onRefresh, onConnect, onDisconnect, advanced, onAdvanced, schemeControls, connectionActions, driver, reconnect, initializing = false, unsaved = false, occupied = false }) {
   useLocale();
   const id = useId();
   const [customBaud, setCustomBaud] = useState(!BAUD_RATES.includes(config.baudRate));
   const [customValue, setCustomValue] = useState(String(config.baudRate));
-  const locked = ['connecting', 'connected', 'disconnecting'].includes(status) || pending;
+  const locked = reconnect?.pending || ['connecting', 'connected', 'disconnecting'].includes(status) || pending;
   const connected = status === 'connected';
   const connecting = status === 'connecting' || connectingRequest;
   const disconnecting = status === 'disconnecting' || cancelling;
@@ -20,36 +20,39 @@ export default function SerialConnectionSettings({ theme, isDark, ports, selecte
   const options = ports.map(port => ({ value: port.path, label: `${port.path}${port.friendlyName || port.manufacturer ? ` · ${port.friendlyName || port.manufacturer}` : ''}` }));
   if (selectedPath && !options.some(option => option.value === selectedPath)) options.unshift({ value: selectedPath, label: tr("{0} · 当前未发现", { 0: selectedPath }), disabled: true });
   const customValid = /^\d+$/.test(customValue) && Number(customValue) >= 1 && Number(customValue) <= 4000000;
-  const connectDisabled = connecting ? disconnecting : busy || (!connected && (occupied || !ports.some(port => port.path === selectedPath) || (customBaud && !customValid)));
+  const connectDisabled = reconnect?.pending ? disconnecting : connecting ? disconnecting : busy || (!connected && (occupied || !ports.some(port => port.path === selectedPath) || (customBaud && !customValid)));
   const statusLabel = initializing ? tr('正在读取状态…') : connecting ? tr('连接中…') : disconnecting ? tr('断开中…') : STATUS_TEXT()[status] || tr('未连接');
   const setFraming = (key, value) => onConfig({ ...config, [key]: value });
   const setting = (key, label, values) => <div className="min-w-0 space-y-1 text-xs"><label htmlFor={`${id}-${key}`}>{label}</label><SelectMenu id={`${id}-${key}`} isDark={isDark} disabled={locked} value={config[key]} onChange={value => setFraming(key, value)} options={values} /></div>;
 
   return <div data-serial-connection className="min-w-0 space-y-2.5">
-    <div className="flex min-w-0 flex-wrap items-end gap-2">
+    <div className="serial-port-line flex min-w-0 flex-wrap items-end gap-2">
       <div className="flex min-w-0 flex-1 basis-56 items-end gap-2">
         <div className="min-w-0 flex-1 space-y-1 text-xs"><label htmlFor={`${id}-port`}>{tr("串口")}</label><SelectMenu id={`${id}-port`} isDark={isDark} value={selectedPath} onChange={onSelectPath} disabled={locked} options={options} placeholder={tr("请选择串口")} emptyText={tr("未发现串口，请连接串口线并检查驱动")} /></div>
         <button type="button" aria-label={tr("刷新串口列表")} title={tr("刷新串口列表")} disabled={refreshing} onClick={onRefresh} className="wb-icon-btn"><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /></button>
       </div>
       <div className="w-32 space-y-1 text-xs"><label htmlFor={`${id}-baud`}>{tr("波特率")}</label><SelectMenu id={`${id}-baud`} isDark={isDark} disabled={locked} value={customBaud ? 'custom' : config.baudRate} options={[...BAUD_RATES.map(rate => ({ value: rate, label: String(rate) })), { value: 'custom', label: tr("自定义") }]} onChange={value => { setCustomBaud(value === 'custom'); if (value !== 'custom') setFraming('baudRate', value); else setCustomValue(String(config.baudRate)); }} /></div>
       {customBaud && <label className="w-32 space-y-1 text-xs">{tr("自定义波特率")}<input aria-label={tr("自定义波特率")} type="number" min="1" max="4000000" step="1" disabled={locked} value={customValue} onChange={event => { const value = event.target.value; setCustomValue(value); if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 4000000) setFraming('baudRate', Number(value)); }} className={field} /></label>}
-      <button type="button" onClick={connected || connecting || disconnecting ? onDisconnect : onConnect} disabled={connectDisabled}
+      <button type="button" onClick={reconnect?.pending || connected || connecting || disconnecting ? onDisconnect : onConnect} disabled={connectDisabled}
         className={connected || connecting || disconnecting ? 'wb-btn' : 'wb-btn wb-primary'}>
         {disconnecting || (!connecting && pending) ? <Loader2 size={15} className="animate-spin" /> : connected || connecting ? <Unplug size={15} /> : <Plug size={15} />}
-        {disconnecting ? tr("断开中…") : connecting ? tr("取消连接") : connected ? tr("断开串口") : tr("连接串口")}
+        {disconnecting ? tr("断开中…") : reconnect?.pending ? tr("停止重连") : connecting ? tr("取消连接") : connected ? tr("断开串口") : tr("连接串口")}
       </button>
-      {status === 'error' && <button type="button" disabled={Boolean(pending)} onClick={onDisconnect} className="wb-btn"><Unplug size={14} />{tr("重试释放端口")}</button>}
+      {reconnect && <button type="button" role="switch" className="serial-retry" aria-checked={reconnect.enabled}
+        title={tr('仅在意外断开时重试，不会重新发送数据')} disabled={locked || initializing} onClick={reconnect.toggle}>{tr('自动重连')}</button>}
+      {!reconnect?.pending && status === 'error' && <button type="button" disabled={Boolean(pending)} onClick={onDisconnect} className="wb-btn"><Unplug size={14} />{tr("重试释放端口")}</button>}
     </div>
     <div className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 text-xs ${theme.textMuted}`}>
       <span role="status" className="mr-auto inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 break-words"
         title={connected ? tr(" · 修改参数前请先断开") : tr(" · 仅点击连接后打开端口")}>
         <span className={`inline-flex items-center gap-1.5 rounded-md bg-slate-400/10 px-2 py-1 font-medium ${connected && !disconnecting ? (isDark ? 'text-emerald-300' : 'text-emerald-800') : ''}`}>
-          {connecting && !disconnecting && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}{statusLabel}
+          {connecting && !disconnecting && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}{reconnect?.pending ? tr('重连中 {0}/5', {0:reconnect.attempt}) : statusLabel}
         </span>
         {connected && activePath ? <span>{activePath}</span> : !busy && !initializing && status === 'disconnected' && <span>{tr("发现 {0} 个串口", { 0: ports.length })}</span>}
         {unsaved && <span>{tr(" · 有未保存记录")}</span>}
       </span>
       {connectionActions}
+      {driver}
       <button type="button" aria-expanded={advanced} aria-controls={`${id}-advanced`} onClick={() => onAdvanced(!advanced)}
         className="wb-btn wb-compact"><SlidersHorizontal size={13} aria-hidden="true" />{tr("高级连接参数")}<ChevronDown size={12} className={advanced ? 'rotate-180' : ''} aria-hidden="true" /></button>
       {schemeControls}

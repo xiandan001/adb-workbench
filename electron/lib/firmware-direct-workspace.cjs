@@ -202,6 +202,7 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
   let defaultBackend;
   let batch;
   let configuringTool = false;
+  let reconciling = false;
   const selections = new Map();
   const validations = new Map();
   const sessionReviews = new Map();
@@ -1007,7 +1008,22 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     }
     return { ok: true, savedTarget: { label: enrolled.board, ...(port ? { port: port.port } : {}) } };
   });
+  async function reviewPreviousFlash(pending, current) {
+    if (await toolsIdle() !== true) return fail('flash-vendor-busy');
+    if (!current()) return fail('flash-plan-changed');
+    const answer = await ask({
+      type: 'warning', title: tr('上次刷机结果待核对'),
+      message: tr('上次 {0} 刷机可能未完成。确认原操作已结束后，才能释放本机刷机通道。', { 0: pending.platform }),
+      detail: tr('这会将上次任务标记为失败并重新准备，不代表设备已刷写成功。'),
+      checkboxLabel: tr('我已确认上次刷机已结束，厂商工具已退出'),
+      buttons: [tr('取消'), tr('释放并重新准备')], defaultId: 0, cancelId: 0,
+    });
+    if (answer?.response !== 1 || answer.checkboxChecked !== true) return fail('flash-reconcile-required');
+    if (await toolsIdle() !== true) return fail('flash-vendor-busy');
+    if (!current() || !pending.release()) return fail('flash-plan-changed');
+  }
   handle('arm', async (platform, payload, frame, owner, button) => {
+    if (reconciling) return fail('flash-busy');
     const modes = enabledModes(platform);
     if (!modes.length) return fail('flash-profile-unverified');
     const saved = selections.get(platform);
@@ -1046,6 +1062,17 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
       } else next = startBatch(platform, saved.id, mode, batchSize, review);
     }
     if (batch && next !== batch && ['preparing', 'ready'].includes(batch.snapshot().phase)) return fail('flash-busy');
+    const pending = autoPowerOn && review && options.claimStation?.pending?.();
+    if (pending) {
+      const current = () => !flow.active() && !acceptance.busy() && !configuringTool && canStart() &&
+        sessionReviewForArm(platform, saved.id, mode, frame, owner) === review && !reviewRequests.has(platform);
+      if (!current()) return fail('flash-busy');
+      reconciling = true;
+      try {
+        const blocked = await reviewPreviousFlash(pending, current);
+        if (blocked) return blocked;
+      } finally { reconciling = false; }
+    }
     const result = await flow.arm({ platform, firmwareId: saved.id, filePath: saved.filePath, mode, targetHint: payload.targetHint || '',
       fileName: path.win32.basename(saved.filePath), batch: next,
       ...(localBoard && { localBoard }),
@@ -1077,8 +1104,17 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
       selections.set(platform, { id, filePath, frame });
       return id;
     },
-    forgetFile(platform, frame) {
+    canClearFile() {
+      return !flow.active() && !acceptance.busy() && !configuringTool &&
+        !['preparing', 'ready', 'running'].includes(batch?.snapshot().phase);
+    },
+    selectedFile(platform, frame) {
+      const saved = selections.get(platform);
+      return saved && saved.frame === frame ? saved : null;
+    },
+    forgetFile(platform, frame, onlyPath) {
       if (frame !== getOwnerFrame()) return;
+      if (onlyPath && selections.get(platform)?.filePath !== onlyPath) return;
       stopValidation(platform);
       invalidateSessionReview(platform);
       selections.delete(platform);

@@ -139,7 +139,11 @@ function PreflightPanel({view,theme,board,quickCheck}) {
   </>;
   return <>
     <FirmwareSelection {...{view,detail,explanation,board}}/>
-    <Feedback view={view} actions={['file','copy']} theme={theme}/>
+    <div className="fw-inline">
+      <Feedback view={view} actions={['file','copy','clear']} theme={theme}/>
+      {view.feedbackKind==='file'&&view.error&&(!file||file.ok)&&<button type="button" className="wb-btn wb-compact"
+        disabled={!!busy||!!confirm} onClick={()=>view.act('clear',[])}>{tr('清除')}</button>}
+    </div>
   </>;
 }
 
@@ -246,7 +250,7 @@ export default function FirmwareWorkspace({ theme, active = true, entryDevice, s
           handoffFeedback={<Feedback view={view} actions={['vendor', 'copy', 'copy-fingerprint']} theme={theme} />}
           blocked={Boolean(rechecking || view.busy || view.confirm || direct.globalBusy && !direct.running)} />
     </section>
-    <RecentFirmware active={active} view={view} suggestedBoard={suggestedBoard} locked={!!stepView.busy||!!view.confirm}
+    <RecentFirmware active={active} view={view} suggestedBoard={suggestedBoard} locked={!!stepView.busy||!!view.confirm||!!view.restoringFile}
       showLibrary={library} toggleLibrary={()=>showLibrary({requestId:entryDevice?.requestId,open:!library})}/>
     {library && globalThis.window?.electronAPI?.firmwareLibrary && <FirmwareLibrary key={entryDevice?.buildDigest?view.platform+entryDevice.requestId:view.platform} platform={view.platform}
       digest={entryDevice?.platformHint===view.platform?entryDevice?.buildDigest:null}

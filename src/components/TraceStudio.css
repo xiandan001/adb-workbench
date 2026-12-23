@@ -1,9 +1,9 @@
 .tp-studio {display:grid;gap:14px;color:inherit;min-width:0;grid-template-columns:minmax(0,1fr)}
 .tp-studio :is(svg){width:15px;height:15px}
 .tp-studio button,.tp-studio summary {cursor:pointer}
-.tp-studio button {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;border-radius:8px;padding:7px 11px;transition:background .12s}
-.tp-studio button:hover:not(:disabled) {background-color:var(--trace-subtle)}
-.tp-studio button[aria-pressed=true],.tp-studio .tp-chip {color:var(--trace-accent);background:color-mix(in srgb,var(--trace-accent) 10%,transparent);font-weight:600}
+.tp-studio button:where(:not(.trace-inspector *)) {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;border-radius:8px;padding:7px 11px;transition:background .12s}
+.tp-studio button:where(:not(.trace-inspector *)):hover:not(:disabled) {background-color:var(--trace-subtle)}
+.tp-studio button:where(:not(.trace-inspector *))[aria-pressed=true],.tp-studio .tp-chip {color:var(--trace-accent);background:color-mix(in srgb,var(--trace-accent) 10%,transparent);font-weight:600}
 .tp-studio .tp-primary {min-height:var(--control-height);border-radius:var(--control-radius);background:var(--control-solid);color:var(--control-on-solid);font-weight:600}
 .tp-studio .tp-primary:hover:not(:disabled) {background:var(--control-solid-hover)}
 .tp-studio button:disabled {opacity:.45;cursor:default}
@@ -94,19 +94,7 @@
 @media(prefers-reduced-motion:reduce){.tp-studio button {transition:none}}
 
 
-.tp-setup-toggle {padding:6px 8px;min-width:0;max-width:100%;white-space:nowrap}
-.tp-setup-toggle[aria-expanded=true] {flex-basis:100%}
-.tp-setup-toggle small {min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--trace-muted)}
-.trace-workspace .trace-setup[data-condensed=true] {padding:0;background:none;border:0}
-.trace-setup[data-condensed=true]>:not(.trace-controls),.trace-setup[data-condensed=true] .trace-controls>:not(.trace-actions,.tp-setup-toggle) {display:none}
-.trace-setup[data-condensed=true] .trace-controls {display:flex;flex-wrap:nowrap;justify-content:space-between}
-.trace-setup[data-condensed=true] .trace-actions {flex:none;display:flex}
 .tp-tabs {scroll-margin-top:10px}
-@container trace (max-width:500px){
-  .trace-setup[data-condensed=true] .tp-setup-toggle small {display:none}
-  .trace-setup[data-condensed=true] .trace-controls {flex-wrap:wrap}
-}
-
 
 .tp-timeline {min-height:340px;align-content:start}
 .tp-graph {min-height:230px}

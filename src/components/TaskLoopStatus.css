@@ -1,0 +1,8 @@
+.tl-run {display:grid;gap:8px;margin:10px 0;color:var(--control-text);font-size:12px;overflow-wrap:anywhere}
+.tl-current,.tl-failure .wf-line {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tl-current {color:var(--control-accent);font-weight:600;font-variant-numeric:tabular-nums}
+.tl-current span,.tl-failure .wf-line span {min-width:0;flex:1 1 165px}
+.tl-failure {border:1px solid color-mix(in srgb,currentColor 22%,transparent);color:var(--control-danger);background:color-mix(in srgb,currentColor 6%,transparent);padding:10px 12px;border-radius:10px}
+.tl-failure p {color:var(--control-text);margin-top:4px}
+.tl-failure[data-recovered=true] {color:var(--control-accent)}
+.tl-run .wf-line {flex-wrap:wrap}

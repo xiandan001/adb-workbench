@@ -79,19 +79,42 @@ function createAiToolsSessionArchives({ directory, home, canEncrypt, encrypt, de
     }
     return result.sort();
   }
-  function readArchive(id, expectedHash) {
-    active(); requireEncryption(encryption); const source = readSafe(archivePath(id), fs, MAX_ARCHIVE);
+  // The viewer runs file and format validation in its worker. Migration uses
+  // exactly the same checks directly; only the system decryptor stays on main.
+  const unreadable = () => fail('AI_TOOLS_SESSION_ARCHIVE_READ', tr("会话加密归档无法读取或校验失败，原文件已保留"));
+  function readEnvelope(id, expectedHash) {
+    active();
+    const source = readSafe(archivePath(id), fs, MAX_ARCHIVE);
     if (!source.bytes) throw fail('AI_TOOLS_SESSION_ARCHIVE_MISSING', tr("会话归档已移走，请重新扫描"));
     if (expectedHash !== undefined && source.hash !== expectedHash) throw fail('AI_TOOLS_SESSION_ARCHIVE_CHANGED', tr("会话归档在扫描后已变化，请重新扫描"));
     try {
       const envelope = JSON.parse(decodeConfig(source.bytes)); exact(envelope, ['version', 'encrypted'], tr("会话密文"));
       if (envelope.version !== 1 || Object.keys(envelope).length !== 2 || typeof envelope.encrypted !== 'string') throw malformed();
       const cipher = Buffer.from(envelope.encrypted, 'base64'); if (!cipher.length || cipher.toString('base64') !== envelope.encrypted) throw malformed();
-      const decoded = decrypt(cipher); if (typeof decoded !== 'string' || Buffer.byteLength(decoded) > MAX_ARCHIVE) throw malformed();
+      return { cipher, hash:source.hash, path:source.path };
+    } catch { throw unreadable(); }
+  }
+  function decryptEnvelope(cipher) {
+    active(); requireEncryption(encryption);
+    try {
+      const decoded = decrypt(cipher);
+      if (typeof decoded !== 'string' || decoded.length > MAX_ARCHIVE) throw malformed();
+      return decoded;
+    } catch { throw unreadable(); }
+  }
+  function unpack(id, decoded) {
+    active();
+    try {
+      if (typeof decoded !== 'string' || Buffer.byteLength(decoded) > MAX_ARCHIVE) throw malformed();
       const value = JSON.parse(decoded); exact(value, ['version', 'record'], tr("会话密文内容")); if (value.version !== 1 || Object.keys(value).length !== 2) throw malformed();
       const validated = normalizeRecord(value.record); if (validated.record.id !== id) throw malformed();
-      return { ...validated, hash: source.hash, path: source.path };
-    } catch { throw fail('AI_TOOLS_SESSION_ARCHIVE_READ', tr("会话加密归档无法读取或校验失败，原文件已保留")); }
+      return validated;
+    } catch { throw unreadable(); }
+  }
+  function readArchive(id, expectedHash) {
+    active(); requireEncryption(encryption);
+    const { cipher, hash, path:file } = readEnvelope(id, expectedHash);
+    return { ...unpack(id, decryptEnvelope(cipher)), hash, path:file };
   }
   async function visitArchives(visitor, { signal } = {}) {
     let bytes = 0; let count = 0;
@@ -151,7 +174,8 @@ function createAiToolsSessionArchives({ directory, home, canEncrypt, encrypt, de
     }
     return { targets, guards, counts: { added: targets.length, skipped } };
   }
-  return { exportPortable, preparePortableImport, visitArchives, readForViewer: ({ id, expectedHash }) => readArchive(id, expectedHash), dispose() { disposed = true; } };
+  return { exportPortable, preparePortableImport, visitArchives, readForViewer: ({ id, expectedHash }) => readArchive(id, expectedHash),
+    requireReadable: () => requireEncryption(encryption), archiveFiles, readEnvelope, decryptEnvelope, unpack, dispose() { disposed = true; } };
 }
 
 module.exports = { createAiToolsSessionArchives, sessionArchiveId, sessionRoots, isSessionCandidate, isCredentialName, MAX_SESSION_RAW_BYTES: MAX_RAW, MAX_SESSION_TOTAL_BYTES: MAX_TOTAL };

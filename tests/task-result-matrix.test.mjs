@@ -27,6 +27,18 @@ const example = {
   ],
 };
 
+test('terminal records do not report stale live devices or overwrite completed evidence', () => {
+  const stale = {deviceId:'RS232 COM4', status:'running', steps:[step('launch',0,'success'),step('image',1,'running')]};
+  const record = {...example, status:'cancelled', deviceRuns:[stale,example.deviceRuns[1]]};
+  const {rows} = model.buildTaskResultMatrix(record);
+  assert.equal(rows[0].runStatus,'cancelled');
+  assert.deepEqual(rows[0].cells.map(cell=>cell.status),['passed','cancelled','not-run']);
+  assert.equal(rows[1].runStatus,'success');
+  assert.equal(stale.steps[1].status,'running');
+  assert.equal(model.buildTaskResultMatrix({...record,status:'running'}).rows[0].runStatus,'running');
+  assert.equal(model.buildTaskResultMatrix({...record,status:'failed'}).rows[0].cells[1].status,'unknown');
+});
+
 test('execution snapshot orders columns and distinguishes failed, skipped and not executed', () => {
   const matrix = model.buildTaskResultMatrix(example);
   assert.deepEqual(matrix.columns.map(col => col.label), ['启动', '对比截图', '采证']);

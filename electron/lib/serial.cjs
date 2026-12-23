@@ -6,7 +6,7 @@ const { serialStatusMetadata, serialConnectionStatus } = require('./connection-s
 const WORKSPACES = ['rs232', 'terminal'];
 const taskError = (code, message) => Object.assign(new Error(message), { code });
 
-function createSerialController({ workspaces, getOwner, saveSnapshot }) {
+function createSerialController({ workspaces, getOwner, saveSnapshot, channelId, blocks = {} }) {
   let subscribed = false;
   let subscriber;
   let statusSubscribed = false;
@@ -14,9 +14,12 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
   let statusSignature = '';
   let statusStates = {};
   let saving = false;
-  let migrationReserved = false;
-  let driverMaintenance = false;
-  const watched = new WeakSet();
+  let releaseSubscriber = () => {};
+  let watched;
+  function emit(target, key, payload) {
+    if (channelId) target.send('serial:channel-event', channelId, key, payload);
+    else target.send(key, payload);
+  }
   const authorize = (event, mainFrameOnly = false) => {
     const owner = getOwner();
     if (!owner || owner.isDestroyed() || event.sender !== owner.webContents) throw new Error(tr("请在主窗口操作串口"));
@@ -29,8 +32,9 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     return connection;
   }
   const watch = sender => {
-    if (watched.has(sender)) return;
-    watched.add(sender);
+    if (watched === sender) return;
+    releaseSubscriber();
+    watched = sender;
     const clear = () => {
       if (subscriber === sender) subscribed = false;
       if (statusSubscriber === sender) { statusSubscribed = false; statusSignature = ''; }
@@ -38,6 +42,13 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     sender.on('did-start-loading', clear);
     sender.on('render-process-gone', clear);
     sender.once('destroyed', clear);
+    releaseSubscriber = () => {
+      sender.off('did-start-loading',clear);
+      sender.off('render-process-gone',clear);
+      sender.off('destroyed',clear);
+      clear();
+      watched = undefined;
+    };
   };
   function publishStatus(owner) {
     if (!statusSubscribed || !owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized()
@@ -45,7 +56,7 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     const status = serialConnectionStatus(statusStates);
     const signature = JSON.stringify(status);
     if (signature === statusSignature) return;
-    try { statusSubscriber.send('serial:connection-status', status); statusSignature = signature; }
+    try { emit(statusSubscriber, 'serial:connection-status', status); statusSignature = signature; }
     catch { statusSubscribed = false; }
   }
   async function saveCurrent(workspace = 'rs232') {
@@ -79,32 +90,32 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     }
     if (!WORKSPACES.includes(delta?.workspace) || !subscribed || !owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized()
       || owner.webContents !== subscriber || subscriber.isDestroyed()) return;
-    try { subscriber.send('serial:changed', delta); } catch { subscribed = false; }
+    try { emit(subscriber, 'serial:changed', delta); } catch { subscribed = false; }
   }
   function needsQuitConfirmation() { return workspaces.needsQuitConfirmation(); }
   function driverMaintenanceBlocked() {
-    if (migrationReserved) return true;
+    if (blocks.migrationReserved) return true;
     const states = workspaces.statusMetadata();
-    return WORKSPACES.some(workspace => workspaces.get(workspace).hasActiveConnection() ||
+    return WORKSPACES.some(workspace => workspaces.get(workspace).hasActiveConnection() || states[workspace]?.reconnecting ||
       ['connecting', 'connected', 'disconnecting'].includes(states[workspace]?.status));
   }
   function reserveDriverMaintenance() {
-    if (driverMaintenance || driverMaintenanceBlocked()) return null;
-    driverMaintenance = true;
-    return () => { driverMaintenance = false; };
+    if (blocks.driverMaintenance || driverMaintenanceBlocked()) return null;
+    blocks.driverMaintenance = true;
+    return () => { blocks.driverMaintenance = false; };
   }
   function reserveForMigration() {
-    if (driverMaintenance) throw new Error(tr('正在安装驱动…'));
+    if (blocks.driverMaintenance) throw new Error(tr('正在安装驱动…'));
     if (needsQuitConfirmation()) throw new Error(tr("请先断开 RS232 和串口终端，并分别保存或清空记录，再导入数据"));
-    migrationReserved = true;
-    return () => { migrationReserved = false; };
+    blocks.migrationReserved = true;
+    return () => { blocks.migrationReserved = false; };
   }
   function register(ipcMain) {
     const handle = (channel, operation, { fixedWorkspace, compact = false, requireWorkspace = false, taskTargetGuard = false, mainFrameOnly = false } = {}) => ipcMain.handle(channel, async (event, args) => {
       let authorized = false;
       let workspace;
       try {
-        authorize(event, mainFrameOnly || (taskTargetGuard && args?.taskTarget === true)); authorized = true;
+        authorize(event, mainFrameOnly || (taskTargetGuard && (args?.taskTarget === true || args?.autoReconnect === true))); authorized = true;
         if (requireWorkspace && args?.workspace === undefined) throw new Error(tr("请明确选择要操作的串口工作区"));
         workspace = fixedWorkspace || (args?.workspace === undefined ? 'rs232' : args.workspace);
         if (!WORKSPACES.includes(workspace)) throw new Error(tr("串口工作区无效"));
@@ -132,12 +143,12 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
       return { status };
     }, { compact: true });
     handle('serial:connect', async (args, _event, workspace) => {
-      if (driverMaintenance) throw new Error(tr('正在安装驱动…'));
-      if (migrationReserved) throw new Error(tr("数据导入已准备，请重启应用后再连接串口"));
+      if (blocks.driverMaintenance) throw new Error(tr('正在安装驱动…'));
+      if (blocks.migrationReserved) throw new Error(tr("数据导入已准备，请重启应用后再连接串口"));
       const service = workspaces.get(workspace);
       if (args?.taskTarget === true) {
         const connection = taskConnection(service, workspace);
-        if (!['disconnected', 'error'].includes(connection.status) || service.hasActiveConnection()) {
+        if (!['disconnected', 'error'].includes(connection.status) || service.hasActiveConnection() || service.metadata?.().reconnecting) {
           throw taskError('SERIAL_TASK_CONNECTED', tr("请先断开并释放该工作区的当前串口"));
         }
       }
@@ -160,7 +171,7 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
       return { receipt: { workspace, sessionId, revision } };
     }, { requireWorkspace: true, compact: true });
     handle('serial:self-check', async args => {
-      if (migrationReserved) throw new Error(tr('数据导入已准备，请重启应用后再连接串口'));
+      if (blocks.migrationReserved) throw new Error(tr('数据导入已准备，请重启应用后再连接串口'));
       if (!args || Object.keys(args).some(k=>!['protocol','sessionId','detached','stationId','revision','confirmation'].includes(k))
         || typeof args.sessionId !== 'string' || !args.sessionId || args.sessionId.length > 64 ||
         args.protocol!==undefined && !['tcl','xbh','unknown','custom','loopback'].includes(args.protocol) ||
@@ -187,11 +198,12 @@ function createSerialController({ workspaces, getOwner, saveSnapshot }) {
     }, { requireWorkspace: true });
     handle('serial:save', (_args, _event, workspace) => saveCurrent(workspace), { requireWorkspace: true });
   }
-  return { register, publish, saveCurrent, saveAll, needsQuitConfirmation, reserveForMigration, driverMaintenanceBlocked, reserveDriverMaintenance };
+  return { register, publish, saveCurrent, saveAll, releaseSubscriber: () => releaseSubscriber(), needsQuitConfirmation, reserveForMigration, driverMaintenanceBlocked, reserveDriverMaintenance };
 }
 
 let workspaces;
 let controller;
+let channels;
 function publish(delta) { controller?.publish(delta); }
 function register(ipcMain, options = {}) {
   if (Object.hasOwn(options, 'service')) throw new Error(tr("串口工作区必须分别初始化，请使用 createService 或 workspaces"));
@@ -199,16 +211,16 @@ function register(ipcMain, options = {}) {
   const ctx = require('./app-context.cjs');
   const { createSerialService } = require('./serial-service.cjs');
   const { createSerialWorkspaces } = require('./serial-workspaces.cjs');
-  // Each workspace owns its native handle and caches; enumeration never opens a port.
-  workspaces = options.workspaces || createSerialWorkspaces({
-    createService: options.createService || ((workspace, onChange) => createSerialService({
-      listPorts: () => require('serialport').SerialPort.list(),
-      createPort: config => new (require('serialport').SerialPort)(config),
-      mergeReceive: workspace === 'rs232', terminalReplayBytes: workspace === 'terminal' ? 16 * 1024 * 1024 : 0, onChange
-    })), onChange: publish
+  // All tabs share the same port lease table and maintenance interlocks.
+  const reservations = new Map(), blocks = {};
+  const getOwner = () => ctx.getMainWindow();
+  const createService = (workspace, onChange, maxBytes) => createSerialService({
+    listPorts: () => require('serialport').SerialPort.list(),
+    createPort: config => new (require('serialport').SerialPort)(config),
+    mergeReceive: workspace === 'rs232', terminalReplayBytes: workspace === 'terminal' ? 16 * 1024 * 1024 : 0,
+    onChange, maxBytes
   });
-  controller = createSerialController({ workspaces, getOwner: () => ctx.getMainWindow(),
-    saveSnapshot: async snapshot => {
+  const saveSnapshot = async snapshot => {
       const result = await dialog.showSaveDialog(ctx.getMainWindow(), {
         title: tr("保存当前串口记录"), defaultPath: path.join(app.getPath('downloads'), `serial-${snapshot.workspace}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`),
         filters: [{ name: tr("串口记录"), extensions: ['log', 'txt'] }]
@@ -216,9 +228,23 @@ function register(ipcMain, options = {}) {
       if (result.canceled || !result.filePath) return { success: true, cancelled: true };
       await writeSerialSnapshot(result.filePath, snapshot);
       return { success: true, path: result.filePath };
-    }
-  });
+  };
+  function create(channelId) {
+    let owner;
+    const manager = (!channelId && options.workspaces) || createSerialWorkspaces({
+      createService: options.createService || ((workspace,onChange) => createService(workspace,onChange,channelId ? 4 * 1024 * 1024 : undefined)),
+      reservations, onChange:delta=>owner?.publish(delta)
+    });
+    owner = createSerialController({workspaces:manager,getOwner,saveSnapshot,channelId,blocks});
+    return {manager,controller:owner};
+  }
+  const primary = create();
+  controller = primary.controller;
+  workspaces = primary.manager;
   controller.register(ipcMain);
+  channels = require('./serial-channels.cjs').registerSerialChannels(ipcMain, {
+    getOwner, create, primary:{list:async () => ({success:true,ports:await listProtocolPorts()})}
+  });
 }
 function snapshot(workspace = 'rs232') { return workspaces?.snapshot(workspace) || { workspace, entries: [], status: 'disconnected', unsaved: false }; }
 function snapshots() { return Object.fromEntries(WORKSPACES.map(workspace => [workspace, snapshot(workspace)])); }
@@ -240,13 +266,26 @@ function reserveProtocolTask(sessionId, confirmedPlan) {
   if (!lease) throw new Error(tr('串口连接已变化，未继续发送。'));
   return lease;
 }
-function needsQuitConfirmation() { return controller?.needsQuitConfirmation() || false; }
-function reserveForMigration() { return controller?.reserveForMigration() || (() => {}); }
-function driverMaintenanceBlocked() { return controller?.driverMaintenanceBlocked() ?? true; }
-function reserveDriverMaintenance() { return controller?.reserveDriverMaintenance() ?? null; }
+function extraControllers() { return channels?.all().map(slot=>slot.controller) || []; }
+function extraQuitStates() {
+  return (channels?.all() || []).flatMap(slot=>Object.values(slot.manager.statusMetadata()));
+}
+function needsQuitConfirmation() { return !!controller?.needsQuitConfirmation() || extraControllers().some(item=>item.needsQuitConfirmation()); }
+function reserveForMigration() {
+  if (needsQuitConfirmation()) throw new Error(tr("请先断开 RS232 和串口终端，并分别保存或清空记录，再导入数据"));
+  return controller?.reserveForMigration() || (() => {});
+}
+function driverMaintenanceBlocked() { return !controller || controller.driverMaintenanceBlocked() || extraControllers().some(item=>item.driverMaintenanceBlocked()); }
+function reserveDriverMaintenance() { return driverMaintenanceBlocked() ? null : controller.reserveDriverMaintenance(); }
 async function saveCurrent(workspace) { return controller?.saveCurrent(workspace); }
-async function saveAll() { return controller?.saveAll(); }
-async function cleanup() { await workspaces?.dispose(); }
+async function saveAll() {
+  for (const item of [controller, ...extraControllers()]) {
+    const result = await item?.saveAll();
+    if (!result?.success || result.cancelled) return result;
+  }
+  return {success:true};
+}
+async function cleanup() { await Promise.all([workspaces?.dispose(),channels?.dispose()]); }
 
-module.exports = { createSerialController, register, publish, snapshot, snapshots, readProtocolPanel, listProtocolPorts, protocolTaskConnection, protocolDraftSnapshot, reserveProtocolTask,
+module.exports = { createSerialController, register, publish, snapshot, snapshots, extraQuitStates, readProtocolPanel, listProtocolPorts, protocolTaskConnection, protocolDraftSnapshot, reserveProtocolTask,
   needsQuitConfirmation, reserveForMigration, driverMaintenanceBlocked, reserveDriverMaintenance, saveCurrent, saveAll, cleanup };

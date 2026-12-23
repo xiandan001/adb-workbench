@@ -1,0 +1,73 @@
+.ai-projects {
+  container: project-list / inline-size;
+  display:grid;
+  gap:16px;
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
+  color:var(--control-text);
+}
+.ai-project-toolbar,.ai-project-title,.ai-project-actions,.ai-project-chips,.ai-project-environment>div,.ai-project-picker {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+}
+.ai-project-toolbar,.ai-project-actions,.ai-project-chips,.ai-project-environment>div { flex-wrap:wrap; }
+.ai-project-toolbar h3 {font-size:15px; font-weight:650;display:flex;align-items:center;gap:8px;margin-right:auto}
+.ai-project-toolbar h3 svg {color:var(--control-accent)}
+.ai-project-toolbar input {max-width:25rem;flex:1 1 15rem}
+.ai-project-list {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr)); gap:14px;}
+.ai-project-list:empty {display:none}
+.ai-project-list article,.ai-project-environment,.ai-project-empty {
+  min-width:0;
+  border:1px solid color-mix(in srgb,var(--control-border) 70%,transparent);
+  border-radius:14px;
+  padding:18px;
+}
+.ai-project-list article {display:flex;flex-direction:column;gap:14px}
+.ai-project-title>div,.ai-project-picker>div {min-width:0;flex:1}
+.ai-project-title h4 {font-size:15px;font-weight:600}
+.ai-project-title :is(h4,p),.ai-project-chips span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-project-title p,.ai-project-environment p,.ai-project-actions time,.ai-project-empty span {
+  color:var(--control-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere;
+}
+.ai-project-icon {
+  display:grid;place-items:center;border-radius:10px;width:38px;height:38px;flex:none;
+  color:var(--control-accent);background:var(--control-tint);margin-right:4px;
+}
+.ai-project-title button[aria-pressed=true] {color:var(--control-accent)}
+.ai-project-chips span {font-size:12px; padding:4px 9px;background:var(--control-hover);border-radius:6px;}
+.ai-project-chips span[data-missing=true] {color:var(--control-danger)}
+.ai-project-actions {margin-top:auto;border-top:1px solid var(--control-border);padding-top:12px;gap:6px}
+.ai-project-actions time {margin-left:auto}
+.ai-project-empty {
+  display:grid;justify-items:center;gap:9px;padding-block:36px;color:var(--control-accent);
+  text-align:center;border-style:dashed;background:var(--control-tint);
+}
+.ai-project-empty strong {font-size:16px;color:var(--control-text)}
+.ai-project-empty button {margin-top:6px}
+.ai-project-menu {position:relative}
+.ai-project-menu summary {list-style:none;cursor:pointer}
+.ai-project-menu>div {
+  position:absolute;z-index:2;right:0;bottom:calc(100% + 5px);
+  display:grid;font-size:13px;min-width:9rem;box-shadow:var(--control-menu-shadow);
+  background:var(--control-bg);padding:5px;border:1px solid var(--control-border);border-radius:10px;
+}
+.ai-project-menu button {display:flex;gap:8px;align-items:center;padding:8px;cursor:pointer;border-radius:6px}
+.ai-project-menu button:hover {background:var(--control-hover)}
+.ai-project-menu button:last-child {color:var(--control-danger)}
+.ai-project-menu button svg {width:15px;height:15px}
+.ai-project-environment {display:grid;gap:10px;font-size:13px}
+.ai-project-environment h4 {font-weight:600}
+.ai-project-environment button span {width:7px;height:7px;background:var(--control-accent);border-radius:50%}
+.ai-project-environment summary {cursor:pointer;color:var(--control-muted);font-size:12px}
+.ai-project-picker {padding:12px;background:var(--control-field);border-radius:10px;font-size:13px;overflow-wrap:anywhere}
+.ai-project-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:14px;font-size:13px}
+.ai-project-fields > * {min-width:0}
+.ai-project-pin {display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
+.ai-project-pin:before {content:'';width:28px;height:16px;border-radius:12px;background:radial-gradient(circle at 8px center,white 5px,transparent 6px),var(--control-border)}
+.ai-project-pin[aria-checked=true]:before {background:radial-gradient(circle at 20px center,white 5px,transparent 6px),var(--control-solid)}
+@container project-list (max-width:35rem) {
+  .ai-project-toolbar input {order:1;max-width:100%;flex-basis:100%}
+  .ai-project-list article {padding:14px}
+}

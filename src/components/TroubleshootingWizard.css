@@ -1,0 +1,46 @@
+@import "./DiagnosticWorkspace.css";
+
+.diagnostic-import { display:contents; }
+.diagnostic-packages {
+  position:absolute;
+  inset:calc(100% + 6px) 0 auto;
+  z-index:10;
+  display:flex;
+  flex-direction:column;
+  max-height:min(42vh,22rem);
+  border-radius:12px;
+  border-width:1px;
+  box-shadow:var(--control-menu-shadow);
+}
+.diagnostic-plan, .diagnostic-plan ol, .diagnostic-plan li {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px 20px;
+}
+.diagnostic-plan {
+  font-size:12px;
+  color:var(--control-muted);
+}
+.diagnostic-plan strong { font-weight:500; }
+.diagnostic-plan ol { flex:1 1 auto; }
+.diagnostic-plan li { flex-wrap:nowrap; gap:7px; }
+.diagnostic-plan li span {
+  display:grid;
+  place-items:center;
+  background:var(--control-hover);
+  border:1px solid var(--diagnostic-line);
+  border-radius:50%;
+  width:20px;
+  height:20px;
+  font:500 11px/1 system-ui;
+}
+.diagnostic-progress { gap:14px; }
+.diagnostic-steps {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));
+  gap:8px;
+}
+@container (max-width:37rem) {
+  .diagnostic-plan, .diagnostic-plan ol { gap:8px 12px; }
+}

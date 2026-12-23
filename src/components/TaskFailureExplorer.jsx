@@ -27,7 +27,7 @@ export function WireEvidence({ transactions }) {
   </div> : null;
 }
 
-export default function TaskFailureExplorer({ task, theme, protocol, onDraft, onAnalyze, busy, ...matrix }) {
+export default function TaskFailureExplorer({ task, protocol, hasFailures, onDraft, onAnalyze, busy, ...matrix }) {
   useLocale();
   const [review,setReview] = useState(null);
   const [round,setRound] = useState('');
@@ -40,10 +40,11 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
   const selection = useMemo(() => reviewSelection(archived,review), [archived,review]);
   const labels = categories();
   const stress = task.mode === 'stress';
-  const button = 'rounded-md border px-2.5 py-1.5 text-xs disabled:opacity-45 ' + theme.button.secondary;
-  const field = 'rounded-md border px-2 py-1.5 text-xs ' + theme.input;
+  const button = 'wb-btn wb-compact';
+  const field = 'wb-field wb-compact';
   const disabled = busy || loading;
-  async function load(args, draft = false) {
+  async function load(args, mode = 'review') {
+    const draft = mode === 'draft';
     const id = ++ticket.current.currentId;
     setLoading(true); setNotice('');
     try {
@@ -53,7 +54,8 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
       if (!data?.ok) throw new Error(data?.error || tr('运行记录不存在或已移除。'));
       if (draft) { onDraft(data.script); return; }
       if (data.review.empty) {
-        setNotice(tr('没有更多匹配的失败记录。'));
+        if (mode !== 'initial') setNotice(args.direction === 'jump'
+          ? tr('未找到这一轮的协议记录。') : tr('没有更多匹配的失败记录。'));
         return;
       }
       setReview({ ...data.review,revision:id });
@@ -68,10 +70,11 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
   const openInitialRound = useEffectEvent(() => {
     const failures = [...(task.stressSummary?.failureGroups || []),...(task.stressSummary?.failures || [])];
     const first = failures.reduce((min,f) => f.round > 0 && f.round < min ? f.round : min, Infinity);
-    if (!stress) void jump(1);
-    else if (Number.isFinite(first) && task.deviceRuns.length === 1) void jump(first);
-    else if (task.stressSummary?.failedRounds || task.stressSummary?.cancelledRounds || matrix.firstFailure) void search('first');
-    else if (protocol && task.stressSummary?.totalRounds) void jump(task.stressSummary.totalRounds);
+    const initialRound = round => load({direction:'jump',round},'initial');
+    if (!stress) void initialRound(1);
+    else if (Number.isFinite(first) && task.deviceRuns.length === 1) void initialRound(first);
+    else if (task.stressSummary?.failedRounds || task.stressSummary?.unverifiedRounds || matrix.firstFailure) void search('first');
+    else if (protocol && task.stressSummary?.totalRounds) void initialRound(task.stressSummary.totalRounds);
   });
   useEffect(() => {
     const guard = ticket.current;
@@ -81,15 +84,15 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
   const hit = review?.hit;
   const original = [task.serialTarget && [task.serialTarget.path,task.serialTarget.baudRate].join(' · '),
     task.ipTarget && [task.ipTarget.mode,(task.ipTarget.peerHost || task.ipTarget.host) + ':' + (task.ipTarget.peerPort || task.ipTarget.port)].join(' ')].filter(Boolean);
-  return <section className="space-y-3">
-    <div className="space-y-2.5 rounded-xl border border-current/10 p-3">
+  return <section className="run-matrix space-y-3">
+    <details className="run-filter" open={Boolean(hasFailures || task.stressSummary?.failedRounds || task.stressSummary?.unverifiedRounds)}>
+      <summary>{tr('失败定位')}{stress && <small>· {tr('定位轮次')}</small>}</summary>
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="mr-auto text-sm">{tr('失败定位')}</strong>
         <button className={button} type="button" disabled={disabled} onClick={() => { setQuery(''); setCategory(''); void load({direction:'first'}); }}>{tr('首个失败')}</button>
         <button className={button} type="button" disabled={disabled || !review} onClick={() => search('previous')}>{tr('上一个失败')}</button>
         <button className={button} type="button" disabled={disabled || !review} onClick={() => search('next')}>{tr('下一个失败')}</button>
       </div>
-      <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (!disabled) void search('first'); }}>
+      <form className="my-2 flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (!disabled) void search('first'); }}>
         <input className={field + ' min-w-28 flex-1'} maxLength={128} value={query} onChange={e => setQuery(e.target.value)}
           aria-label={tr('搜索命令或步骤')} placeholder={tr('搜索命令或步骤')} />
         <SelectMenu compact isDark={matrix.isDark} className="w-36" value={category} ariaLabel={tr('全部失败类型')}
@@ -104,11 +107,11 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
           <button className={button} type="submit" disabled={disabled || !Number.isSafeInteger(+round) || +round < 1}>{tr('定位轮次')}</button>
         </form>}
         {hit && <span className="text-xs text-amber-500">{[stress && tr('第 {0} 轮',{0:hit.round}),labels[hit.category]].filter(Boolean).join(' · ')}</span>}
-        {loading && <span role="status" className="text-xs">{tr('加载中…')}</span>}
       </div>
-      {notice && <p role="status" className="text-xs text-amber-500">{notice}</p>}
+    </details>
+    {loading && <span role="status" className="text-xs">{tr('加载中…')}</span>}
+    {notice && <p role="status" className="text-xs text-amber-500">{notice}</p>}
       {review?.rows.flatMap(row => row.warnings || []).map((warning,i) => <p key={i} className="break-all text-xs text-amber-500">{warning.detail || warning.label}</p>)}
-    </div>
     <TaskResultMatrix {...matrix} key={review?.revision} task={archived} review={review}
       firstFailure={review ? selection : matrix.firstFailure} onRound={jump}
       renderEvidence={(row,cell) => {
@@ -121,14 +124,16 @@ export default function TaskFailureExplorer({ task, theme, protocol, onDraft, on
           {stress && review && selectedTarget!=null && <RoundPlayback key={[task.id,review.round,selectedTarget].join(':')} taskId={task.id} round={review.round} targetIndex={selectedTarget} button={button}/>}
           {stress && review && selectedTarget != null && <button type="button" className={button} disabled={disabled}
             onClick={() => onAnalyze({kind:'task-round',taskId:task.id,round:String(review.round),targetIndex:String(selectedTarget)})}>{tr('分析本轮')}</button>}
-          {protocol && onDraft && <section className="space-y-2 rounded-xl border border-current/10 p-3 text-xs">
-            <h5 className="font-semibold">{tr('协议复测')}</h5>
-            {original.length > 0 && <div className="break-all font-mono">{original.join(' / ')}</div>}
+          {protocol && onDraft && <section className="run-protocol space-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <h5 className="text-sm font-semibold">{tr('协议复测')}</h5>
+              {original.length > 0 && <span className="break-all font-mono opacity-75">{original.join(' / ')}</span>}
+            </div>
             <p className="leading-5 opacity-75">{tr('仅载入新草稿，不会发送。请重新核对串口或 IP 对端，运行前需再次确认。')}</p>
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={button} disabled={disabled} onClick={() => load({scope:'failed'},true)}>{tr('仅复测失败命令和参数行')}</button>
-              <button type="button" className={button} disabled={disabled || !from || !review} onClick={() => load({scope:'from',round:review.round,targetIndex,stepId:step.id},true)}>{tr('从失败步骤开始')}</button>
-              <button type="button" className={button} disabled={disabled} onClick={() => load({scope:'full'},true)}>{tr('复测完整任务')}</button>
+              {(hasFailures || from || task.stressSummary?.failedRounds > 0) && <button type="button" className={button} disabled={disabled} onClick={() => load({scope:'failed'},'draft')}>{tr('仅复测失败命令和参数行')}</button>}
+              {from && review && <button type="button" className={button} disabled={disabled} onClick={() => load({scope:'from',round:review.round,targetIndex,stepId:step.id},'draft')}>{tr('从失败步骤开始')}</button>}
+              <button type="button" className={button} disabled={disabled} onClick={() => load({scope:'full'},'draft')}>{tr('复测完整任务')}</button>
             </div>
           </section>}
         </>;

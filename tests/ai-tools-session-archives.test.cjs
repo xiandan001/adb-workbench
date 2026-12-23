@@ -91,3 +91,51 @@ test('source link traversal is rejected and constructor performs no filesystem r
   fs.symlinkSync(outside, path.join(source.options.home, '.claude', 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(source.service.exportPortable(), /链接|路径/); assert.equal(fs.readFileSync(path.join(outside, 'private.jsonl'), 'utf8'), claude('outside').toString());
 });
+
+test('viewer scans and reopens archives in the worker; main only decrypts, changed and linked archives stay blocked', async t => {
+  const { createAiToolsSessions } = require('../electron/lib/ai-tools-sessions.cjs');
+  const { isMainThread } = require('node:worker_threads');
+  const h=fixture(t), source=h.context('native'), destination=h.context('viewer');
+  for (let i=0;i<4;i++) h.write(path.join(source.options.home,'.claude','projects','panel',i+'.jsonl'),
+    claude('issue '+i+' '+ 'x'.repeat(300000)+' unique-end-'+i));
+  const payload=await source.service.exportPortable();
+  const plan=await destination.service.preparePortableImport(payload);
+  apply(plan);
+  const target=plan.targets[0];
+  let reads=0, ticks=0, decrypts=0, parsed=0;
+  const read=fs.openSync, parse=JSON.parse;
+  const timer=setInterval(()=>ticks++,1);
+  const viewer=createAiToolsSessions({...destination.options, decrypt(cipher){
+    assert(isMainThread);
+    const text=destination.options.decrypt(cipher);
+    if(text.includes('"record"'))decrypts++;
+    return text;
+  }});
+  t.after(async()=>{clearInterval(timer);await viewer.dispose();});
+  t.mock.method(fs,'openSync',function(file,...args) {
+    if(typeof file==='string' && file.includes(path.sep+'session-archives'+path.sep))reads++;
+    return read.call(fs,file,...args);
+  });
+  t.mock.method(JSON,'parse',function(text,...args){
+    if(typeof text==='string' && text.length>200000)parsed++;
+    return parse.call(JSON,text,...args);
+  });
+  const scan=await viewer.scan();
+  assert.equal(scan.archivedCount,4);
+  const listing=await viewer.list({search:'unique-end-0'});
+  assert.equal(listing.count,1);
+  const {id}=listing.sessions[0];
+  const detail=await viewer.open({id,offset:0,search:'unique-end-0',matchIndex:0});
+  assert(detail.messages[0].text.includes('unique-end-0'));
+  assert.equal(detail.imported,true);
+  assert.equal(decrypts,5);
+  assert(ticks>0);
+  assert.equal(reads,0,'archive reads must not run in the main thread');
+  assert.equal(parsed,0,'archive parsing must not run in the main thread');
+  await assert.rejects(viewer.resumeTarget({id}), {code:'AI_TOOLS_SESSION_MISSING'});
+  fs.writeFileSync(target.path,'{}');
+  await assert.rejects(viewer.open({id}), {code:'AI_TOOLS_SESSION_ARCHIVE_CHANGED'});
+  fs.writeFileSync(target.path,target.after);
+  fs.linkSync(target.path,path.join(h.root,'linked.json'));
+  await assert.rejects(viewer.open({id}), {code:'AI_TOOLS_CONFIG_FILE'});
+});

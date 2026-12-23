@@ -72,16 +72,22 @@ export function buildTaskResultMatrix(task, { onlyAbnormal = false, requestedRou
   if (roundIndex !== null && !rounds.includes(roundIndex)) rounds.push(roundIndex);
   const reported = runs.map(run => roundSteps(run, roundIndex, stress));
   const { columns, keyFor } = orderedColumns(task || {}, reported.flat());
+  // Older snapshots may still have live flags when the parent task has stopped.
+  const stopped = task?.interrupted || !ACTIVE.has(task?.status);
   const rows = runs.map((run, index) => {
     const found = new Map(reported[index].map(step => [keyFor(step), step]));
-    const running = ACTIVE.has(task.status) && ACTIVE.has(run.status);
+    const running = !stopped && ACTIVE.has(run.status);
+    const runStatus = stopped && ACTIVE.has(run.status)
+      ? (task.status === 'cancelled' ? 'cancelled' : null) : run.status;
     const cells = columns.map(column => {
       const step = found.get(column.key);
-      const status = step ? taskMatrixStepStatus(step) : absentStatus(run, reported[index], column, roundIndex);
+      const reportedStatus = step ? taskMatrixStepStatus(step) : absentStatus(run, reported[index], column, roundIndex);
+      const status = stopped && reportedStatus === 'running'
+        ? (task.status === 'cancelled' ? 'cancelled' : 'unknown') : reportedStatus;
       const abnormal = status !== 'passed' && status !== 'running' && (status !== 'not-run' || !running);
       return { column, step, status, abnormal };
     });
-    return { key: `${deviceKey(run) || ''}:${index}`, deviceId: deviceKey(run), label: run.deviceId || deviceKey(run), runStatus: run.status, cells };
+    return { key: `${deviceKey(run) || ''}:${index}`, deviceId: deviceKey(run), label: run.deviceId || deviceKey(run), runStatus, cells };
   });
   if (!onlyAbnormal) return { rounds, roundIndex, rows, columns };
   const visible = new Set(rows.flatMap(row => row.cells.filter(cell => cell.abnormal).map(cell => cell.column.key)));

@@ -1,0 +1,12 @@
+.tl-config {display:grid; gap:14px;grid-template-columns:minmax(0,1fr)}
+.tl-config header>svg {color:var(--wf-accent)}
+.tl-config header>span,.tl-config small {color:var(--wf-muted);font-size:12px}
+.tl-config header>button {margin-inline-start:auto}
+.tl-config small {line-height:1.65}
+.tl-modes {display:flex;padding:4px;background:var(--control-field);border:1px solid var(--wf-line);border-radius:11px}
+.tl-modes button {flex:1;min-width:0;font-size:12px;border-radius:7px;cursor:pointer;color:var(--wf-muted);padding:7px 3px}
+.tl-modes button[aria-pressed=true] {background:var(--control-tint);color:var(--wf-accent);font-weight:600}
+.tl-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tl-field {display:grid;grid-template-columns:minmax(0,1fr);gap:6px;color:var(--wf-muted);font-size:12px}
+.tl-config :is(input,button.wb-select-trigger) {width:100%;font-variant-numeric:tabular-nums}
+.tl-config :is(input,button):focus-visible {outline:2px solid var(--wf-accent)}

@@ -8,11 +8,11 @@ const fields = {
   reportId:{type:'string',pattern:'^regression-[a-f0-9-]{36}$',maxLength:47},
   taskId:text,reviewRef:text,transactionRef:text,evidenceRef:text,round:{type:'integer',minimum:1},targetIndex:{type:'integer',minimum:0},
   medium:{type:'string',enum:['rs232','ip-control']},sourceRef:text,transactionId:{type:'integer',minimum:1},
-  packageRef:text,eventRef:text,source:{type:'string',enum:['file','realtime','simulated']},query:text,logRef:text,
+  packageRef:text,eventRef:text,source:{type:'string',enum:['file','realtime']},query:text,logRef:text,
 };
 const tools = [{name:'workbench_review',annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
   inputSchema:{type:'object',additionalProperties:false,properties:fields}}];
-const byArea = {run:['taskId','reviewRef','transactionRef','evidenceRef','round','targetIndex'],panel:['medium','sourceRef','transactionId','source'],
+const byArea = {run:['taskId','reviewRef','transactionRef','evidenceRef','round','targetIndex'],panel:['medium','sourceRef','transactionId'],
   evidence:['packageRef','eventRef','round'],logs:['source','query','logRef'],quality:['reportId']};
 const failure = code => ({ok:false,code,stop:true});
 const invalid = () => failure('REVIEW_INVALID_ARGUMENT');
@@ -29,9 +29,8 @@ function areaOf(a) {
     if (spec.enum ? !spec.enum.includes(value) : spec.type==='integer' ? !Number.isSafeInteger(value) || value<spec.minimum :
       typeof value!=='string' || !value.trim() || value.length>160) return null;
   }
-  const area=a.area || (a.reportId?'quality':a.packageRef||a.eventRef?'evidence':a.medium||a.sourceRef||a.transactionId||a.source==='simulated'?'panel':
+  const area=a.area || (a.reportId?'quality':a.packageRef||a.eventRef?'evidence':a.medium||a.sourceRef||a.transactionId?'panel':
     a.source||a.logRef||a.query?'logs':'run');
-  if (a.source && (area==='panel')!==(a.source==='simulated')) return null;
   return Object.keys(a).every(key=>key==='area'||byArea[area].includes(key)) ? area : null;
 }
 function budget(value) {
@@ -130,7 +129,7 @@ function createWorkbenchReview({runs,panel,evidence,candidates,logs,quality}) {
     const value=await panel.call('protocol_panel_review',{...request,limit:1});
     if(!value.ok)return value;
     if (!value.transactions?.length) return missing('panel','panel_transaction');
-    return {...protocol('panel',value.transactions),medium:a.medium,sourceRef:value.sourceRef,...(value.simulated&&{simulated:true})};
+    return {...protocol('panel',value.transactions),medium:a.medium,sourceRef:value.sourceRef};
   }
   async function eventReview(a) {
     if (a.eventRef && !a.packageRef) return invalid();

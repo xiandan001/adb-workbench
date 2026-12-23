@@ -44,8 +44,14 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
   let receiveIdleTimer = null;
   let disposed = false;
 
+  function updateReconnect(fields) {
+    Object.assign(state, fields);
+    changed();
+  }
+
   function metadata() {
     return { ...state, config: { ...state.config }, revision, ...buffer.metadata(), ...transactions?.metadata(),
+      ...(maxBytes && {bufferMiB:maxBytes / (1024 * 1024)}),
       protocolTaskBusy: Boolean(protocolTaskLease), unsaved: lastDataRevision > savedRevision };
   }
 
@@ -672,7 +678,7 @@ function createSerialService({ listPorts: enumerate, createPort, onChange = () =
     if (active) await requestClose(active);
   }
 
-  return { listPorts, cachedPortInventory: () => lastPortInventory && structuredClone(lastPortInventory), snapshot, metadata, connect, disconnect, send, terminalRead, terminalWrite, protocolTaskConnection, reserveProtocolTask, protocolSelfCheck,
+  return { listPorts, updateReconnect, cachedPortInventory: () => lastPortInventory && structuredClone(lastPortInventory), snapshot, metadata, connect, disconnect, send, terminalRead, terminalWrite, protocolTaskConnection, reserveProtocolTask, protocolSelfCheck,
     readProtocolPanel: (limit, id) => state.sessionId && transactions ? {sessionId:state.sessionId,rows:transactions.reviewEvidence(limit,id,state.sessionId)} : null,
     hasActiveConnection: () => !!active,
     clear, sealReceive, markSaved, needsQuitConfirmation, dispose };

@@ -29,7 +29,7 @@ function fixture(t, options = {}) {
   const events = [];
   const created = [];
   const manager = createSerialWorkspaces({
-    onChange: event => events.push(event),
+    onChange: event => events.push(event), retryDelays:options.retryDelays,
     createService: (workspace, onChange) => {
       created.push(workspace);
       services[workspace] = createSerialService({
@@ -46,6 +46,43 @@ function fixture(t, options = {}) {
   t.after(() => manager.dispose().catch(() => {}));
   return { manager, ports, services, events, created };
 }
+
+async function waitFor(fn) {
+  const deadline = Date.now() + 3000;
+  while (!fn()) { assert(Date.now() < deadline, 'state transition timed out'); await delay(5); }
+}
+
+test('opt-in recovery re-opens only the same adapter with no queued writes', async t => {
+  let serialNumber = 'original';
+  const { manager, ports } = fixture(t, { retryDelays:[2,4], list:{rs232: async()=>[{path:'COM3',serialNumber}]} });
+  const args = {path:'COM3', config:DEFAULT_CONFIG, autoReconnect:true};
+  const opened = await manager.connect('rs232',args);
+  assert.equal(opened.autoReconnect,true);
+  ports.rs232[0].emit('close');
+  await waitFor(()=>ports.rs232.length===2 && manager.snapshot().status==='connected');
+  assert.notEqual(manager.snapshot().sessionId,opened.sessionId);
+  assert.deepEqual(ports.rs232[1].writes,[]);
+  assert.equal(manager.snapshot().reconnecting,false);
+  serialNumber = 'replacement';
+  ports.rs232[1].emit('close');
+  await waitFor(()=>manager.snapshot().autoReconnect===false);
+  assert.equal(ports.rs232.length,2);
+  assert.equal(manager.snapshot().status,'error');
+});
+
+test('manual disconnect cancels retries, including an in-flight enumeration', async t => {
+  const list = deferred(); let calls=0;
+  const { manager, ports } = fixture(t,{retryDelays:[1,1],list:{terminal:()=>++calls===1?[{path:'COM3'}]:list.promise}});
+  await manager.connect('terminal',{path:'COM3',config:DEFAULT_CONFIG,autoReconnect:true});
+  ports.terminal[0].emit('close');
+  await waitFor(()=>calls===2);
+  assert(manager.snapshot('terminal').reconnecting);
+  await manager.disconnect('terminal');
+  list.resolve([{path:'COM3'}]);
+  await delay(25);
+  assert.equal(ports.terminal.length,1);
+  assert.equal(manager.snapshot('terminal').autoReconnect,false);
+});
 
 test('manager creates exactly two workspaces and defaults only omitted workspace values', t => {
   const { manager, created } = fixture(t);

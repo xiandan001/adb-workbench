@@ -86,3 +86,18 @@ export function mergeRecordedStepPatch(step, patch) {
   for (const [key, coordinate, index] of fields) if (Object.hasOwn(patch, key)) points.at(index)[coordinate] = patch[key];
   return { ...next, points };
 }
+
+// Keep the task identity and policies, replacing only gesture/locator data.
+// Missing keys must be removed: a stale selector would override a new coordinate.
+export function replaceRecordedGesture(step, recorded) {
+  if (!recorded || recorded.type!==step.type || !['tap','longPress','swipe'].includes(step.type)) return step;
+  const next={...step};
+  const fields=['x','y','endX','endY','points','curvePoints','pathPoints','gestureSource',
+    'text','textContains','className','contentDesc','resourceId','packageName','selector','xpath','path','requireUnique'];
+  if (step.type!=='tap') fields.push('durationMs','longPressMode');
+  for (const key of fields) {
+    if (Object.hasOwn(recorded,key)) next[key]=recorded[key];
+    else delete next[key];
+  }
+  return next;
+}

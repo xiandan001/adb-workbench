@@ -29,7 +29,10 @@ function describePreflightIssue(issue) {
     case 'TASK_STATION_SERIAL_READ': return [tr('无法核对串口列表'), tr('核对端口后重新检查。')];
     case 'TASK_RS232_QUERY': return [tr('这条 RS232 命令不可用于自动任务，请重新选择并核对参数或回包规则。'), tr('返回编辑器核对步骤，再开始运行。')];
     case 'TASK_RS232_READBACK': return [tr('读回参数表无效，请核对每行的动作、只读查询和期望值。'), tr('返回编辑器核对步骤，再开始运行。')];
-    case 'TASK_RS232_SINGLE_ONLY': return [tr('此 RS232 步骤只能单次运行'), tr('在高级设置关闭自动化压测，再重新检查。')];
+    case 'TASK_RS232_SINGLE_ONLY': return [tr('此 RS232 步骤只能单次运行'),
+      issue.section==='steps' ? tr('请将该步骤移出循环，再重新检查。') : tr('在高级设置关闭自动化压测，再重新检查。')];
+    case 'TASK_RS232_LOOP_WRITE': return [tr('RS232 写入和读回循环必须限定次数，不能自动重试。'), tr('返回编辑器核对步骤，再开始运行。')];
+    case 'TASK_PROTOCOL_LOOP_LIMIT': return [tr('单条协议命令最多执行 10,000 次，请减少循环或重试次数。'), tr('返回编辑器核对步骤，再开始运行。')];
     case 'TASK_RS232_STEP_IDS': return [tr('RS232 步骤标识重复，请删除重复步骤后重新添加。'), tr('返回编辑器核对步骤，再开始运行。')];
     case 'TASK_FILE_REQUIRED': return [tr('缺少输入文件'), tr('打开该步骤，选择本次要用的文件。')];
     case 'TASK_FILE_LOCAL': return [tr('不是可核对的本地文件路径'), tr('打开该步骤，重新选择本机文件。')];

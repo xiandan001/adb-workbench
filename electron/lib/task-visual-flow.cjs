@@ -123,4 +123,4 @@ async function runFlow({task,run,stepRecord,invoke,publish,log,trim,now=Date.now
     if(!ok.every(Boolean))break;
   }
 }
-module.exports={validateFlow,runFlow,matches};
+module.exports={validateFlow,runFlow,matches,expand};

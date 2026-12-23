@@ -174,7 +174,8 @@ function launchWindows(tool, args, onPid, spawnProcess = spawn, lease) {
           await delay(500);
         }
       }
-      resolve({ startFailed: startFailed || !pid, cancelled, exitCode });
+      // A known PID has either passed WaitForExit or been confirmed gone (ESRCH).
+      resolve({ startFailed: startFailed || !pid, cancelled, exitCode, processExited: Boolean(pid) });
     });
     if (lease !== undefined) {
       child.stdin.on('error', () => { if (!pid) startFailed = true; });
@@ -240,15 +241,21 @@ function watchEvidence(target, mode, expectedMode, { onReady, onProgress } = {})
   let autoIdentity;
   let scan, modeConfirmed = false, ready = false, actual = false, written = false, completed = false, reason;
   let fullErase = false, formatted = false;
-  let lastUpdate = 0, lastProgress;
+  let lastUpdate = 0, lastProgress, deferredProgress;
   function publishProgress(percent, details) {
     if (!actual || reason || (lastProgress && progressStageOrder[details.stage] < progressStageOrder[lastProgress.stage])) return;
     const timestamp = Date.now();
     const current = details.partPercent ?? details.stagePercent ?? percent;
     if (lastProgress?.stage === details.stage && lastProgress.part === details.part) {
       const previous = lastProgress.partPercent ?? lastProgress.stagePercent ?? lastProgress.percent;
-      if (current === null || previous !== null && (current <= previous || current < 100 && timestamp - lastUpdate < 250)) return;
+      if (current === null || previous !== null && current <= previous) return;
+      if (previous !== null && current < 100 && timestamp - lastUpdate < 250) {
+        lastProgress = { ...details, percent };
+        deferredProgress = { percent, details };
+        return;
+      }
     }
+    deferredProgress = null;
     lastProgress = { ...details, percent };
     lastUpdate = timestamp;
     notify(onProgress, percent, details);
@@ -259,18 +266,19 @@ function watchEvidence(target, mode, expectedMode, { onReady, onProgress } = {})
       reason = 'mtk-mode-mismatch';
       return;
     }
+    const failureCode = event.receiveTimeout ? 'mtk-receive-timeout' : 'mtk-write-failed';
     if (event.command === 'ERASE-FLASH') {
       if (mode !== formatMode) reason = 'mtk-mode-mismatch';
       else if (event.outcome === 'request') {
         fullErase = false;
         formatted = false;
         publishProgress(null, { stage: 'formatting' });
-      } else if (event.outcome === 'failure') reason ||= 'mtk-write-failed';
+      } else if (event.outcome === 'failure') reason ||= failureCode;
       else formatted = actual && fullErase && !reason;
       return;
     }
     if (event.command !== writeCommand[mode]) reason = 'mtk-mode-mismatch';
-    else if (event.outcome === 'failure') reason ||= 'mtk-write-failed';
+    else if (event.outcome === 'failure') reason ||= failureCode;
     else if (event.outcome === 'request') {
       written = false;
       publishProgress(null, { stage: 'writing' });
@@ -331,6 +339,12 @@ function watchEvidence(target, mode, expectedMode, { onReady, onProgress } = {})
         case 'tool-completed': completed = written; break;
       }
     }
+    // A log read can contain a burst of progress followed by silence or a failure.
+    if (deferredProgress && (!running || reason || Date.now() - lastUpdate >= 250)) {
+      lastUpdate = Date.now();
+      notify(onProgress, deferredProgress.percent, deferredProgress.details);
+      deferredProgress = null;
+    }
   }
   return { consume, result: () => ({ confirmed: modeConfirmed && ready && actual && written && completed, reason }) };
 }
@@ -372,9 +386,15 @@ async function writeElevatedMtk({ tool, args, target, mode = 'download-only', pe
   for (let count = 0; count < maxTraceBytes / (128 * 1024); count++) await readEvents();
   if (end.cancelled) return failure('mtk-uac-cancelled');
   const verdict = evidence.result();
-  if (verdict.reason) return failure(verdict.reason);
   if (end.startFailed && !pid) return failure('mtk-tool-start-failed');
-  if (Number.isInteger(end.exitCode) && end.exitCode !== 0) return failure('mtk-write-failed');
+  const reason = verdict.reason || (Number.isInteger(end.exitCode) && end.exitCode !== 0 ? 'mtk-write-failed' : null);
+  if (reason) {
+    const exited = pid && (end.processExited === true || Number.isInteger(end.exitCode));
+    if (exited && (reason === 'mtk-write-failed' || reason === 'mtk-receive-timeout')) {
+      return { ...failure(reason), processExited: true };
+    }
+    return failure(reason);
+  }
   if (end.exitCode !== 0 || damagedTrace || !verdict.confirmed) return failure('mtk-write-unverified');
   return { transferCompleted: true, code: 'mtk-tool-reported-success' };
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FileInput, FolderOpen, History, Loader2, RefreshCw, Sparkles, Square, Trash2 } from 'lucide-react';
+import { Activity, FolderOpen, History, Loader2, RefreshCw, Sparkles, Square, Trash2 } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import SelectMenu from './SelectMenu.jsx';
 import PerformanceTraceControls from './PerformanceTraceControls.jsx';
@@ -31,6 +31,12 @@ const errors=()=>({
   remove_failed:tr('清除失败，请检查文件占用或权限后重试。'),
   incomplete:tr('仅获取到部分跟踪数据'),interrupted:tr('追踪已中断')});
 const activeState=status=>['recording','preparing','waiting-reboot','processing'].includes(status);
+// Timestamp the existing state updates; do not start a second clock for capture progress.
+function captureSnapshot(job) {
+  if(job?.status!=='recording'||!Number.isFinite(job.startedAt)||!(job.seconds>0))return job;
+  return {...job,elapsed:Math.min(job.seconds,Math.max(0,Math.floor((Date.now()-job.startedAt)/1000)))};
+}
+
 const message=code=>errors()[code]||tr('追踪不可用，请检查设备与本机存储。');
 function reportStatus(item,state) {
   if(item.reason==='empty'||item.reason==='no_events')return tr('无可用数据');
@@ -79,13 +85,13 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
   useEffect(()=>{
     const start=({detail})=>{
       if(!detail?.job)return;
-      setReport(null);setSelection(null);setJob(detail.job);setStateRetry(v=>v+1);
+      setReport(null);setSelection(null);setJob(captureSnapshot(detail.job));setStateRetry(v=>v+1);
     };
     window.addEventListener('workbench:trace-started',start);
     return ()=>window.removeEventListener('workbench:trace-started',start);
   },[]);
   const active=activeState(job?.status);
-  const button='inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs disabled:opacity-50 '+theme.button.secondary;
+  const button='wb-btn';
   const android=!!deviceId&&!deviceId.startsWith('hdc:');
   const scenario=scenes(),state=states(),summary=report?.summary;
   const request=useCallback(async(action,args={})=>{
@@ -139,7 +145,7 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
       try {
         const next=await request('state');
         if(!live)return;
-        setJob(next??null);
+        setJob(captureSnapshot(next??null));
         if (activeState(next?.status)) timer=setTimeout(refresh,1200);
         else {
           const records=await request('list');
@@ -172,7 +178,7 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
         consumed=true;
       }
       const data=await request(action,args);
-      setJob(data);setSelection(null);
+      setJob(captureSnapshot(data));setSelection(null);
       setReport(activeState(data.status)?null:data);
     } catch(failure){setError(failure.message);}
     finally{if(consumed)capacity.refresh();setPending('');}
@@ -201,24 +207,31 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
     const {kind,offset,startMs,pid}=summary.events[index];
     return act('detail',{id:report.id,event:index,...(needsTraceUpgrade(report)&&{anchor:{kind,offset,startMs,pid}})});
   };
-  return <div className="trace-workspace" data-dark={isDark}>
-    <PerformanceTraceControls condensed={!!report&&!active} {...{panel,setPanel,theme,isDark,deviceId,deviceSelector,android,online,pending,active,
-      scenario,capacity,button,retryCheck,act,setError,message,importHelp}}/>
+  return <div className="diagnostic-workspace trace-workspace" data-dark={isDark} data-report={!!report}>
+    {active?<section className={`trace-live diagnostic-header rounded-xl border ${theme.card}`}>
+      <div className="trace-heading">
+        <span><Activity size={22}/></span>
+        <div role="status">
+          <h3>{scenario[job.scene]} · {state[job.status]}</h3>
+          <p className="trace-muted">{job.deviceId} · {job.elapsed!=null&&job.elapsed+' / '}{job.seconds} s{job.bytes>0&&' · '+(job.bytes/1024).toFixed(1)+' KiB'}</p>
+          {job.status==='recording'&&<p className="trace-green">{tr('后台追踪中，切换页面不会中断采集。')}</p>}
+        </div>
+      </div>
+      <div className="trace-actions">
+        {job.status==='waiting-reboot'&&<>
+          {deviceId!==job.deviceId&&deviceSelector}
+          <button type="button" className="wb-btn wb-primary" disabled={!!pending||deviceId!==job.deviceId||!online} onClick={()=>act('recover',{id:job.id})}>{tr('取回开机跟踪')}</button>
+        </>}
+        <button type="button" className="wb-btn wb-danger" disabled={!!pending||job.status==='processing'||job.status==='preparing'} onClick={()=>act('stop',{id:job.id})}><Square size={14}/>{tr('停止追踪')}</button>
+      </div>
+      {job.status!=='waiting-reboot'&&<progress className="wb-meter" aria-label={state[job.status]}
+        value={job.elapsed} max={job.seconds||1}/>}
+    </section>:<PerformanceTraceControls condensed={!!report} {...{panel,setPanel,theme,isDark,deviceId,deviceSelector,android,online,pending,active,
+      scenario,capacity,retryCheck,act,setError,message,importHelp}}/>}
     {fileTask&&<PerformanceTraceProgress request={request} task={fileTask}/>}
-    {active&&<div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
-      {job.status==='recording'&&<p className="w-full text-xs">{tr('后台追踪中，切换页面不会中断采集。')}</p>}
-      <span className="mr-auto break-all">{job.deviceId} · {scenario[job.scene]} · {state[job.status]} · {job.seconds} s · {(job.bytes/1024).toFixed(1)} KiB</span>
-      {job.status==='waiting-reboot'&&<button type="button" className={button} disabled={!!pending||deviceId!==job.deviceId||!online} onClick={()=>act('recover',{id:job.id})}>{tr('取回开机跟踪')}</button>}
-      <button type="button" className={button} disabled={!!pending||job.status==='processing'||job.status==='preparing'} onClick={()=>act('stop',{id:job.id})}><Square size={13}/>{tr('停止追踪')}</button>
-    </div>}
     {error&&<p role="alert" className="trace-caution">{error}</p>}
     {notice&&<p role="status" className="trace-green">{notice}</p>}
-    {!history.length&&!report&&!active&&job!==undefined&&<div className="trace-empty">
-      <FileInput size={22}/>
-      <div><strong>{tr('点击上方「开始追踪」或「导入跟踪」查看分析。')}</strong>
-        <p className="trace-muted">{importHelp}</p></div>
-    </div>}
-    {(history.length>0||report)&&<section className="trace-library">
+    {(history.length>0||report)&&<section className={`trace-library rounded-xl border ${theme.card}`}>
       <div className="trace-library-tools">
         <div className="trace-history">
           <History size={16} aria-hidden="true"/>
@@ -233,11 +246,11 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
         {report&&<div className="trace-report-actions">
           {canAnalyzeAll&&<button type="button" data-trace-ai-all disabled={!!pending||aiBusy}
             title={tr('将全部 {0} 条异常带入 AI 中心，核对后分批发送。',{0:anomalyCount.toLocaleString(locale)})}
-            className={'trace-start '+theme.button.primary} onClick={analyzeAll}>
+            className="wb-btn wb-primary" onClick={analyzeAll}>
             {aiBusy?<Loader2 size={14} className="animate-spin"/>:<Sparkles size={14}/>}
             {aiBusy?tr('正在准备全部异常…'):tr('AI 分析全部异常')}
           </button>}
-          {!summary?.nativeOnly&&<AiContextButton primary={!canAnalyzeAll} label={selection?tr('AI 分析选中事件'):tr('AI 分析摘要')} disabled={!!pending||aiBusy}
+          {!summary?.nativeOnly&&<AiContextButton className={canAnalyzeAll?'wb-btn wb-outline':'wb-btn wb-primary'} primary={!canAnalyzeAll} label={selection?tr('AI 分析选中事件'):tr('AI 分析摘要')} disabled={!!pending||aiBusy}
             context={()=>performanceTraceContext(report,selection,scenario[report.scene],reportStatus(report,state))}/>}
           {!!report.bytes&&<>
             <button type="button" className={button} disabled={!!pending||active||updating} title={updating?tr('正在后台更新跟踪分析…'):tr('重新解析')} aria-label={tr('重新解析')}

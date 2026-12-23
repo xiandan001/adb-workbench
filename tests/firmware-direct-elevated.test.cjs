@@ -181,6 +181,61 @@ test('native format auto scan requires both literal erase authorization and curr
     { transferCompleted: true, code: 'mtk-tool-reported-success' });
 });
 
+test('native format auto scan distinguishes receive timeout from confirmation of vendor exit', async t => {
+  const trace = scan('', 'format-download') + nativeEcho('8&aabb&0&1') + erase() +
+    line('ConsoleMode::ConsoleModeRunner::cbDownloadProgress(): 1% of [super [23/24]] data has been sent (about 0.06G)', 'ConsoleModeRunner') +
+    line('ConsoleMode::ConsoleModeRunner::cbDownloadProgress(): 27% of [super [23/24]] data has been sent (about 1.58G)', 'ConsoleModeRunner') +
+    line('CmdExecutor::execute(): CMD:FLASH-ALL command execute failed, return error code: -1, error msg: data_mux receive timeout or canceled..', 'CmdExecutor') +
+    line('ConsoleMode::ConsoleModeEntry::run(): BaseException: err_msg[data_mux receive timeout or canceled.', 'ConsoleModeEntry');
+  const approved = automatic('format-all-download', true);
+  const f = await setup(t);
+  const progress = [];
+  const result = await writeElevatedMtk(approved, { onProgress: (_percent, details) => progress.push(details) }, {
+    ...f, spawnProcess() {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      queueMicrotask(async () => {
+        child.stdout.emit('data', Buffer.from('VEYLO_MTK_PID:' + pid + '\r\n'));
+        await f.add(trace);
+        child.stdout.emit('data', Buffer.from('VEYLO_MTK_EXIT:-1\r\n'));
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  });
+  assert.deepEqual(progress.at(-1), { stage: 'writing', part: 23, total: 24, partPercent: 27 });
+  assert.deepEqual(result, { transferCompleted: false, code: 'mtk-receive-timeout', processExited: true });
+
+  const interrupted = await setup(t);
+  const uncertain = await writeElevatedMtk(approved, {}, {
+    ...interrupted,
+    async launch(_tool, _args, onPid) { onPid(pid); await interrupted.add(trace); return { exitCode: null }; },
+  });
+  assert.deepEqual(uncertain, { transferCompleted: false, code: 'mtk-receive-timeout' });
+});
+
+test('helper close without a vendor exit marker waits for PID disappearance, not access denial', async t => {
+  const f = await setup(t);
+  let checks = 0;
+  const probe = t.mock.method(process, 'kill', () => {
+    throw Object.assign(new Error('simulated PID check'), { code: ++checks === 1 ? 'EPERM' : 'ESRCH' });
+  });
+  const result = await writeElevatedMtk(request, {}, {
+    ...f, spawnProcess() {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      queueMicrotask(async () => {
+        child.stdout.emit('data', Buffer.from('VEYLO_MTK_PID:' + pid + '\r\n'));
+        await f.add(scan('COM3') + echo('COM3') + commandResult('WRITE-PARTITIONS', false));
+        child.emit('close', 1);
+      });
+      return child;
+    },
+  });
+  assert.deepEqual(probe.mock.calls.map(call => call.arguments), [[pid, 0], [pid, 0]]);
+  assert.deepEqual(result, { transferCompleted: false, code: 'mtk-write-failed', processExited: true });
+});
+
 test('elevated formatting percent and numbered partition percent never become total percent', async t => {
   const f = await setup(t);
   const progress = [];
@@ -242,7 +297,7 @@ test('firmware upgrade accepts only the exact mode and the distinct FLASH-UPDATE
     [commandResult('WRITE-PARTITIONS'), { transferCompleted: false, code: 'mtk-mode-mismatch' }],
     [commandResult('FLASH-ALL'), { transferCompleted: false, code: 'mtk-mode-mismatch' }],
     [erase() + commandResult('FLASH-UPDATE'), { transferCompleted: false, code: 'mtk-mode-mismatch' }],
-    [commandResult('FLASH-UPDATE', false), { transferCompleted: false, code: 'mtk-write-failed' }],
+    [commandResult('FLASH-UPDATE', false), { transferCompleted: false, code: 'mtk-write-failed', processExited: true }],
   ]) {
     const f = await setup(t);
     const result = await writeElevatedMtk(request, {}, {
@@ -272,10 +327,10 @@ test('format-download needs literal permission, complete full erase, distinct im
     [erase(), { transferCompleted: false, code: 'mtk-write-unverified' }],
     [commandResult('FLASH-ALL'), { transferCompleted: false, code: 'mtk-write-unverified' }],
     [erase('userdata') + commandResult('FLASH-ALL'), { transferCompleted: false, code: 'mtk-write-unverified' }],
-    [erase('ALL', false) + commandResult('FLASH-ALL'), { transferCompleted: false, code: 'mtk-write-failed' }],
+    [erase('ALL', false) + commandResult('FLASH-ALL'), { transferCompleted: false, code: 'mtk-write-failed', processExited: true }],
     [commandResult('FLASH-ALL') + erase(), { transferCompleted: false, code: 'mtk-write-unverified' }],
     [erase() + commandResult('FLASH-ALL') + erase(), { transferCompleted: false, code: 'mtk-mode-mismatch' }],
-    [erase() + commandResult('FLASH-ALL', false), { transferCompleted: false, code: 'mtk-write-failed' }],
+    [erase() + commandResult('FLASH-ALL', false), { transferCompleted: false, code: 'mtk-write-failed', processExited: true }],
     [erase() + commandResult('WRITE-PARTITIONS'), { transferCompleted: false, code: 'mtk-mode-mismatch' }],
   ]) {
     const logs = await setup(t);
@@ -315,7 +370,7 @@ test('an unclean Windows exit cannot report write success even with all trace si
     ...f,
     async launch(toolArg, argsArg, onPid) { onPid(pid); await f.add(scan('COM3') + echo('COM3') + done); return { exitCode: 12 }; },
   });
-  assert.deepEqual(result, { transferCompleted: false, code: 'mtk-write-failed' });
+  assert.deepEqual(result, { transferCompleted: false, code: 'mtk-write-failed', processExited: true });
 });
 
 test('same COM is not accepted when V6 acquires a missing or different USB instance', async t => {

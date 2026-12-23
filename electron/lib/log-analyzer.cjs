@@ -673,10 +673,14 @@ function register(ipcMain, activities) {
       || event.senderFrame !== main.webContents.mainFrame) return { ok: false };
     const request = normalizeLogIncidentRequest(args);
     if (!request) return { ok: false };
-    return readLogIncidentContext(request, {
-      entries: realtimeLogStore.toArray(), deviceId: realtimeLogDeviceId,
+    const nearby = require('./performance-log-buffer.cjs').performanceLogs.read(request);
+    if (nearby?.rows.length) return nearby;
+    if (nearby && realtimeLogDeviceId !== request.deviceId) return nearby;
+    const retained = readLogIncidentContext(request, {
+      entries: realtimeLogDeviceId === request.deviceId ? realtimeLogStore.toArray() : [], deviceId: realtimeLogDeviceId,
       truncated: realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0,
     });
+    return retained.rows.length ? retained : nearby || retained;
   });
 
   // 导出日志到文件

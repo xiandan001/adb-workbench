@@ -68,6 +68,14 @@ export function buildPerformanceTimeline(samples) {
   });
 }
 
+export function performanceTimeTicks(points) {
+  if (points.length < 2) return [];
+  const start = points[0].timestamp;
+  const span = points.at(-1).timestamp - start;
+  const intervals = span >= 4000 ? 4 : span >= 2000 ? 2 : 1;
+  return Array.from({ length: intervals + 1 }, (_, i) => start + Math.round(span * i / intervals));
+}
+
 export function performanceTimelinePositions(points) {
   const start = points[0]?.timestamp;
   const span = points.at(-1)?.timestamp - start;

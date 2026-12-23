@@ -14,7 +14,6 @@ function DeviceQualityDraft({ deviceKey, ...props }) {
   const [failed, setFailed] = useState(false);
   const persist = useCallback(form => { if (deviceKey) setFailed(!writeQualityDraft(localStorage, deviceKey, form)); }, [deviceKey]);
   return <>
-    <p className={`mb-3 text-xs ${props.theme.textMuted}`}>{tr('本机保留最近 10 台设备的验证草稿；切换页面可继续，不会自动执行。')}</p>
     {failed && <p role="alert" className="mb-3 text-xs text-amber-500">{tr('验证草稿暂时无法保存，请保留当前页面后重试。')}</p>}
     <QualityCenter {...props} initialDraft={initialDraft} onDraftChange={persist} />
   </>;

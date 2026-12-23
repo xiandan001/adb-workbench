@@ -1,7 +1,7 @@
 const { tr } = require('./localization.cjs');
 const { validateSnapshot } = require('./task-rerun.cjs');
 const { createRunComparisonIdentity } = require('./task-run-manifest.cjs');
-const { copyTransaction } = require('./task-protocol-review.cjs');
+const { copyTransaction, loopIdentity, occurrence } = require('./task-protocol-review.cjs');
 const { runEvidence } = require('./task-run-provenance.cjs');
 
 const protocol = step => ['rs232Query', 'ipControlQuery'].includes(step.type);
@@ -30,7 +30,7 @@ function retained(record, round) {
       if (!positive(index) || round && index !== round) continue;
       if (!rounds.has(index)) rounds.set(index, { index, status: stress ? null : run.status, steps: [] });
       const row = rounds.get(index);
-      const at = row.steps.findIndex(s => s.id === step.id);
+      const at = row.steps.findIndex(s => s.id === step.id && occurrence(s) === occurrence(step));
       if (at < 0) row.steps.push(step);
       else row.steps[at] = step;
     }
@@ -51,7 +51,7 @@ function rowFailures(record, row, query, category) {
   const result = [];
   for (const [i, step] of row.steps.entries()) {
     if (!failed(step)) continue;
-    const txs = transactions.filter(t => t.stepId === step.id);
+    const txs = transactions.filter(t => t.stepId === step.id && occurrence(t) === occurrence(step));
     const type = classify(step, txs);
     if (category && category !== type) continue;
     if (query && ![step.id,step.label,...txs.flatMap(t => [t.commandId,t.title])].some(value => text(value,1024).toLowerCase().includes(query))
@@ -151,11 +151,11 @@ async function roundEvidence(record, archive, ref) {
   const lines = ['Round: ' + round, ...(row.warnings || []).filter(w => w.fail).map(w => text(w.detail || w.label,512))];
   for (const tx of txs.sort((a,b) => Number(a.status === 'pass') - Number(b.status === 'pass'))) {
     const { stepId, commandId, role, caseIndex, caseStatus, status, expected, actual, tx:TX, ack:ACK, rx:RX, truncated } = tx;
-    lines.push(JSON.stringify({ stepId, commandId, role, caseIndex, caseStatus, status, expected, actual, TX, ACK, RX, truncated }));
+    lines.push(JSON.stringify({ stepId, ...loopIdentity(tx), commandId, role, caseIndex, caseStatus, status, expected, actual, TX, ACK, RX, truncated }));
   }
   const content = [...lines,evidence.text].join('\n');
   evidence.text = content.slice(0, 64000);
-  evidence.truncated = content.length > 64000 || txs.some(tx => tx.truncated);
+  evidence.truncated = content.length > 64000 || !!row.preview || !!row.transactionTruncation || txs.some(tx => tx.truncated);
   return evidence;
 }
 
@@ -195,6 +195,8 @@ async function protocolDraft(record, archive, { scope, round, targetIndex, stepI
     script.steps = script.steps.slice(index);
   }
   if (scope !== 'full') {
+    // A partial diagnosis must not silently replay entire nested loops.
+    for (const step of script.steps) delete step.loops;
     script.mode = 'replay';
     script.loop = { count:1,durationMs:0,intervalMs:0,continueOnError:false };
   }

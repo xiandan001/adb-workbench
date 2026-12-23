@@ -16,7 +16,7 @@ test('the AI tools header groups refresh and disable, and the closed view can en
   const header = section.children.find(node => node.type === 'JSXElement');
   const markup = source.slice(header.start, header.end);
   assert.match(markup, /<h2[^>]*>.*AI 工具/);
-  assert.match(markup, /disabled=\{loading\} onClick=\{refresh\}/);
+  assert.match(markup, /disabled=\{loading\} onClick=\{refreshAll\}/);
   assert.match(markup, /onClick=\{onDisable\}[^>]*>.*关闭工具管理模块/);
 
   const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
@@ -46,7 +46,11 @@ test('AI tools explains the app model action and the external tool action before
   assert.equal(notice.openingElement.name.name, 'p');
   assert.equal(notice.openingElement.attributes.find(attribute => attribute.name?.name === 'role')?.value?.value, 'note');
   const markup = source.slice(notice.start, notice.end);
-  assert.ok(markup.includes(`tr("${message}")`));
+  assert.ok(markup.includes("tr('卓控台与外部工具独立配置，切换前请核对目标。')"));
+  const home = readFileSync(new URL('../src/components/ai-tools/AiProviderHome.jsx', import.meta.url),'utf8');
+  assert.match(home, /tr\('用于 \{0\}',\{0:selected.label\}\)/);
+  assert.match(home, /onAppModelApply\(provider.id, provider.model\)[\s\S]+?用于卓控台/);
+  assert.match(home, /onRequest\('config_preview', \{ toolId, providerId: provider.id \}\)/);
   assert.match(markup, /<Info[^>]+aria-hidden="true"/);
   assert.match(markup, /isDark/);
   assert.doesNotMatch(markup, /onClick|role="alert"|className="hidden|dismiss/);

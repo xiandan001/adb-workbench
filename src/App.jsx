@@ -64,7 +64,7 @@ import useDeskRecovery from './components/useDeskRecovery.js';
 import {pageSlots} from './shared/deskLayout.js';
 import { Appearance } from './shared/appearance.js';
 import { readApplicationRecents } from './shared/applicationPicker.js';
-import { Columns2 } from 'lucide-react';
+import { Columns2, BrainCircuit } from 'lucide-react';
 import { settingsCategoryForSection } from './shared/settingsNavigation.js';
 import { clearConfirmSuppressionMemory, isConfirmSuppressed, rememberConfirmSuppressed } from './shared/confirmMemory';
 import { isDarkTheme, resolveThemeKey } from './shared/theme';
@@ -81,6 +81,7 @@ import { readInitialNavigation } from './shared/workbenchUiState';
 import { applicationForDevice, emptyApplicationContext, nextApplicationContext, readApplicationContext, saveApplicationContext } from './shared/applicationContext';
 const SshWorkspace = lazy(() => import('./components/ssh/SshWorkspace'));
 const AiToolsWorkspace = lazy(() => import('./components/ai-tools/AiToolsWorkspace'));
+const AiQuickModel = lazy(() => import('./components/ai-tools/AiQuickModel'));
 const AiWorkspace = lazy(() => import('./components/AiWorkspace'));
 const WorkbenchHome = lazy(() => import('./components/WorkbenchHome'));
 const DeskIde = lazy(() => import('./components/DeskIde.jsx'));
@@ -152,6 +153,7 @@ function App() {
   const activeCenter = getWorkbenchCenter(activeTab);
   const [aiWorkspaceMode, setAiWorkspaceMode] = useState('analysis');
   const [toolsEnabled, setToolsEnabled] = useState(() => localStorage.getItem('ai.optional-tools') !== 'off');
+  const [quickModel, setQuickModel] = useState(false);
   const [aiWorkspaceModeRequest, setAiWorkspaceModeRequest] = useState(null);
   const aiCenterActive = activeCenter?.id === 'ai-center';
   const centerTabs = aiCenterActive ? { ...activeCenter, pages: [
@@ -2230,6 +2232,10 @@ function App() {
 
           <div className="workbench-top-tools">
             <div className={`workbench-global-tools ${t.textMuted}`}>
+              {toolsEnabled && activeTab !== 'ai-tools' && <button type="button" title={tr('切换卓控台模型')} aria-label={tr('切换卓控台模型')}
+                className="workbench-tool-icon" onClick={() => setQuickModel(true)}><BrainCircuit size={17}/></button>}
+              {quickModel && toolsEnabled && <Suspense fallback={null}><AiQuickModel theme={t} onRequest={requestAiTools}
+                showToast={showToast} onClose={()=>setQuickModel(false)}/></Suspense>}
               <button type="button" onClick={() => setCommandPaletteOpen(true)} title={tr('搜索功能、设置和报告')}
                 aria-label={tr('搜索功能、设置和报告')} className="workbench-tool-icon"><Search size={17} /></button>
               <WorkbenchWorksets theme={t} devices={devices} deviceId={activeDeviceId} packageName={selectedApplication} page={activeTab} onRestore={restoreWorkset}
@@ -2533,7 +2539,9 @@ function App() {
           )}
           </DockPage>
           <DockPage target={sideFor('serial')}>
-          {(activeTab === 'serial' || sideFor('serial') !== null) && <SerialPanel theme={t} showToast={showToast} worksetRequest={worksetRequest} onWorksetContext={rememberWorksetContext} navigationRequest={serialNavigation} onNavigationHandled={setSerialNavigation} />}
+          {(activeTab === 'serial' || sideFor('serial') !== null) && <SerialPanel theme={t} showToast={showToast} worksetRequest={worksetRequest} onWorksetContext={rememberWorksetContext}
+            onOpenTrafficDraft={protocolDraft => { setFileDrop({requestId:crypto.randomUUID(),protocolDraft}); setActiveTab('tasks'); }}
+            navigationRequest={serialNavigation} onNavigationHandled={setSerialNavigation} />}
           </DockPage>
           <DockPage target={sideFor('ai-workspace')}>
           {(aiVisited || sideFor('ai-workspace')) && <div className="ai-workspace-host" hidden={activeTab !== 'ai-workspace' && !sideFor('ai-workspace')}>
@@ -2668,6 +2676,7 @@ function App() {
           {(activeTab === 'performance' || sideFor('performance') !== null) && (
             <PerformanceDashboard
               devices={devices}
+              deviceNames={deviceNames}
               activeDeviceId={activeDeviceId}
               onActiveDeviceChange={chooseDevice}
               theme={theme}

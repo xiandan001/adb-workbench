@@ -1,9 +1,10 @@
+import useTrafficHeight from '../shared/useTrafficHeight.js';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { getLocale, tr, useLocale } from '../shared/i18n.js';
 import { serialTransactionName, serialTransactionStatus, serialTransactionValue, serialTransactionRecord, serialTransactionEvidence, serialTxGuidance } from '../shared/serialTransactions.js';
 import SerialReplyCheckDetails from './SerialReplyCheckDetails.jsx';
 
-const HEIGHT = 308, ROW_HEIGHT = 90;
+const ROW_HEIGHT = 90;
 const success = new Set(['matched', 'completed', 'result']);
 const warning = new Set(['timeout', 'ambiguous', 'write-failed', 'rejected', 'transport-error']);
 function replyCaption(status) {
@@ -21,12 +22,13 @@ export default function SerialTransactionsView({ transactions, entries, followin
   const [selection, setSelection] = useState(null);
   const detail = active && selection && transactions.find(item => item.id === selection.id && item.sessionId === selection.sessionId && item.replyCheck);
   if (selection && !detail) setSelection(null);
-  const maximum = Math.max(0, transactions.length * ROW_HEIGHT - HEIGHT), top = following ? maximum : Math.min(scrollTop, maximum);
-  const start = Math.max(0, Math.floor(top / ROW_HEIGHT) - 2), rows = transactions.slice(start, start + Math.ceil(HEIGHT / ROW_HEIGHT) + 5);
-  useLayoutEffect(() => { if (active && following && region.current) region.current.scrollTop = region.current.scrollHeight; }, [active, transactions, following]);
+  const height = useTrafficHeight(region,active);
+  const maximum = Math.max(0, transactions.length * ROW_HEIGHT - height), top = following ? maximum : Math.min(scrollTop, maximum);
+  const start = Math.max(0, Math.floor(top / ROW_HEIGHT) - 2), rows = transactions.slice(start, start + Math.ceil(height / ROW_HEIGHT) + 5);
+  useLayoutEffect(() => { if (active && following && region.current) region.current.scrollTop = region.current.scrollHeight; }, [active, transactions, following, height]);
   const record = resolveRecord || (id => serialTransactionRecord(entries, id));
   return <div className="space-y-2">
-    <div ref={region} role="region" aria-label={label} tabIndex={0} style={{ height: HEIGHT }} className={`overflow-auto rounded-lg border ${theme.input}`}
+    <div ref={region} role="region" aria-label={label} tabIndex={0} style={{ height: 'var(--serial-view-height,308px)' }} className={`overflow-auto rounded-lg border ${theme.input}`}
       onScroll={event => { if (!active) return; const node = event.currentTarget; setScrollTop(node.scrollTop); if (following && node.scrollHeight - node.scrollTop - node.clientHeight > ROW_HEIGHT) onFollowing(false); }}>
       {!transactions.length ? <p className={`flex h-full items-center justify-center p-4 text-center text-xs ${theme.textMuted}`}>{entries.length ? tr('暂无匹配应答') : tr('尚无已识别命令。未识别报文保留在原始收发中。')}</p>
         : <div style={{ height: transactions.length * ROW_HEIGHT, position: 'relative' }}>{rows.map((item, index) => {
@@ -39,11 +41,11 @@ export default function SerialTransactionsView({ transactions, entries, followin
           const caption = item.protocol === 'tcl' && item.status === 'accepted' ? '' : replyCaption(verdict);
           const badge = verdict === 'pass' ? 'bg-emerald-700 text-white' : verdict === 'fail' ? 'bg-red-700 text-white' : `border border-current/20 ${theme.textMuted}`;
           return <article key={item.id} data-serial-transaction-id={item.id} data-serial-transaction-status={item.status} data-serial-reply-check-status={verdict} style={{ height: ROW_HEIGHT, top: (start + index) * ROW_HEIGHT, position: 'absolute' }} className="left-0 w-full min-w-0 space-y-1 border-b border-slate-400/15 px-3 py-2 text-xs">
-            <div className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 truncate font-medium" title={serialTransactionName(item, locale)}>{serialTransactionName(item, locale)}</span>{item.protocol === 'tcl' && <span className={`rounded border border-current/15 px-1.5 text-[10px] ${theme.textMuted}`}>TCL</span>}
+            <div className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 truncate font-medium" title={serialTransactionName(item, locale)}><span className="me-1.5 font-mono text-[11px] opacity-70">#{item.id}</span>{serialTransactionName(item, locale)}</span>{item.protocol === 'tcl' && <span className={`rounded border border-current/15 px-1.5 text-[10px] ${theme.textMuted}`}>TCL</span>}
               {caption && <button type="button" aria-haspopup="dialog" aria-expanded={detail === item} title={tr('查看回包校验详情')} disabled={!active} onClick={() => setSelection(detail === item ? null : { id: item.id, sessionId: item.sessionId })}
                 className={`max-w-[50%] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 ${badge}`}>{caption}</button>}
             </div>
-            <div className="flex min-w-0 items-center gap-2"><span className={`min-w-0 flex-1 truncate ${success.has(item.status) && verdict !== 'fail' ? 'text-emerald-500' : warning.has(item.status) ? 'text-amber-500' : theme.textMuted}`} title={[status, guidance?.hint].filter(Boolean).join(' · ')}>{status}</span><span className={`shrink-0 text-[10px] ${theme.textMuted}`}>{Number.isFinite(item.elapsedMs) ? `${item.elapsedMs} ms` : new Date(item.requestAt).toLocaleTimeString(getLocale())}</span></div>
+            <div className="flex min-w-0 items-center gap-2"><span className={`min-w-0 flex-1 truncate ${success.has(item.status) && verdict !== 'fail' ? 'text-emerald-500' : warning.has(item.status) ? 'text-amber-500' : theme.textMuted}`} title={[status, guidance?.hint].filter(Boolean).join(' · ')}>{status}</span><span className={`shrink-0 text-[10px] ${theme.textMuted}`}>{item.writeState==='written' && Number.isFinite(item.elapsedMs) && item.status!=='ambiguous' ? `${item.elapsedMs} ms` : new Date(item.requestAt).toLocaleTimeString(getLocale())}</span></div>
             <div className={`flex min-w-0 items-center gap-1 ${theme.textMuted}`}><span className="min-w-0 flex-1 truncate font-mono text-[10px]" title={[value || observed, guidance?.hint].filter(Boolean).join(' · ') || undefined}>{value || observed || (evicted ? tr('部分原始记录已移出当前缓存。') : '')}</span>
               {evidence.map(([label, id]) => {
                 const available = !!record(id, item.sessionId);

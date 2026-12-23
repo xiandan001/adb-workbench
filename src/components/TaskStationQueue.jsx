@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CalendarClock, RefreshCw } from 'lucide-react';
+import { CalendarClock, RefreshCw, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
 import SelectMenu from './SelectMenu.jsx';
@@ -111,23 +111,24 @@ function StationReservations({theme,scripts,onReview}) {
 
 export default function TaskStationQueue(props) {
   useLocale();
-  const [open,setOpen]=useState(false);
   const section=useRef(null);
   const {focusQueue,onQueueOpened}=props;
   useEffect(()=>{
     if(!focusQueue||!section.current)return;
     const el=section.current;
-    el.open=true;
     const frame=requestAnimationFrame(()=>{
-      el.querySelector('summary')?.focus({preventScroll:true});
+      el.focus({preventScroll:true});
       el.scrollIntoView({block:'nearest'});
       onQueueOpened?.();
     });
     return ()=>cancelAnimationFrame(frame);
   },[focusQueue,onQueueOpened]);
   if(!window.electronAPI?.stationQueueRead) return null;
-  return <details ref={section} className={'rounded-xl border '+props.theme.card} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary className="flex cursor-pointer items-center gap-2 p-3 text-sm font-semibold"><CalendarClock size={16}/>{tr('工位预约与队列')}</summary>
-    {open && <StationReservations {...props}/>}
-  </details>;
+  return <section ref={section} tabIndex={-1} className={'rounded-xl border '+props.theme.card}>
+    <header className="flex items-center justify-between gap-3 px-4 py-2">
+      <h3 className="flex items-center gap-2 text-sm font-semibold"><CalendarClock size={16}/>{tr('工位预约与队列')}</h3>
+      <button type="button" className="wb-icon-btn wb-ghost wb-compact" aria-label={tr('收起')} onClick={props.onClose}><X/></button>
+    </header>
+    <StationReservations {...props}/>
+  </section>;
 }

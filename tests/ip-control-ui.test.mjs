@@ -20,6 +20,7 @@ function mount(api, saved) {
     readEndpoint: (_, mode) => model.readEndpoint(saved, mode), saveEndpoint: (value, _, mode) => model.saveEndpoint(value, saved, mode), useLocale: () => 'zh-CN',
     tr: (str, args = []) => str.replace(/\{(\d+)\}/g, (all, key) => args[key] ?? all), jsx: (type, props, ...children) => ({ type, props: { ...props, children } }),
     lazy: () => 'ProtocolPanel', Suspense: 'Suspense', AiContextButton:'AiContextButton', IpControlHistory: 'IpControlHistory', IpControlTraffic:'IpControlTraffic', IpControlSavedCommands:'IpControlSavedCommands',
+    SerialDivider:'SerialDivider',SerialFavorites:'SerialFavorites',TimedSend:'TimedSend',
     appendIpSendHistory: value => sentHistory.push({...value}), requestAnimationFrame: () => 1,
     setInterval(fn) { timer = fn; return 1; }, clearInterval() {},
     useEffect(fn, deps = []) { const i = cursor++; if (!slots[i] || deps.some((value, index) => value !== slots[i][index])) { slots[i] = deps; effects.push(fn); } },
@@ -116,6 +117,23 @@ test('the IP protocol shortcut stays visible outside the command fold and only f
   ui.button('命令工具').props.onClick(); inspect(false);
   assert.deepEqual(calls, []);
   ui.dispose();
+});
+
+test('IP reconnect explicitly opted in, retrying never enables send, disconnect cancels', async () => {
+  const calls=[]; let state=view();
+  const ui=mount({ipControlRead:async()=>state,ipControlConnect:async target=>{
+    calls.push(target.autoReconnect);
+    state=view('error','retained',{...target,reconnecting:true,reconnectAttempt:2});
+    return {ok:true};
+  },ipControlDisconnect:async ({sessionId})=>{calls.push(sessionId);return {ok:true};}},storage());
+  ui.tree(); await ui.drain();
+  assert.equal(ui.button('自动重连').props['aria-checked'],false);
+  ui.button('自动重连').props.onClick();
+  assert.deepEqual(calls,[]);
+  ui.submit(); await ui.drain();
+  assert.equal(ui.button('发送').props.disabled,true);
+  ui.button('停止重连').props.onClick();await ui.drain();
+  assert.deepEqual(calls,[true,'retained']);ui.dispose();
 });
 
 test('actual controls: no auto-connect; validate, refuse, retry, fill without sending, explicit exact-session send', async () => {

@@ -76,7 +76,7 @@ function createTaskAdmission(queue,onLost=()=>{}) {
 }
 
 function firmwareClaim(queue,stationId='local') {
-  return ({id,platform})=>{
+  const claim=({id,platform})=>{
     const plan={taskId:'flash-'+id,stationId,stationRevision:1,kind:'firmware',targetGeneration:id,
       owner:'Desktop',reason:platform.toUpperCase(),resources:['flash:'+stationId]};
     const grant=queue.claim(plan);
@@ -84,6 +84,24 @@ function firmwareClaim(queue,stationId='local') {
     return (phase,unknown=false)=>unknown ? queue.uncertain(grant.taskId,grant.fence) :
       queue.complete(grant.taskId,grant.fence,['written','verified'].includes(phase)?'completed':phase==='cancelled'?'cancelled':'failed');
   };
+  // Bind the operator's acknowledgement to one local, already interrupted job.
+  const pending=()=>{
+    if (stationId!=='local') return null;
+    const rows=queue.snapshot().jobs.filter(job=>job.status==='reconcile' && job.stationId===stationId &&
+      job.kind==='firmware' && job.shared===false && job.owner==='Desktop' && ['MTK','RK'].includes(job.reason) &&
+      job.taskId==='flash-'+job.targetGeneration && job.resources.length===1 && job.resources[0]==='flash:local' && queue.canAccess(job));
+    return rows.length===1 ? rows[0] : null;
+  };
+  claim.pending=()=>{
+    const job=pending();
+    if (!job) return null;
+    return {platform:job.reason,release:()=>{
+      const current=pending();
+      return current?.taskId===job.taskId && current.fence===job.fence &&
+        queue.reconcile(job.taskId,job.fence,'failed').ok===true;
+    }};
+  };
+  return claim;
 }
 
 module.exports={taskPlan,createTaskAdmission,firmwareClaim};

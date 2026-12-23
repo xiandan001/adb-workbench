@@ -14,7 +14,7 @@ const { tclRequestContract } = require('./serial-tcl-transactions.cjs');
 const { resolveBuiltinXbh, resolveBuiltinTcl } = require('./rs232-builtin-reply-rules.cjs');
 const { serialTimeoutKind } = require('./serial-response-observation.mjs');
 const protocolReview = require('./task-protocol-review.cjs');
-const { stressPlan } = require('./task-stress-loop.cjs');
+const { stressPlan, protocolAttempts } = require('./task-stress-loop.cjs');
 
 const COMMANDS = new Map([...xbh, ...tcl].map(item => [item.id, item]));
 const CUSTOM_ID = /^custom-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -151,6 +151,7 @@ function serialPlan(script) {
 function validateSerialPlan(script) {
   const plan = serialPlan(script);
   if (!plan.active) return { ...plan, commands: [] };
+  require('./task-loop-model.mjs').validateStepLoops(script.steps);
   const ids = plan.queries.map(step => step.id);
   if (ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length) {
     throw taskSerialError('TASK_RS232_STEP_IDS', tr('RS232 步骤标识重复，请删除重复步骤后重新添加。'));
@@ -161,7 +162,8 @@ function validateSerialPlan(script) {
     catch (error) { throw Object.assign(error, { stepIndex: script.steps.indexOf(step) }); }
   });
   if (new Set(commands.map(command => command.stepId)).size !== commands.length) throw taskSerialError('TASK_RS232_STEP_IDS', tr('RS232 步骤标识重复，请删除重复步骤后重新添加。'));
-  const sourceIndex = command => script.steps.findIndex(step => step.id === (command.parentStepId || command.stepId));
+  const indexById = new Map(script.steps.map((step, index) => [step.id, index]));
+  const sourceIndex = command => indexById.get(command.parentStepId || command.stepId);
   const invalid = commands.findIndex(command => !command.commandId);
   if (invalid >= 0) {
     throw Object.assign(taskSerialError('TASK_RS232_QUERY', tr('这条 RS232 命令不可用于自动任务，请重新选择并核对参数或回包规则。')),
@@ -169,12 +171,20 @@ function validateSerialPlan(script) {
   }
   const schedule = stressPlan(script);
   if (!schedule) throw taskSerialError('TASK_RS232_LIMIT', tr('请核对压测轮数、最长时长和轮次间隔。'));
-  const singleOnly = schedule.stress ? commands.findIndex(command => command.singleOnly) : -1;
-  if (singleOnly >= 0) {
-    throw Object.assign(taskSerialError('TASK_RS232_SINGLE_ONLY', tr('该 RS232 步骤仅允许单次任务，不能加入循环压测。')),
-      { stepIndex: sourceIndex(commands[singleOnly]) });
-  }
-  return { ...plan, commands: commands.map(command => ({ ...command, attempts: schedule.attempts })) };
+  const reviewed = commands.map(command => {
+    const stepIndex = sourceIndex(command);
+    const step = script.steps[stepIndex];
+    if (command.singleOnly && (schedule.stress || step.loops?.length)) {
+      throw Object.assign(taskSerialError('TASK_RS232_SINGLE_ONLY', tr('该 RS232 步骤仅允许单次任务，不能加入循环压测。')), { stepIndex });
+    }
+    const attempts = protocolAttempts(step, schedule, stepIndex);
+    if (step.loops?.length && (command.requiresConfirmation || command.parentStepId) &&
+        (attempts === null || step.loops.some(loop => loop.retries > 0))) {
+      throw Object.assign(taskSerialError('TASK_RS232_LOOP_WRITE', tr('RS232 写入和读回循环必须限定次数，不能自动重试。')), { stepIndex });
+    }
+    return { ...command, attempts };
+  });
+  return { ...plan, commands: reviewed };
 }
 
 function resultStatus(evidence, command) {

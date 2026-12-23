@@ -8,7 +8,28 @@ const time = value => { const result = typeof value === 'number' ? value : Date.
 function content(value) {
   if (typeof value === 'string') return value;
   if (!Array.isArray(value)) return '';
-  return value.map(block => ['text', 'input_text', 'output_text'].includes(block?.type) ? text(block.text) : block?.type === 'tool_use' || block?.type === 'function_call' ? tr("[工具调用：{0}]", { 0: text(block.name) }) : block?.type === 'tool_result' ? tr("[工具返回]") : '').filter(Boolean).join('\n');
+  return value.map(block => ['text', 'input_text', 'output_text'].includes(block?.type) || (!block?.type && typeof block?.text === 'string') ? text(block.text) : block?.type === 'tool_use' || block?.type === 'function_call' ? tr("[工具调用：{0}]", { 0: text(block.name) }) : block?.type === 'tool_result' ? tr("[工具返回]") : '').filter(Boolean).join('\n');
+}
+
+// Only peel known CLI envelopes at the start. The original message remains
+// available for viewing, copying and full-text search, including tool context.
+function requestTitle(value) {
+  let body = Array.isArray(value) ? content(value.filter(block => !['tool_use','tool_result','function_call'].includes(block?.type))) : text(value);
+  body = body.trim().replace(/^# AGENTS\.md instructions for [^\n]*\n\s*(?=<instructions>)/i, '');
+  for (let n = 0; n < 12; n++) {
+    const tag = /^<(instructions|environment_context|app-context|local-command-(?:stdout|stderr|caveat)|ide_opened_file|ide_selection|command-(?:message|name)|system-reminder)>/i.exec(body)?.[1];
+    if (!tag) break;
+    const end = body.indexOf('</' + tag + '>');
+    if (end < 0) return '';
+    body = body.slice(end + tag.length + 3).trimStart();
+  }
+  if (/^<command-args>/i.test(body)) body = body.slice(14).split('</command-args>',1)[0];
+  if (/^# (?:Files mentioned by the user|Context from my IDE setup):|^## My request(?: for Codex)?:/i.test(body)) {
+    const header = /^## My request(?: for Codex)?:\s*/im.exec(body);
+    if (!header) return '';
+    body = body.slice(header.index + header[0].length);
+  }
+  return body.trim().replace(/\s+/g, ' ').slice(0, 160).replace(/[\uD800-\uDBFF]$/, '');
 }
 function normalizedUsage(value, names) {
   if (!value || typeof value !== 'object') return null;
@@ -36,22 +57,28 @@ function readRows(raw, format) {
 }
 
 /** Read-only views: source text is never interpreted as markup, instructions or executable commands. */
-function parseSession(raw, toolId, format = 'jsonl') {
+function parseSession(raw, toolId, format = 'jsonl', page) {
   if (typeof raw !== 'string' || raw.includes('\0')) throw fail('AI_TOOLS_SESSION_FORMAT', tr("会话不是有效文本"));
   const decoded = readRows(raw, format); const messages = []; const seenMessages = new Set(); const usages = new Map();
   const meta = { sessionId: '', cwd: '', model: '', title: '', startedAt: null, updatedAt: null };
-  let clipped = Boolean(decoded.incomplete); let characters = 0; let codexTotal = null; let codexCounterSeen = false;
-  const addUsage = (id, usage, model) => { if (usage) usages.set(short(id), { ...usage, model: short(model) || meta.model || tr("未知模型") }); };
+  let clipped = Boolean(decoded.incomplete); let characters = 0; let messageCount = 0; let codexTotal = null; let codexCounterSeen = false;
+  const addUsage = (id, usage, model, timestamp) => { if (usage) usages.set(short(id), { ...usage, model: short(model) || meta.model || tr("未知模型"), timestamp:time(timestamp) }); };
   const addMessage = (id, role, value, timestamp) => {
     if (!['user', 'assistant', 'system', 'tool'].includes(role)) return;
     const body = content(value); if (!body) return;
     if (id && seenMessages.has(id)) return;
     if (id) seenMessages.add(id);
-    if (role === 'user' && !meta.title) meta.title = body.replace(/\s+/g, ' ').slice(0, 160);
+    const title = role === 'user' && requestTitle(value);
+    if (title && !meta.title) meta.title = title;
     const ts = time(timestamp); if (ts !== null) { meta.startedAt = meta.startedAt === null ? ts : Math.min(meta.startedAt, ts); meta.updatedAt = meta.updatedAt === null ? ts : Math.max(meta.updatedAt, ts); }
+    const index = messageCount++;
+    if (page?.index) { page.index.push(body); return; }
+    if (page && (index < page.offset || index >= page.offset + 50)) return;
     if (messages.length >= 2000 || characters >= 1024 * 1024) { clipped = true; return; }
-    const shown = body.slice(0, Math.min(16000, 1024 * 1024 - characters)); characters += shown.length;
-    messages.push({ id: short(String(id || messages.length)), role, text: shown, timestamp: ts, truncated: body.length > shown.length });
+    const from = page?.hit?.messageIndex === index ? Math.max(0, page.hit.offsetInMessage - 1500) : 0;
+    const shown = body.slice(from, from + Math.min(16000, 1024 * 1024 - characters)); characters += shown.length;
+    const context = role === 'system' || role === 'tool' || role === 'user' && !title;
+    messages.push({ id: short(String(id || index)), role, text: shown, timestamp: ts, truncated: body.length > shown.length, ...(from && { textOffset:from }), ...(context && { context:true }) });
   };
   let rows = decoded.rows;
   if (toolId === 'gemini') {
@@ -79,23 +106,23 @@ function parseSession(raw, toolId, format = 'jsonl') {
           // Cumulative counters are not individual requests. Repeated snapshots add nothing;
           // a reset starts a new segment rather than silently subtracting already seen usage.
           const delta = Object.fromEntries(Object.entries(next).map(([key, value]) => [key, value === null ? null : codexTotal?.[key] !== null && codexTotal?.[key] !== undefined && value >= codexTotal[key] ? value - codexTotal[key] : value]));
-          addUsage(`counter-${index}`, delta, meta.model); codexTotal = { ...codexTotal, ...Object.fromEntries(Object.entries(next).filter(([, value]) => value !== null)) }; codexCounterSeen = true;
+          addUsage(`counter-${index}`, delta, meta.model, row.timestamp); codexTotal = { ...codexTotal, ...Object.fromEntries(Object.entries(next).filter(([, value]) => value !== null)) }; codexCounterSeen = true;
         }
       }
     } else if (toolId === 'claude') {
       meta.sessionId = short(row.sessionId) || meta.sessionId; meta.cwd = short(row.cwd, 4096) || meta.cwd;
       const message = row.message;
-      if (message) { meta.model = short(message.model) || meta.model; addMessage(row.uuid || message.id, message.role || row.type, message.content, row.timestamp); if ((message.role || row.type) === 'assistant') addUsage(message.id || row.uuid || `row-${index}`, normalizedUsage(message.usage, nativeNames), message.model); }
+      if (message) { meta.model = short(message.model) || meta.model; addMessage(row.uuid || message.id, message.role || row.type, message.content, row.timestamp); if ((message.role || row.type) === 'assistant') addUsage(message.id || row.uuid || `row-${index}`, normalizedUsage(message.usage, nativeNames), message.model, row.timestamp); }
     } else if (toolId === 'gemini') {
       meta.model = short(row.model) || meta.model;
       addMessage(row.id, row.type === 'gemini' ? 'assistant' : row.type, row.content, row.timestamp);
-      if (row.type === 'gemini') addUsage(row.id || `row-${index}`, normalizedUsage(row.tokens, { input: 'input', output: 'output', cached: 'cached', cacheWrite: 'cacheWrite' }), row.model);
+      if (row.type === 'gemini') addUsage(row.id || `row-${index}`, normalizedUsage(row.tokens, { input: 'input', output: 'output', cached: 'cached', cacheWrite: 'cacheWrite' }), row.model, row.timestamp);
     } else if (toolId === 'pi') {
       if (row.type === 'session') { meta.sessionId = short(row.id); meta.cwd = short(row.cwd, 4096); }
       if (row.type === 'message' && row.message) {
         const message = row.message; meta.model = short(message.model) || meta.model;
         addMessage(row.id, message.role === 'toolResult' ? 'tool' : message.role, message.content, row.timestamp || message.timestamp);
-        if (message.role === 'assistant') addUsage(row.id || `row-${index}`, normalizedUsage(message.usage, { input: 'input', output: 'output', cached: 'cacheRead', cacheWrite: 'cacheWrite' }), message.model);
+        if (message.role === 'assistant') addUsage(row.id || `row-${index}`, normalizedUsage(message.usage, { input: 'input', output: 'output', cached: 'cacheRead', cacheWrite: 'cacheWrite' }), message.model, row.timestamp || message.timestamp);
       }
     }
   }
@@ -103,24 +130,44 @@ function parseSession(raw, toolId, format = 'jsonl') {
   // without correlating turns. State this explicitly instead of inventing a billed total.
   const uncounted = toolId === 'codex' && !codexCounterSeen && rows.some(row => row.type === 'token_usage_record');
   const aggregated = summarizeUsage([{ toolId, usage: [...usages.values()] }]);
-  return { ...meta, messages, usage: aggregated.models, invalidLines: decoded.invalid, truncated: clipped, usageIncomplete: uncounted || Boolean(decoded.incomplete) || aggregated.incomplete,
+  return { ...meta, messages, messageCount, usage: aggregated.models, daily:aggregated.daily, undated:aggregated.undated, invalidLines: decoded.invalid, truncated: clipped, usageIncomplete: uncounted || Boolean(decoded.incomplete || decoded.invalid) || aggregated.incomplete,
     note: uncounted ? tr("当前文件只有逐轮用量记录，未纳入累计统计") : tr("本地文件中的 token 统计，不代表服务商额度或最终账单") };
 }
 
+function usageDay(timestamp) {
+  if (!Number.isFinite(timestamp) || Math.abs(timestamp)>8.64e15) return;
+  const d=new Date(timestamp);
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+}
+function sumInto(groups,key,attrs,usage) {
+  const row = groups.get(key) || { ...attrs, input:null, output:null, cached:null, cacheWrite:null, observations:0 };
+  row.observations++;
+  for (const field of ['input','output','cached','cacheWrite']) {
+    if (Number.isSafeInteger(usage[field])) row[field] = Math.min(Number.MAX_SAFE_INTEGER,(row[field] ?? 0) + usage[field]);
+  }
+  groups.set(key,row);
+}
 function summarizeUsage(sessions) {
-  const models = new Map(); let sessionsWithUsage = 0; let incomplete = false;
+  const models = new Map(), daily=new Map();
+  let sessionsWithUsage = 0, undated=0, incomplete = false;
   for (const session of sessions) {
     if (session.usage.length) sessionsWithUsage++;
+    if (session.usageIncomplete) incomplete = true;
+    undated+=session.undated || 0;
     for (const usage of session.usage) {
       let key = `${session.toolId}:${usage.model}`; let model = usage.model;
       if (!models.has(key) && models.size >= 64) { key = `${session.toolId}:bounded-other`; model = tr("其他模型（受容量限制合并）"); incomplete = true; }
-      const row = models.get(key) || { toolId: session.toolId, model, input: null, output: null, cached: null, cacheWrite: null, observations: 0 };
-      row.observations++;
-      for (const field of ['input', 'output', 'cached', 'cacheWrite']) if (usage[field] !== null && Number.isSafeInteger(usage[field])) row[field] = Math.min(Number.MAX_SAFE_INTEGER, (row[field] ?? 0) + usage[field]);
-      models.set(key, row);
+      sumInto(models,key,{toolId:session.toolId,model},usage);
+    }
+    for (const usage of session.daily || session.usage) {
+      const date = usage.date || usageDay(usage.timestamp);
+      if (!date) { undated++; continue; }
+      const key = [date,session.toolId,usage.model].join(':');
+      if (daily.size>=1024 && !daily.has(key)) { incomplete=true; continue; }
+      sumInto(daily,key,{date,toolId:session.toolId,model:usage.model},usage);
     }
   }
-  return { sessionsWithUsage, models: [...models.values()], incomplete, note: tr("只统计本次读取到的本地会话；缓存 token 的计入方式因工具而异，不据此推算服务商余额。") };
+  return { sessionsWithUsage, models: [...models.values()], daily:[...daily.values()].sort((a,b)=>a.date.localeCompare(b.date)), undated, incomplete, note: tr("只统计本次读取到的本地会话；缓存 token 的计入方式因工具而异，不据此推算服务商余额。") };
 }
 
 module.exports = { parseSession, summarizeUsage };

@@ -1,0 +1,84 @@
+.workbench-tabs.task-lib-tabs[data-dark] > button {flex:none;white-space:nowrap}
+.task-runs {
+  --tr-panel:#fff;
+  --tr-line:var(--wb-line,#dde4eb);
+  --tr-muted:var(--control-muted);
+  --tr-text:var(--control-text);
+  --tr-accent:var(--control-accent);
+  container:runlog / inline-size;
+  min-width:0;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:16px;
+  color:var(--tr-text);
+}
+.task-runs[data-dark=true] {--tr-panel:#212223;--tr-line:#393b3e}
+.trun-head,.trun-filters,.trun-live h3,.trun-live-name {display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}
+.trun-head {justify-content:space-between}
+.trun-paper,.trun-live {
+  border:1px solid var(--tr-line);
+  background:var(--tr-panel);
+  border-radius:14px;
+  min-width:0;
+}
+.trun-paper {overflow:hidden}
+.trun-controls {padding:14px 18px}
+.trun-head .trun-search {width:min(100%,316px)}
+.trun-filters {gap:4px}
+.trun-filters button {
+  padding:6px 10px;display:inline-flex;align-items:center;gap:7px;
+  font-size:13px;border-radius:8px;color:var(--tr-muted);cursor:pointer;
+}
+.trun-filters span {font-size:12px;font-variant-numeric:tabular-nums;opacity:.9}
+.trun-filters button:hover,.trun-paper button.trun-row:hover {background:var(--control-hover)}
+.trun-filters button[aria-pressed=true] {background:var(--control-tint);color:var(--tr-accent);font-weight:600}
+.trun-row {
+  display:grid;
+  width:100%;
+  grid-template-columns:minmax(0,1.1fr) minmax(145px,.55fr) minmax(0,1.25fr) 86px 16px;
+  gap:16px;
+  padding:16px 20px;
+  align-items:center;
+  border-top:1px solid var(--tr-line);
+  font-size:13px;
+  text-align:start;
+}
+.trun-labels {background:color-mix(in srgb,var(--tr-muted) 5%,var(--tr-panel));font-size:12px;padding-block:9px;color:var(--tr-muted)}
+.trun-paper button.trun-row {cursor:pointer;content-visibility:auto;contain-intrinsic-block-size:auto 43px}
+.trun-row:focus-visible {outline:2px solid var(--tr-accent);outline-offset:-3px}
+.trun-row>span,.trun-name>span {min-width:0}
+.trun-row>span:nth-child(4) {justify-self:start}
+.trun-row>svg {color:var(--tr-muted)}
+.trun-name {display:flex;align-items:center;gap:12px}
+.trun-icon {display:grid;place-items:center;flex:none;color:var(--tr-accent);background:var(--control-tint);width:34px;height:34px;border-radius:10px}
+.trun-name strong {font-size:14px;font-weight:600}
+.trun-name strong,.trun-name small,.trun-outcome small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trun-paper button.trun-row:hover :is(strong,svg:last-child) {color:var(--tr-accent)}
+.trun-outcome small,.trun-time,.trun-name small {font-size:12px;color:var(--tr-muted);font-variant-numeric:tabular-nums}
+.trun-name small,.trun-outcome small {margin-top:4px}
+.trun-outcome small[data-problem=true] {color:var(--control-danger)}
+.trun-outcome {overflow-wrap:anywhere;line-height:1.5;font-variant-numeric:tabular-nums}
+.trun-live {padding:14px 18px;display:grid;gap:12px;font-size:12px;background:color-mix(in srgb,var(--control-tint) 30%,var(--tr-panel))}
+.trun-live article {display:grid;min-width:0;gap:9px;color:var(--tr-muted);border-top:1px solid var(--tr-line);padding-top:10px}
+.trun-live h3,.trun-live-name {font-weight:600;font-size:14px;color:var(--tr-accent)}
+.trun-live-name {cursor:pointer;flex:1;overflow-wrap:anywhere;color:var(--tr-text)}
+.trun-live-name:hover {color:var(--tr-accent)}
+.trun-empty {display:grid;justify-items:center;gap:10px;padding:38px 12px;color:var(--tr-muted);font-size:13px}
+@container runlog (max-width:920px) {
+  .trun-head .trun-search {flex:1 1 195px}
+  .trun-row {grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) auto 14px;gap:6px 14px;align-items:center;padding:14px 16px}
+  .trun-row.trun-labels {display:none}
+  .trun-time {grid-column:1;grid-row:2;margin-inline-start:46px}
+  .trun-outcome {grid-column:2;grid-row:1/3}
+  .trun-row>span:nth-child(4) {grid-column:3;grid-row:1/3}
+  .trun-row>svg {grid-column:4;grid-row:1/3}
+}
+@container runlog (max-width:660px) {
+  .trun-row {grid-template-columns:minmax(0,1fr) auto 14px}
+  .trun-row>span:nth-child(4) {grid-column:2;grid-row:1}
+  .trun-row>svg {grid-column:3;grid-row:1}
+  .trun-outcome {grid-column:1/-1;grid-row:3;margin-inline-start:46px}
+  .trun-time {grid-column:1/-1}
+  .trun-controls {padding:12px}
+  .trun-filters button {padding-inline:6px}
+}

@@ -53,12 +53,44 @@ export function mapGesture(step,size) {
   return mapped;
 }
 
+function displaySize(width,height){
+  const size={width:Number(width),height:Number(height)};
+  if(validSize(size))return size;
+}
+
 export function readDisplay(text){
+  // Input coordinates are already rotated in the default display's logical frame.
+  const frames=String(text).split(/\r?\n/).filter(line=>line.includes('logicalFrame='));
+  let viewport;
+  for(const line of frames){
+    if(!/\bdisplayId=0\b/.test(line)||/\b(?:isActive|valid)=(?:false|0|\[0\])/.test(line))continue;
+    // Mixed or conflicting viewport reports need a separate window-manager check.
+    if(line.match(/\bdisplayId=/g).length!==1)return;
+    const frame=/logicalFrame=(?:\[|Rect\()\s*0,\s*0\s*[,-]\s*(\d+),\s*(\d+)\s*[\])]/.exec(line);
+    if(!frame)return;
+    const size=displaySize(frame[1],frame[2]);
+    if(!size||viewport&&(viewport.width!==size.width||viewport.height!==size.height))return;
+    viewport=size;
+  }
+  if(frames.length)return viewport;
   const match=[...String(text).matchAll(/(?:Physical|Override) size:\s*(\d+)x(\d+)/g)].at(-1);
   const rotation=/SurfaceOrientation:\s*([0-3])\b/.exec(text);
   if(!match||!rotation)return;
-  const [width,height]=match.slice(1).map(Number);
-  return Number(rotation[1])%2?{width:height,height:width}:{width,height};
+  const [,width,height]=match;
+  return Number(rotation[1])%2?displaySize(height,width):displaySize(width,height);
+}
+
+export function readWindowDisplay(text){
+  // "cur" is the full current display. "app" excludes system bars and "init" can be unrotated.
+  let main=false;
+  for(const line of String(text).split(/\r?\n/)){
+    const id=/\bmDisplayId=(-?\d+)\b/.exec(line);
+    if(id)main=id[1]==='0';
+    const current=main&&/\bcur=(\d+)x(\d+)\b/.exec(line);
+    if(current)return displaySize(current[1],current[2]);
+    const info=/\bmDisplayInfo=DisplayInfo\{[^}]*\bdisplayId 0,.*?\breal (\d+) x (\d+)\b/.exec(line);
+    if(info)return displaySize(info[1],info[2]);
+  }
 }
 
 export function verifiedField(nodes,selector,harmony){

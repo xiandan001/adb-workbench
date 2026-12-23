@@ -1,11 +1,11 @@
 const { tr } = require('./localization.cjs');
+const { createConnectionRetry } = require('./connection-retry.cjs');
 const WORKSPACES = ['rs232', 'terminal'];
 const LABELS = { rs232: 'RS232 调试', terminal: '串口终端' };
 
-function createSerialWorkspaces({ createService, onChange = () => {} }) {
+function createSerialWorkspaces({ createService, onChange = () => {}, reservations = new Map(), retryDelays }) {
   if (typeof createService !== 'function') throw new Error(tr("串口工作区服务未初始化"));
   const slots = new Map();
-  const reservations = new Map();
   let disposed = false;
 
   function select(workspace = 'rs232') {
@@ -51,7 +51,7 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
     return Object.fromEntries(WORKSPACES.map(workspace => [workspace, project(workspace, select(workspace).service.metadata())]));
   }
 
-  async function connect(workspace = 'rs232', args = {}) {
+  async function connect(workspace = 'rs232', args = {}, restorePort = null) {
     assertRunning();
     const slot = select(workspace);
     const key = normalizeSerialPort(args?.path);
@@ -59,6 +59,7 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
     if (slot.attempt || slot.service.hasActiveConnection() || slot.lease) {
       throw workspaceError('SERIAL_WORKSPACE_BUSY', tr("请先断开并释放该工作区的当前串口"));
     }
+    if (!restorePort) slot.retry.cancel();
     const occupied = reservations.get(key);
     if (occupied) throw workspaceError('SERIAL_PORT_IN_USE', tr('{0} 正由{1}使用或等待释放，请选择其他串口', { 0: key, 1: tr(LABELS[occupied.workspace]) }));
 
@@ -73,9 +74,23 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
       if (disposed || attempt.cancelled || slot.attempt !== attempt) throw workspaceError('SERIAL_CONNECT_CANCELLED', tr("串口连接已取消，不会打开迟到的端口"));
       const available = ports.find(port => normalizeSerialPort(port.path) === key);
       if (!available) throw workspaceError('SERIAL_PORT_UNAVAILABLE', tr("所选串口已不可用，请刷新后重新选择"));
+      // A COM path may be reused by a different adapter after hotplug.
+      if (restorePort && ['serialNumber', 'vendorId', 'productId', 'pnpId', 'locationId'].some(
+        field => restorePort[field] && restorePort[field] !== available[field])) {
+        slot.retry.cancel();
+        throw workspaceError('SERIAL_PORT_CHANGED', tr('串口与工位不一致'));
+      }
       attempt.phase = 'opening';
       await slot.service.connect({ ...args, path: available.path });
       if (disposed || attempt.cancelled || slot.attempt !== attempt) throw workspaceError('SERIAL_CONNECT_CANCELLED', tr("串口连接已取消"));
+      if (args.autoReconnect === true && !restorePort && !args.taskTarget) {
+        const config = slot.service.metadata().config;
+        slot.retry.arm(async () => {
+          if (slot.service.metadata().protocolTaskBusy) return false;
+          await connect(workspace, { path:key, config }, available);
+          return slot.service.metadata().status === 'connected';
+        });
+      }
       return snapshot(workspace);
     } finally {
       if (slot.attempt === attempt) slot.attempt = null;
@@ -87,6 +102,7 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
   async function disconnect(workspace = 'rs232') {
     assertRunning();
     const slot = select(workspace);
+    slot.retry.cancel();
     const lease = slot.lease;
     if (slot.attempt) { slot.attempt.cancelled = true; slot.attempt = null; }
     try {
@@ -96,12 +112,13 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
   }
 
   function needsQuitConfirmation() {
-    return [...slots.values()].some(slot => !!slot.attempt || slot.service.needsQuitConfirmation());
+    return [...slots.values()].some(slot => !!slot.attempt || slot.retry.pending() || slot.service.needsQuitConfirmation());
   }
 
   async function dispose() {
     disposed = true;
     for (const slot of slots.values()) {
+      slot.retry.cancel();
       if (slot.attempt) { slot.attempt.cancelled = true; slot.attempt = null; }
     }
     const results = await Promise.allSettled([...slots.values()].map(async slot => {
@@ -116,7 +133,9 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
   for (const workspace of WORKSPACES) {
     const slot = { service: null, facade: null, lease: null, attempt: null };
     slots.set(workspace, slot);
+    slot.retry = createConnectionRetry(fields => slot.service.updateReconnect(fields), retryDelays);
     slot.service = createService(workspace, delta => {
+      if (delta.status === 'error' && !slot.service.hasActiveConnection() && !disposed) slot.retry.lost();
       onChange(project(workspace, delta));
     });
     if (!slot.service || typeof slot.service.hasActiveConnection !== 'function') throw new Error(tr("串口工作区缺少连接生命周期状态"));
@@ -126,6 +145,7 @@ function createSerialWorkspaces({ createService, onChange = () => {} }) {
       connect: args => connect(workspace, args),
       disconnect: () => disconnect(workspace),
       dispose: async () => {
+        slot.retry.cancel();
         if (slot.attempt) { slot.attempt.cancelled = true; slot.attempt = null; }
         const lease = slot.lease;
         try { await slot.service.dispose(); }

@@ -2,7 +2,7 @@
 const {roundOutcome}=require('./rs232-task-outcomes.mjs');
 const { readRows } = require('./task-stress-checkpoint.cjs');
 const { classify } = require('./task-round-actions.cjs');
-const { copyTransaction } = require('./task-protocol-review.cjs');
+const { copyTransaction, occurrence } = require('./task-protocol-review.cjs');
 const { stressDifferences, runDuration, baselineAudit } = require('./task-run-comparison.mjs');
 const { newEvidence, observeRound } = require('./comparable-baseline.mjs');
 const { tr } = require('./localization.cjs');
@@ -51,8 +51,9 @@ async function metrics(root,record,visitor) {
     const linked=new Map();
     for (const tx of row.transactions) {
       transactions++;
-      if (!linked.has(tx.stepId)) linked.set(tx.stepId,[]);
-      linked.get(tx.stepId).push(tx);
+      const key = JSON.stringify([tx.stepId,occurrence(tx)]);
+      if (!linked.has(key)) linked.set(key,[]);
+      linked.get(key).push(tx);
       if (tx.truncated) partial=true;
       // A timeout or ACK is not an observed final response time.
       if (!tx.rx || tx.transactionStatus==='timeout' || tx.status==='timeout' || !Number.isSafeInteger(tx.elapsedMs) || tx.elapsedMs<0) continue;
@@ -62,7 +63,7 @@ async function metrics(root,record,visitor) {
     const errors=new Set(), items=[];
     for (const step of row.steps) {
       steps++;
-      const txs=linked.get(step.id)||[];
+      const txs=linked.get(JSON.stringify([step.id,occurrence(step)]))||[];
       const type=['failed','cancelled'].includes(step.status) ? classify(step,txs) : '';
       if (type) errors.add(type);
       if (txs.some(t=>t.transactionStatus==='timeout' || t.status==='timeout')) errors.add('timeout');

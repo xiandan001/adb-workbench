@@ -106,27 +106,40 @@ function save(root, task) {
   checkpointAt.set(task,{ time:Date.now(), offset:count(task.stressJournalOffset), round:review.journal?.rows || 0 });
 }
 
+// The loop runner counts all executions while round.steps is only a preview.
+// Performance sampling appended by the enclosing stress runner is separate.
+function roundTotals(round, scriptLength) {
+  const totals = { completedSteps:0, failedSteps:0, unverifiedSteps:0, cancelledSteps:0 };
+  const aggregate = round.loopCounters;
+  if (aggregate) for (const name of Object.keys(totals)) totals[name] = count(aggregate[name]);
+  for (const step of round.steps) {
+    if (aggregate && (step.index !== scriptLength || step.id !== 'perf-' + round.index)) continue;
+    if (step.status === 'success') totals.completedSteps++;
+    else if (['failed','cancelled'].includes(step.status)) countUnsuccessfulStep(totals,step);
+  }
+  return totals;
+}
+
 function recordRound(root, task, run, round) {
   const targetIndex = task.deviceRuns.indexOf(run);
   if (round.status === 'cancelled') run.cancelledRounds = count(run.cancelledRounds) + 1;
   const failures = task.stressFailures ||= [];
   for (const step of round.steps) if (stepOutcome(step) === 'failed') addFailureGroup(task,targetIndex,round.index,step,step.error);
   for (const warning of round.warnings) if (warning.fail) addFailureGroup(task,targetIndex,round.index,warning,warning.detail || warning.type);
-  const transactions = protocolReview.takeRound(round.steps);
+  const transactions = protocolReview.takeRound(round.steps,run,round);
   for (const step of round.steps) if (stepOutcome(step) === 'failed' && failures.length < MAX_FAILURES) {
-    failures.push({ deviceId: text(run.deviceId, 300), targetIndex, round: round.index, stepId:step.id, step: text(step.label), error: text(step.error, 512) });
+    failures.push({ deviceId: text(run.deviceId, 300), targetIndex, round: round.index, stepId:step.id,
+      ...protocolReview.loopIdentity(step), step: text(step.label), error: text(step.error, 512) });
   }
   for (const warning of round.warnings) if (warning.fail && failures.length < MAX_FAILURES) {
     failures.push({ deviceId: text(run.deviceId, 300), round: round.index, step: text(warning.label), error: text(warning.detail || warning.type, 512) });
   }
   if (!root) return;
-  task.committedStressSteps = count(task.committedStressSteps) + round.steps.filter(step => step.status === 'success').length;
-  for(const step of round.steps){
-    const status=stepOutcome(step);
-    if(status==='failed')task.committedStressFailedSteps=count(task.committedStressFailedSteps)+1;
-    if(status==='unverified')task.committedUnverified=count(task.committedUnverified)+1;
-    if(status==='cancelled')task.committedCancelled=count(task.committedCancelled)+1;
-  }
+  const totals = roundTotals(round,task.script?.steps?.length);
+  task.committedStressSteps = count(task.committedStressSteps) + totals.completedSteps;
+  task.committedStressFailedSteps = count(task.committedStressFailedSteps) + totals.failedSteps;
+  task.committedUnverified = count(task.committedUnverified) + totals.unverifiedSteps;
+  task.committedCancelled = count(task.committedCancelled) + totals.cancelledSteps;
   const dir = directory(root, task.id), file = path.join(dir, JOURNAL);
   if (fs.existsSync(file) && (!fs.lstatSync(file).isFile() || fs.statSync(file).nlink !== 1)) throw new Error(tr('无法校验压测留存文件，已停止处理。'));
   const indexed = task.deviceRuns.length === 1 && (transactions.length || task.protocolReview?.journal ||
@@ -136,8 +149,11 @@ function recordRound(root, task, run, round) {
   try {
     row = { deviceId: run.deviceId, originalDeviceId: run.originalDeviceId || run.deviceId, targetIndex, index: round.index, startedAt: round.startedAt,
       endedAt: round.endedAt, status: round.status,
-      ...(indexed && { transactions, indexed:true, transactionTruncation:transactions.some(t=>t.truncated) }),
+      ...(round.loopCounters && { stepTotals:totals,
+        preview:Object.values(totals).reduce((sum,n)=>sum+n,0)>round.steps.filter(s=>s.status!=='skipped').length }),
+      ...(indexed && { transactions, indexed:true, transactionTruncation:!!round.transactionTruncation || transactions.some(t=>t.truncated) }),
       steps: round.steps.map(s => ({ id: s.id, status: s.status, label: text(s.label), index:s.index, type:s.type,
+        ...protocolReview.loopIdentity(s),
         startedAt:s.startedAt, endedAt:s.endedAt,
         ...(s.error && { error: text(s.error, 512) }), ...(s.rs232Outcome && { rs232Outcome: s.rs232Outcome }),
         ...(Array.isArray(s.rs232Cases) && { rs232Cases: s.rs232Cases.slice(0, 50).map(c => ({ index: c.index, format: c.format,
@@ -219,10 +235,16 @@ function reconcileRow(dir,raw,bytes,offset) {
   for (const step of row.steps) if (stepOutcome(step) === 'failed') addFailureGroup(raw,targetIndex,row.index,step,step.error);
   for (const w of row.warnings) if (w.fail) addFailureGroup(raw,targetIndex,row.index,w,w.detail || w.type);
   raw.updatedAt = row.endedAt;
-  raw.completedSteps = count(raw.completedSteps) + row.steps.filter(s => s.status === 'success').length;
-  for(const step of row.steps)if(['failed','cancelled'].includes(step.status))countUnsuccessfulStep(raw,step);
+  const totals = row.stepTotals || roundTotals(row);
+  for (const name of ['completedSteps','failedSteps','unverifiedSteps','cancelledSteps']) {
+    if (totals[name] !== count(totals[name]) || !Number.isSafeInteger(count(raw[name])+totals[name])) {
+      throw new Error(tr('无法校验压测留存文件，已停止处理。'));
+    }
+    raw[name] = count(raw[name]) + totals[name];
+  }
   raw.failures = Array.isArray(raw.failures) ? raw.failures : [];
-  for (const step of row.steps) if (stepOutcome(step) === 'failed' && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, targetIndex, round: row.index, stepId:step.id, step: step.label, error: step.error });
+  for (const step of row.steps) if (stepOutcome(step) === 'failed' && raw.failures.length < MAX_FAILURES) raw.failures.push({
+    deviceId: device.id, targetIndex, round: row.index, stepId:step.id, ...protocolReview.loopIdentity(step), step: step.label, error: step.error });
   for (const w of row.warnings) if (w.fail && raw.failures.length < MAX_FAILURES) raw.failures.push({ deviceId: device.id, round: row.index, step: w.label, error: w.type });
 }
 
@@ -282,7 +304,7 @@ function recovered(root, id, allowedBases) {
   const deviceRuns = raw.devices.map(d => ({ deviceId: text(d.id, 300), status: 'cancelled', completedRounds: d.completed,
     failedRounds: d.failed, unverifiedRounds: count(d.unverified), cancelledRounds: d.cancelled, steps: [], stressRounds: [] }));
   const failures = Array.isArray(raw.failures) ? raw.failures.slice(0, MAX_FAILURES).filter(x => x && typeof x === 'object').map(f => ({
-    deviceId: text(f.deviceId, 300), round: count(f.round), step: text(f.step), error: text(f.error, 512),
+    deviceId: text(f.deviceId, 300), round: count(f.round), step: text(f.step), error: text(f.error, 512), ...protocolReview.loopIdentity(f),
     ...(typeof f.stepId === 'string' && {stepId:text(f.stepId)}), ...(Number.isSafeInteger(f.targetIndex) && {targetIndex:f.targetIndex}) })) : [];
   const output = restoreArtifactDir(dir, raw, id, allowedBases);
   const record = { id, scriptName: text(raw.scriptName), mode: 'stress', status: 'cancelled', interrupted: true, error,

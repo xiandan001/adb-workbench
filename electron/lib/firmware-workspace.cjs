@@ -5,7 +5,7 @@ const { tr } = require('./localization.cjs');
 const { inspectSignedDriver, signedDriverInfName } = require('./firmware-driver-package.cjs');
 const { registerFirmwareDirectWorkspace } = require('./firmware-direct-workspace.cjs');
 const { createMtkBindingStore, createRkBindingStore } = require('./firmware-direct-binding.cjs');
-const { recentFirmwareFiles } = require('./firmware-recent.cjs');
+const { recentFirmwareFiles, recentFileId } = require('./firmware-recent.cjs');
 
 const PLATFORMS = Object.freeze({
   rk: ['img'],
@@ -198,7 +198,7 @@ function register(ipcMain, options = {}) {
     if (!checked.ok) direct.forgetFile(platform, event.senderFrame);
     else if (remember) await recentFiles.remember(platform, filePath).catch(() => {});
     if (!current()) return cancelled();
-    return { ...checked, platform, filePath,
+    return { ...checked, platform, filePath, recentId: recentFileId(platform, filePath),
       ...(checked.ok ? { firmwareId: direct.rememberFile(platform, filePath, event.senderFrame) } : {}) };
   }
 
@@ -224,6 +224,46 @@ function register(ipcMain, options = {}) {
     const items = await recentFiles.list(hints);
     return ownerFor(event) === owner ? { ok: true, items } : cancelled();
   }, false);
+  async function clearFiles(ids, owner, event, invalidOnly, firmwareId) {
+    if (choosingFile || !direct.canClearFile()) return cancelled();
+    const frame = event.senderFrame;
+    const current = () => ownerFor(event) === owner && direct.canClearFile();
+    const forget = row => {
+      fileRevision.delete(row.platform);
+      direct.forgetFile(row.platform, frame, row.filePath);
+    };
+    // Preflight may succeed even if saving the recent entry failed.
+    let selection;
+    if (!invalidOnly) {
+      for (const platform of Object.keys(PLATFORMS)) {
+        const saved = direct.selectedFile(platform, frame);
+        if (saved && recentFileId(platform, saved.filePath) === ids[0]) {
+          selection = { platform, ...saved };
+          break;
+        }
+      }
+      if (firmwareId !== undefined && firmwareId !== selection?.id) return cancelled();
+    }
+    choosingFile = true;
+    try {
+      const result = await recentFiles.clear(ids, current, forget, { invalidOnly });
+      if (!result.ok || invalidOnly || result.removed.length) return result;
+      if (!selection || !current()) return cancelled();
+      forget(selection);
+      return { ok: true, removed: ids };
+    } finally { choosingFile = false; }
+  }
+  handle('clearAllRecent', async (input, owner, event, extra) => {
+    if (input !== undefined || extra !== undefined) return { ok: false, code: 'invalid-request' };
+    if (choosingFile || !direct.canClearFile()) return cancelled();
+    choosingFile = true;
+    fileRevision.clear();
+    try {
+      return await recentFiles.clearAll(() => ownerFor(event) === owner && direct.canClearFile());
+    } finally { choosingFile = false; }
+  }, false);
+  handle('clearInvalid', (ids, owner, event) => clearFiles(ids, owner, event, true), false);
+  handle('clearRecent', (id, owner, event, firmwareId) => clearFiles([id], owner, event, false, firmwareId), false);
   handle('chooseRecent', (id, owner, event) => choose(owner, event, () => recentFiles.find(id)), false);
   handle('chooseFile', (platform, owner, event, options) => choose(owner, event, async () => {
     let filePath;

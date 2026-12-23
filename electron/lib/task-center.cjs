@@ -828,8 +828,11 @@ function handleTaskWorkerMessage(message) {
   if (message?.type === 'bridge:cancel' && message.action === 'aiSummary') { taskAiBridge.cancelRequest(message.id, message.taskId); return; }
   if (message?.type === 'progress' && message.task) {
     applyWorkerTaskUpdate(message.task);
+    const currentLoop = message.task.deviceRuns?.find(run=>run.loopProgress && !run.loopProgress.finished)?.loopProgress;
+    const turn = currentLoop?.path?.at(-1);
     require('./workbench-activity.cjs').update(message.task.id, { stage: tr('正在执行任务'),
-      detail: tr('完成 {0}，失败 {1}', { 0: message.task.completedSteps || 0, 1: message.task.failedSteps || 0 }),
+      detail: turn ? (turn.count ? tr('第 {0}/{1} 轮',{0:turn.round,1:turn.count}) : tr('第 {0} 轮',{0:turn.round})) + ' · ' + currentLoop.label
+        : tr('完成 {0}，失败 {1}', { 0: message.task.completedSteps || 0, 1: message.task.failedSteps || 0 }),
       progress: message.task.mode === 'replay' && message.task.totalSteps > 0 ? Math.min(100, (message.task.completedSteps || 0) / message.task.totalSteps * 100) : null });
     scheduleWorkerBroadcast(message.task.id);
     return;
@@ -1145,13 +1148,26 @@ async function runTask(task) {
   await finishTask(task);
 }
 
+async function runLoopRange(task, run, logWindow, round, deadline) {
+  return require('./task-loop-runner.cjs').runStepLoops({
+    task, run, records:round?.steps || run.steps, outerRound:round?.index, deadline,
+    stepRecord:createStepRun, trim:trimOutput, publish:()=>broadcastTask(task),
+    sleep:ms=>sleepWithCancel(task,ms),
+    invoke:async step=>executeStep(task,run.deviceId,step,logWindow),
+    log:(record,line)=>appendTaskLog(task,'['+run.deviceId+'] '+record.label+' · '+line,taskStepLogIdentity(run,record)),
+  });
+}
+
 async function runDevice(task, run) {
   run.status = 'running';
   run.startedAt = new Date().toISOString();
   const logWindow = await startRunLogWindow(task, run, false);
   broadcastTask(task);
 
-  if (task.script.steps.some(step => step.flow)) {
+  if (task.script.steps.some(step=>step.loops?.length)) {
+    const result=await runLoopRange(task,run,logWindow);
+    if (result.failed) run.status='failed';
+  } else if (task.script.steps.some(step => step.flow)) {
     await require('./task-visual-flow.cjs').runFlow({
       task,run,stepRecord:createStepRun,trim:trimOutput,publish:()=>broadcastTask(task),
       invoke:async step=>executeStep(task,run.deviceId,step,logWindow),
@@ -1273,7 +1289,10 @@ async function runStressDevice(task, run) {
 
     let stopRound = false;
     const logWindow = await startRunLogWindow(task, run, true);
-    for (let i = 0; i < task.script.steps.length; i += 1) {
+    const localLoops = task.script.steps.some(step=>step.loops?.length);
+    const local = localLoops ? await runLoopRange(task,run,logWindow,round,deadline) : null;
+    if (local) round.loopCounters=local.counters;
+    if (!local) for (let i = 0; i < task.script.steps.length; i += 1) {
       if (task.cancelled || stopRound) break;
       const step = task.script.steps[i];
       const stepRun = createStepRun(step, i);
@@ -1296,7 +1315,7 @@ async function runStressDevice(task, run) {
       }
     }
 
-    if (!task.cancelled && task.script.report?.includePerformance === true) {
+    if (!task.cancelled && !local?.stopped && task.script.report?.includePerformance === true) {
       const perfStep = createStepRun({ id: `perf-${roundIndex}`, type: 'perfSnapshot', label: tr("轮次性能快照") }, task.script.steps.length);
       perfStep.roundIndex = roundIndex;
       perfStep.status = 'running';
@@ -1312,12 +1331,12 @@ async function runStressDevice(task, run) {
       }
     }
 
-    if (!task.cancelled && (task.script.acceptance?.failOnCrash || task.script.acceptance?.failOnAnr)) {
+    if (!task.cancelled && !local?.stopped && (task.script.acceptance?.failOnCrash || task.script.acceptance?.failOnAnr)) {
       const crashResult = await detectCrashAnr(task, run.deviceId, task.script.acceptance, logWindow);
       if (crashResult.warnings.length > 0) round.warnings.push(...crashResult.warnings);
     }
 
-    const failed = round.steps.some(step => step.status === 'failed') || round.warnings.some(warning => warning.fail === true);
+    const failed = local?.failed || round.steps.some(step => step.status === 'failed') || round.warnings.some(warning => warning.fail === true);
     round.status = task.cancelled ? 'cancelled' : failed ? 'failed' : 'success';
     round.endedAt = new Date().toISOString();
     if (round.status === 'success') {
@@ -1328,8 +1347,9 @@ async function runStressDevice(task, run) {
       appendTaskLog(task, tr("[{0}] 第 {1} 轮失败", { 0: run.deviceId, 1: roundIndex }));
     }
     const row=stressCheckpoint.recordRound(checkpointRoot(), task, run, round);
+    if (local && run.stressRounds.length > 20) run.stressRounds.splice(0,run.stressRounds.length-20);
     if(flightSink)publishFlight(row,task.id,Boolean(task.serialTarget?.serialOnly||task.ipTarget?.protocolOnly));
-    if (round.status === 'failed' && (loop.continueOnError === false)) {
+    if (local?.stopped || round.status === 'failed' && (loop.continueOnError === false)) {
       run.stressStoppedEarly = roundIndex < maxCount && Date.now() < deadline;
       break;
     }
@@ -1356,9 +1376,12 @@ async function executeStep(task, deviceId, step, logWindow) {
       safe = await require('./task-recording-replay.cjs').resolveRecording(task, deviceId, step,
         { runAdb, parseUiNodes, withHarmonyTask, captureHarmonyLayout });
     } catch { /* Never substitute the original coordinates after a failed check. */ }
-    if (!safe) return { ok:false, error:step.guardedInput ?
-      tr('输入控件无法核验或内容敏感，未输入。请在设备上完成此操作。') :
-      tr('屏幕方向、比例或手势范围不匹配，未执行。请重新录制或改用控件定位。') };
+    if (!safe) {
+      if (step.guardedInput) return { ok:false, error:tr('输入控件无法核验或内容敏感，未输入。请在设备上完成此操作。') };
+      return { ok:false, refreshScreen:true, error:safe===null ?
+        tr('屏幕方向、比例或手势范围不匹配，未执行。请重新录制或改用控件定位。') :
+        tr('无法确定当前屏幕尺寸，未执行手势。请检查设备连接后重试。') };
+    }
     step = safe;
   }
   if (logWindow !== undefined && acceptanceLogs.legacyClear(step)) return logWindow
@@ -1734,7 +1757,7 @@ async function recordStressAction(task, deviceId, args) {
   if (['tap', 'longPress', 'swipe', 'input', 'keyevent', 'waitText', 'assertText'].includes(step.type)) {
     result = await executeStep(task, deviceId, step);
   }
-  if (!result.ok) return { ok: false, error: result.error || 'record_action_failed', output: result.output || '', step };
+  if (!result.ok) return { ok: false, refreshScreen:result.refreshScreen===true, error: result.error || 'record_action_failed', output: result.output || '', step };
   return { ok: true, output: result.output || '', step };
 }
 
@@ -2045,8 +2068,17 @@ function buildMotionEventSwipeCommand(points, durationMs) {
     commands.push(`sleep ${formatShellSleep(interval)}`);
     commands.push(`input touchscreen motionevent MOVE ${point.x} ${point.y}`);
   }
-  const last = points[points.length - 1];
+  const last = points.at(-1);
+  const prev = points.at(-2);
   commands.push(`sleep ${formatShellSleep(interval)}`);
+  // Drawing surfaces may smooth recent MOVE samples and ignore the position of UP.
+  const span = Math.max(Math.abs(last.x - prev.x), Math.abs(last.y - prev.y));
+  for (const remaining of [8, 4, 2, 0]) {
+    if (remaining >= span) continue;
+    const x = last.x + Math.round((prev.x - last.x) * remaining / span);
+    const y = last.y + Math.round((prev.y - last.y) * remaining / span);
+    commands.push(`input touchscreen motionevent MOVE ${x} ${y}`);
+  }
   commands.push(`input touchscreen motionevent UP ${last.x} ${last.y}`);
   return commands.join('; ');
 }
@@ -2501,6 +2533,8 @@ function publicTask(task) {
       status: run.status,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
+      ...(run.loopProgress && { loopProgress:run.loopProgress }),
+      ...(run.loopFailures?.length && { loopFailures:run.loopFailures, loopFailureCount:run.loopFailureCount }),
       completedRounds: run.completedRounds || 0,
       failedRounds: run.failedRounds || 0,
       stressRounds: (run.stressRounds || []).slice(-20).map(round => ({
@@ -2533,6 +2567,7 @@ function normalizeScript(raw) {
   const steps = Array.isArray(source.steps) ? source.steps.map((step, index) => normalizeStep(step, index, platform)).filter(Boolean) : [];
   if (steps.length === 0) throw new Error(tr("脚本至少需要一个步骤"));
   const mode = source.mode === 'stress' || source.type === 'stress' ? 'stress' : 'replay';
+  if (steps.some(step=>step.loops!==undefined)) require('./task-loop-model.mjs').validateStepLoops(steps);
   if (steps.some(step=>step.flow!=null))require('./task-visual-flow.cjs').validateFlow(steps,mode);
   return {
     id: String(source.id || `script-${Date.now()}-${Math.random().toString(16).slice(2)}`).trim(),
@@ -2598,6 +2633,7 @@ function normalizeStep(raw, index, platform = 'android') {
     intervalMs: clampNumber(raw.intervalMs, 500, 60000, 2000),
     durationMs: platform === 'harmony' ? normalizeHarmonyDuration(raw) : clampNumber(raw.durationMs, 100, 600000, 1000),
     continueOnError: raw.continueOnError === true,
+    ...(raw.loops!==undefined && { loops:structuredClone(raw.loops) }),
     ...(raw.flow!=null && { flow:structuredClone(raw.flow) })
   };
 }
@@ -3198,7 +3234,10 @@ function nullableNumber(value) {
 }
 
 function estimateTotalSteps(script, deviceCount) {
-  const stepCount = script.steps?.length || 0;
+  const loops = script.steps?.some(step=>step.loops?.length);
+  if (loops && script.steps.some(step=>step.loops?.some(group=>group.mode!=='count'))) return 0;
+  const stepCount = loops ? script.steps.reduce((sum,step)=>
+    sum+(step.loops||[]).reduce((n,group)=>n*group.count,1),0) : script.steps?.length || 0;
   if (script.mode !== 'stress') return deviceCount * stepCount;
   if (script.loop?.count === 0 && script.loop?.durationMs > 0) return 0;
   const loopCount = script.loop?.count > 0 ? script.loop.count : 1;

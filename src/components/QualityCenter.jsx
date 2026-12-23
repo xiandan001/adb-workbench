@@ -11,6 +11,8 @@ import ApplicationPicker from './ApplicationPicker';
 import { RegressionCoverage } from './RegressionCoverage';
 import BaselineLibrary from './BaselineLibrary';
 import './WorkbenchTabs.css';
+import './QualityCenter.css';
+import SelectMenu from './SelectMenu';
 import {
   AlertCircle,
   ClipboardList,
@@ -22,6 +24,7 @@ import {
   Play,
   Package,
   RefreshCw,
+  Settings2,
   ShieldCheck,
   Smartphone,
   Square
@@ -87,9 +90,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
 
   const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
   const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
-  const panel = isDark ? 'bg-[#2D2F33] border-[#3E4145]' : 'bg-white border-slate-200';
   const soft = isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200';
-  const primary = theme.button.primary;
 
   useEffect(() => {
     const id = lastAcceptanceTask?.id || restoredTaskId.current;
@@ -121,7 +122,8 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
     deviceContextRef.current = { deviceId: selectedDeviceId, generation: deviceContextRef.current.generation + 1 };
     return () => { deviceContextRef.current = { deviceId: '', generation: deviceContextRef.current.generation + 1 }; };
   }, [selectedDeviceId, selectedDevice?.generation]);
-  const selectedBaseline = index.deviceId === selectedDeviceId ? index.selected : null;
+  const selectedBaseline = index.deviceId === selectedDeviceId && index.selected?.deviceId === selectedDeviceId
+    ? index.selected : null;
   const effectiveBaselinePath = selectedBaseline?.path || '';
   useLayoutEffect(() => {
     const operation = deviceOperationRef.current;
@@ -186,7 +188,7 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
       includePerformance
     }).catch(() => null);
     if (deviceContextRef.current !== context) { if (deviceOperationRef.current === operation) setBusy(''); return; }
-    if (res?.ok) {
+    if (res?.ok && res.baseline?.deviceId === selectedDeviceId && res.baseline.path) {
       setBaselineName('');
       void pages.captured(res.baseline);
       showToast?.(tr("回归基线已采集"));
@@ -352,362 +354,310 @@ function QualityCenter({ devices, deviceLoading, onRefreshDevices, theme, showTo
     if (deviceOperationRef.current === operation) setBusy('');
   }
 
-  return (
-    <div className="space-y-5" onPointerDownCapture={markApplicationEdited} onChangeCapture={markApplicationEdited} onKeyDownCapture={event => { if (event.key !== 'Tab') markApplicationEdited(); }}>
-      <section className={`@container rounded-xl border ${panel} overflow-hidden`}>
-        <div className={`px-5 py-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
-          <div>
-            <h3 className={`text-lg font-semibold flex items-center gap-2 ${text}`}>
-              <FileDiff size={20} className="text-emerald-400" />{tr("质量中心")}</h3>
-            <p className={`text-xs mt-1 ${muted}`}>{tr("回归差异报告、验收套餐和设备守护统一入口")}</p>
-          </div>
-          <div className={`wb-actions text-xs ${muted}`}>
-            <span>{tr("{0} 台在线设备", { 0: onlineDevices.length })}</span>
-            <button
-              onClick={refreshQualityCenter}
-              disabled={index.loading && qualityTab === 'regression' || deviceLoading}
-              className="wb-btn"
-            >
-              <RefreshCw size={14} className={index.loading && qualityTab === 'regression' || deviceLoading ? 'animate-spin' : ''} />{tr("刷新基线/设备")}</button>
-          </div>
-        </div>
+  const refreshing = deviceLoading || (qualityTab === 'regression' && index.loading);
+  const [showOptions, setShowOptions] = useState(Boolean(initialDraft.baselineName));
+  const currentPage = index.deviceId === selectedDeviceId ? index : emptyBaselinePage;
+  const chooseTarget = id => {
+    if (id === selectedDeviceId || !onlineDevices.some(device => device.id === id)) return;
+    setDeviceId(id);
+    onActiveDeviceChange?.(id);
+  };
 
-        <div className="p-5 space-y-5">
-          <nav className="workbench-tabs" data-dark={isDark} aria-label={tr("质量中心功能")}>
-            {[['regression', tr("回归对比"), FileDiff], ['acceptance', tr("一键验收"), ClipboardList], ['guard', tr("设备守护"), ShieldCheck]].map(([id, label, Icon]) => (
-              <button key={id} type="button" aria-pressed={qualityTab === id} onClick={() => setQualityTab(id)}>
-                {Icon && <Icon aria-hidden="true" />}<span>{label}</span>
+  return (
+    <div className="quality-workspace" data-dark={isDark} onPointerDownCapture={markApplicationEdited}
+      onChangeCapture={markApplicationEdited} onKeyDownCapture={event => { if (event.key !== 'Tab') markApplicationEdited(); }}>
+      <div className="qc-toolbar">
+        <nav className="workbench-tabs qc-tabs" data-dark={isDark} aria-label={tr("质量中心功能")}>
+          {[['regression', tr("回归对比"), FileDiff], ['acceptance', tr("一键验收"), ClipboardList], ['guard', tr("设备守护"), ShieldCheck]].map(([id, label, Icon]) => (
+            <button key={id} type="button" aria-pressed={qualityTab === id} onClick={() => setQualityTab(id)}>
+              {Icon && <Icon aria-hidden="true" />}<span>{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="wb-actions qc-sync">
+          <span data-online={onlineDevices.length>0}>{tr("{0} 台在线设备", { 0: onlineDevices.length })}</span>
+          <button type="button" className="wb-btn wb-compact" onClick={refreshQualityCenter} disabled={!!refreshing || !!busy}
+            title={qualityTab === 'regression' ? tr("刷新基线/设备") : tr("刷新")}>
+            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''}/>{tr("刷新")}
+          </button>
+        </div>
+      </div>
+      {selectedDeviceId && !selectedDevice && (
+        <div role="status" className="qc-notice">{tr("目标设备 {0} 已离线或未授权；请重新连接或主动选择另一台设备。", { 0: selectedDeviceId })}</div>
+      )}
+      {error && <div role="alert" className="qc-notice">
+        <AlertCircle size={16} className="mt-0.5 shrink-0"/>{qualityErrorMessage(error)}
+      </div>}
+
+      <section className="qc-surface qc-target" aria-label={tr('目标设备')}>
+        <div className="qc-line">
+          <div className="qc-devices">
+            <span className="qc-symbol"><Smartphone size={19}/></span>
+            {!onlineDevices.length ? <span className={muted}>{tr('暂无在线设备')}</span> :
+              onlineDevices.length===1 && selectedDevice ? <div className="qc-current">
+                <span className={muted}>{tr('目标设备')}</span>
+                <div><strong>{selectedDevice.name || selectedDevice.model || selectedDevice.id}</strong>
+                  {(selectedDevice.name || selectedDevice.model) && <code>{selectedDevice.id}</code>}
+                </div>
+              </div> : <SelectMenu ariaLabel={tr('目标设备')} isDark={isDark}
+                value={selectedDevice?.id || ''} placeholder={tr('请先选择在线设备')}
+                options={onlineDevices.map(device => ({value:device.id, label:[device.name || device.model, device.id].filter(Boolean).join(' · ')}))}
+                className="min-w-0 flex-1" onChange={chooseTarget}/>}
+          </div>
+          {qualityTab==='regression' && <div className="wb-actions qc-capture">
+            <Toggle checked={includePerformance} onChange={setIncludePerformance} label={tr("包含性能快照")} isDark={isDark}/>
+            <button type="button" className="wb-btn wb-ghost" aria-expanded={showOptions}
+              onClick={() => setShowOptions(open=>!open)}><Settings2/>{tr('采集设置')}</button>
+            <button type="button" onClick={captureBaseline} disabled={!selectedDevice || !!busy}
+              className={effectiveBaselinePath ? 'wb-btn' : 'wb-btn wb-primary'}>
+              {busy==='capture'?<Loader2 className="animate-spin"/>:<Database/>}{tr("采集当前设备为基线")}
+            </button>
+          </div>}
+        </div>
+        {qualityTab==='regression' && showOptions && <div className="qc-options">
+          <label>{tr('基线名称')}
+            <input aria-label={tr("基线名称")} value={baselineName} onChange={event => setBaselineName(event.target.value)}
+              placeholder={selectedDevice ? tr("{0} 基线", {0:selectedDevice.model || selectedDevice.id}) : tr("基线名称")}
+              className="wb-field w-full"/>
+          </label>
+          <label>{tr("项目名称（可选）")}
+            <input aria-label={tr("项目名称")} placeholder={tr("项目名称（可选）")} maxLength={80}
+              value={baselineProject} onChange={event => setBaselineProject(event.target.value)} className="wb-field w-full"/>
+          </label>
+        </div>}
+      </section>
+
+      {qualityTab==='regression' && <>
+        {visibleReport && <RegressionCoverage result={visibleReport} isDark={isDark} busy={busy}
+          onRetry={selectedDevice && !index.loading && !index.error && !index.cancelled ? () => runRegression(visibleReport.retryId) : undefined}
+          onOpen={openPath}/>}
+        <BaselineLibrary index={currentPage} pages={pages} isDark={isDark} busy={busy} showToast={showToast} onDelete={deleteBaseline}>
+          {selectedDevice && selectedBaseline && <div className="wb-actions qc-report">
+            <input value={reportName} onChange={event => setReportName(event.target.value)}
+              aria-label={tr("报告名称，可留空")} placeholder={tr("报告名称，可留空")} className="wb-field"/>
+            <button type="button" onClick={() => runRegression()}
+              disabled={!effectiveBaselinePath || !!busy || index.loading || !!index.error || index.cancelled}
+              className="wb-btn wb-primary">
+              {busy==='run'?<Loader2 className="animate-spin"/>:<Play/>}{tr("对比并生成报告")}
+            </button>
+          </div>}
+        </BaselineLibrary>
+      </>}
+
+      {qualityTab === 'acceptance' && (
+        <section className="qc-surface qc-acceptance" aria-label={tr('一键验收套餐')}>
+        <div className="p-4 space-y-4">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
+            {(suites.length ? suites : [{ id: 'smoke', name: tr("基础冒烟验收") }]).map(item => (
+              <button
+                key={item.id}
+                aria-pressed={suiteId === item.id} onClick={() => setSuiteId(item.id)}
+                className={`qc-suite text-left rounded-lg border px-3 py-3 transition-colors ${
+                  suiteId === item.id
+                    ? 'border-emerald-500 bg-emerald-500/10'
+                    : isDark ? 'border-[#3E4145] hover:bg-[#2D2F33]' : 'border-slate-200 hover:bg-white'
+                }`}
+              >
+                <div className={`text-sm font-medium ${text}`}>{item.name}</div>
+                <div className={`text-[11px] mt-1 line-clamp-2 ${muted}`}>{item.description || tr("快速验收套餐")}</div>
               </button>
             ))}
-          </nav>
-          {selectedDeviceId && !selectedDevice && (
-            <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-600">{tr("目标设备 {0} 已离线或未授权；请重新连接或主动选择另一台设备。", { 0: selectedDeviceId })}</div>
-          )}
-          {error && (
-            <div className="rounded-lg border border-red-500/25 bg-red-500/10 text-red-400 px-4 py-3 text-sm flex items-start gap-2">
-              <AlertCircle size={16} className="mt-0.5 shrink-0" />
-              <span>{qualityErrorMessage(error)}</span>
+          </div>
+
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-3">
+            {(suiteId === 'install-launch' || suiteId === 'launch-stability') && (
+              <div className="space-y-1">
+                <p className={`text-xs ${muted}`}>{tr('应用包名（必填）')}</p>
+                <ApplicationPicker device={devices.find(item => item.id === selectedDeviceId) || { id: selectedDeviceId, status: 'offline', generation: 0 }} value={packageName}
+                  onChange={value => { markApplicationEdited(); setPackageName(value); }} theme={theme} disabled={Boolean(busy)} label={tr('应用包名（必填）')} allowEmpty={false} />
+                <FieldError message={acceptanceErrors.packageName} />
+              </div>
+            )}
+
+            {suiteId === 'install-launch' && (
+              <label className="space-y-1">
+                <span className={`text-xs ${muted}`}>{tr("APK 文件")}</span>
+                <div className="flex gap-2">
+                  <input
+                    value={apkPath}
+                    onChange={(event) => setApkPath(event.target.value)}
+                    placeholder={tr("选择或粘贴 APK 路径")}
+                    className="wb-field min-w-0 flex-1"
+                  />
+                  <button onClick={() => pickFile('apk')} className="wb-btn" type="button">
+                    <Package size={14} />{tr("选择")}</button>
+                </div>
+                <FieldError message={acceptanceErrors.apkPath} />
+              </label>
+            )}
+
+            {suiteId === 'visual-compare' && (
+              <label className="space-y-1">
+                <span className={`text-xs ${muted}`}>{tr("截图基线 PNG")}</span>
+                <div className="flex gap-2">
+                  <input
+                    value={baselineImagePath}
+                    onChange={(event) => setBaselineImagePath(event.target.value)}
+                    placeholder={tr("选择或粘贴 PNG 路径")}
+                    className="wb-field min-w-0 flex-1"
+                  />
+                  <button onClick={() => pickFile('image')} className="wb-btn" type="button">
+                    <FileText size={14} />{tr("选择")}</button>
+                </div>
+                <FieldError message={acceptanceErrors.baselineImagePath} />
+              </label>
+            )}
+
+            {['install-launch', 'launch-stability', 'visual-compare'].includes(suiteId) && <details open={advancedAcceptance} onToggle={event => setAdvancedAcceptance(event.currentTarget.open)} className={`rounded-lg border p-3 col-span-full ${soft}`}>
+              <summary className={`cursor-pointer text-xs font-medium ${muted}`}>{tr('高级验收参数')}</summary><div className="mt-3 grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
+            {(suiteId === 'install-launch' || suiteId === 'launch-stability') && (
+              <label className="space-y-1">
+                <span className={`text-xs ${muted}`}>{tr("首屏等待 ms")}</span>
+                <input
+                  type="number"
+                  min="1000"
+                  max="60000"
+                  step="500"
+                  value={launchWaitMs}
+                  onChange={(event) => setLaunchWaitMs(Number(event.target.value))}
+                  className="wb-field w-full"
+                />
+                <FieldError message={acceptanceErrors.launchWaitMs} />
+              </label>
+            )}
+
+            {suiteId === 'launch-stability' && (
+              <label className="space-y-1">
+                <span className={`text-xs ${muted}`}>{tr("启动轮次")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  value={rounds}
+                  onChange={(event) => setRounds(Number(event.target.value))}
+                  className="wb-field w-full"
+                />
+                <FieldError message={acceptanceErrors.rounds} />
+              </label>
+            )}
+
+            {suiteId === 'visual-compare' && (
+              <label className="space-y-1">
+                <span className={`text-xs ${muted}`}>{tr("相似度阈值 %")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  value={threshold}
+                  onChange={(event) => setThreshold(Number(event.target.value))}
+                  className="wb-field w-full"
+                />
+                <FieldError message={acceptanceErrors.threshold} />
+              </label>
+            )}
+              </div></details>}
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className={`text-xs ${muted}`}>
+              {visibleAcceptanceTask ? (
+                <button type="button" onClick={() => setShowTaskDetails(true)} className="text-left text-emerald-500 hover:underline">{tr("最近任务：")}{visibleAcceptanceTask.scriptName || visibleAcceptanceTask.id} · {getTaskStatusLabel(visibleAcceptanceTask.status)}{tr(" · 查看详情")}</button>
+              ) : tr("验收结果会进入任务中心和产物中心")}
+              {Object.keys(acceptanceErrors).length > 0 && <p className="mt-2 text-amber-600">{tr("请先补齐上方标出的参数")}</p>}
             </div>
-          )}
+            <button
+              onClick={runAcceptance}
+              disabled={!selectedDevice || Boolean(busy) || Object.keys(acceptanceErrors).length > 0}
+              className="wb-btn wb-primary"
+            >
+              {busy === 'acceptance' ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{tr("运行验收套餐")}</button>
+          </div>
+        </div>
+        </section>
+      )}
 
-          {qualityTab === 'regression' && visibleReport && (
-            <RegressionCoverage
-              result={visibleReport}
-              isDark={isDark}
-              busy={busy}
-              onRetry={selectedDevice && !index.loading && !index.error ? () => runRegression(visibleReport.retryId) : undefined}
-              onOpen={openPath}
-            />
-          )}
-
-          <div className={`grid gap-4 ${qualityTab === 'regression' ? '@min-[52rem]:grid-cols-[16rem_minmax(0,1fr)]' : ''}`}>
-            <div className={`rounded-lg border p-4 ${soft}`}>
-              <div className={`text-sm font-semibold mb-3 ${text}`}>{tr("目标设备")}</div>
-              {onlineDevices.length === 0 ? (
-                <EmptyState icon={Smartphone} text={tr("暂无在线设备")} muted={muted} />
+      {qualityTab === 'guard' && (
+        <section className="qc-surface qc-guard" aria-label={tr('设备守护')}>
+        {requestedGuardId && <div role="status" className="border-b border-current/10 px-4 py-3 text-xs">
+          {!guardStateLoaded ? tr('正在定位所选守护记录…') : requestedGuard ? tr('正在查看所选守护记录：{0}', { 0: requestedGuard.name || requestedGuard.id }) : tr('所选守护记录不存在或已移除；未切换到其他记录。')}
+          {requestedGuard && requestedGuard.deviceId !== selectedDeviceId && <p className="mt-2 text-amber-500">{tr('所选记录来自设备 {0}；下方操作仍仅针对当前设备 {1}。', { 0: requestedGuard.deviceId, 1: selectedDeviceId || tr('未选择设备') })}</p>}
+          <button type="button" onClick={() => setRequestedGuardId('')} className="ml-3 text-emerald-500 hover:underline">{tr('返回当前设备守护')}</button>
+        </div>}
+          <p className={`px-4 pt-4 text-xs ${muted}`}>{tr('后台周期采样在线状态、性能快照和异常日志，停止后生成守护报告')}</p>
+        <div className="p-4 space-y-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 w-48 max-w-full space-y-1">
+              <span className={`text-xs ${muted}`}>{tr("采样间隔 ms")}</span>
+              <input
+                type="number"
+                min="5000"
+                max="300000"
+                step="1000"
+                value={guardIntervalMs}
+                onChange={(event) => setGuardIntervalMs(Number(event.target.value))}
+                className="wb-field w-full"
+              />
+            </label>
+            <div className="flex items-end gap-2">
+              {activeGuard ? (
+                <button
+                  onClick={stopGuard}
+                  disabled={busy === 'guard'}
+                  className="wb-btn wb-danger"
+                >
+                  {busy === 'guard' ? <Loader2 size={16} className="animate-spin" /> : <Square size={16} />}{tr("停止并生成报告")}</button>
               ) : (
-                <div className="space-y-2">
-                  {onlineDevices.map(device => (
-                    <button
-                      key={device.id}
-                      onClick={() => { setDeviceId(device.id); onActiveDeviceChange?.(device.id); }}
-                      className={`w-full text-left rounded-lg border px-3 py-2 transition-colors ${
-                        selectedDeviceId === device.id
-                          ? 'border-emerald-500 bg-emerald-500/10'
-                          : isDark ? 'border-[#3E4145] hover:bg-[#2D2F33]' : 'border-slate-200 hover:bg-white'
-                      }`}
-                    >
-                      <div className={`text-sm font-medium truncate ${text}`}>{device.name || device.model || device.id}</div>
-                      <div className={`text-[11px] font-mono truncate ${muted}`}>{device.id}</div>
-                    </button>
+                <button
+                  onClick={startGuard}
+                  disabled={!selectedDevice || Boolean(busy)}
+                  className="wb-btn wb-primary"
+                >
+                  {busy === 'guard' ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}{tr("启动设备守护")}</button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
+            <GuardStat label={tr("运行中守护")} value={guardState.activeGuards.length} isDark={isDark} />
+            <GuardStat label={tr("当前设备采样")} value={activeGuard?.tickCount || 0} isDark={isDark} />
+            <GuardStat label={tr("当前设备事件")} value={activeGuard?.eventCount || 0} isDark={isDark} />
+          </div>
+
+          {activeGuard && (
+            <div className={`rounded-lg border p-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}>
+              <div className={`text-sm font-medium ${text}`}>{activeGuard.name}</div>
+              <div className={`text-xs mt-1 ${muted}`}>{tr("状态：")}{activeGuard.busy ? tr("采样中") : tr("等待下次采样")}{tr(" · 最近采样：")}{formatDate(activeGuard.lastSample?.at)}
+              </div>
+              {activeGuard.events?.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {activeGuard.events.slice(-3).map((event, index) => (
+                    <div key={`${event.at}-${index}`} className={`text-xs rounded-lg px-3 py-2 ${event.severity === 'high' ? 'bg-red-500/10 text-red-400' : 'bg-amber-500/10 text-amber-400'}`}>
+                      {event.label}：{event.detail || '-'}
+                    </div>
                   ))}
                 </div>
               )}
             </div>
-
-            {qualityTab === 'regression' && <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
-              <div className={`rounded-lg border p-4 ${soft}`}>
-                <div className="flex items-center justify-between gap-3 mb-3">
-                  <div className={`text-sm font-semibold flex items-center gap-2 ${text}`}>
-                    <Database size={16} className="text-cyan-400" />{tr("采集基线")}</div>
-                  <Toggle checked={includePerformance} onChange={setIncludePerformance} label={tr("包含性能快照")} isDark={isDark} />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <input aria-label={tr("基线名称")}
-                    value={baselineName}
-                    onChange={(event) => setBaselineName(event.target.value)}
-                    placeholder={selectedDevice ? tr("{0} 基线", { 0: selectedDevice.model || selectedDevice.id }) : tr("基线名称")}
-                    className="wb-field min-w-0 flex-[2_1_8rem]"
-                  />
-                  <input aria-label={tr("项目名称")} placeholder={tr("项目名称（可选）")} maxLength={80}
-                    value={baselineProject} onChange={event => setBaselineProject(event.target.value)}
-                    className="wb-field min-w-0 flex-[1_1_7rem]" />
-                </div>
-                <button
-                  onClick={captureBaseline}
-                  disabled={!selectedDevice || Boolean(busy)}
-                  className={`mt-3 w-full ${primary}`}
-                >
-                  {busy === 'capture' ? <Loader2 size={16} className="animate-spin" /> : <Database size={16} />}{tr("采集当前设备为基线")}</button>
-              </div>
-
-              <div className={`rounded-lg border p-4 ${soft}`}>
-                <div className={`text-sm font-semibold mb-3 flex items-center gap-2 ${text}`}>
-                  <FileDiff size={16} className="text-emerald-400" />{tr("生成差异报告")}</div>
-                <input
-                  value={reportName}
-                  onChange={(event) => setReportName(event.target.value)}
-                  placeholder={tr("报告名称，可留空")}
-                  className="wb-field w-full"
-                />
-                <button
-                  onClick={() => runRegression()}
-                  disabled={!selectedDevice || !effectiveBaselinePath || Boolean(busy) || index.loading || Boolean(index.error)}
-                  className={`mt-3 w-full ${primary}`}
-                >
-                  {busy === 'run' ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{tr("对比并生成报告")}</button>
-              </div>
-            </div>}
-          </div>
-
-          {qualityTab === 'regression' && (
-            <BaselineLibrary
-              index={index.deviceId === selectedDeviceId ? index : emptyBaselinePage}
-              pages={pages}
-              isDark={isDark}
-              busy={busy}
-              showToast={showToast}
-              onDelete={deleteBaseline}
-            />
           )}
 
-          {qualityTab === 'acceptance' && (
-          <div className={`rounded-lg border ${soft} overflow-hidden`}>
-            <div className={`px-4 py-3 border-b ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
-              <div className={`text-sm font-semibold flex items-center gap-2 ${text}`}>
-                <ClipboardList size={16} className="text-amber-400" />{tr("一键验收套餐")}</div>
-              <div className={`text-xs mt-1 ${muted}`}>{tr("选择常用验收流，自动提交到任务中心生成执行报告和证据目录")}</div>
-            </div>
-
-            <div className="p-4 space-y-4">
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
-                {(suites.length ? suites : [{ id: 'smoke', name: tr("基础冒烟验收") }]).map(item => (
-                  <button
-                    key={item.id}
-                    onClick={() => setSuiteId(item.id)}
-                    className={`text-left rounded-lg border px-3 py-3 transition-colors ${
-                      suiteId === item.id
-                        ? 'border-emerald-500 bg-emerald-500/10'
-                        : isDark ? 'border-[#3E4145] hover:bg-[#2D2F33]' : 'border-slate-200 hover:bg-white'
-                    }`}
-                  >
-                    <div className={`text-sm font-medium ${text}`}>{item.name}</div>
-                    <div className={`text-[11px] mt-1 line-clamp-2 ${muted}`}>{item.description || tr("快速验收套餐")}</div>
-                  </button>
-                ))}
+          {visibleStoppedGuard?.reportPath && (requestedGuardId || visibleStoppedGuard.deviceId === selectedDeviceId) && (
+            <div data-guard-id={visibleStoppedGuard.id} className={`rounded-lg border p-3 flex flex-wrap items-center justify-between gap-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}>
+              <div className="min-w-0">
+                <div className={`text-sm font-medium ${text}`}>{visibleStoppedGuard.name || tr("设备守护报告")}</div>
+                <div className={`text-xs mt-1 ${muted}`}>{tr('记录设备：{0}', { 0: visibleStoppedGuard.deviceId })}</div>
+                <div className={`text-xs mt-1 font-mono truncate ${muted}`}>{visibleStoppedGuard.outputDir}</div>
               </div>
-
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-3">
-                {(suiteId === 'install-launch' || suiteId === 'launch-stability') && (
-                  <div className="space-y-1">
-                    <p className={`text-xs ${muted}`}>{tr('应用包名（必填）')}</p>
-                    <ApplicationPicker device={devices.find(item => item.id === selectedDeviceId) || { id: selectedDeviceId, status: 'offline', generation: 0 }} value={packageName}
-                      onChange={value => { markApplicationEdited(); setPackageName(value); }} theme={theme} disabled={Boolean(busy)} label={tr('应用包名（必填）')} allowEmpty={false} />
-                    <FieldError message={acceptanceErrors.packageName} />
-                  </div>
-                )}
-
-                {suiteId === 'install-launch' && (
-                  <label className="space-y-1">
-                    <span className={`text-xs ${muted}`}>{tr("APK 文件")}</span>
-                    <div className="flex gap-2">
-                      <input
-                        value={apkPath}
-                        onChange={(event) => setApkPath(event.target.value)}
-                        placeholder={tr("选择或粘贴 APK 路径")}
-                        className="wb-field min-w-0 flex-1"
-                      />
-                      <button onClick={() => pickFile('apk')} className="wb-btn" type="button">
-                        <Package size={14} />{tr("选择")}</button>
-                    </div>
-                    <FieldError message={acceptanceErrors.apkPath} />
-                  </label>
-                )}
-
-                {suiteId === 'visual-compare' && (
-                  <label className="space-y-1">
-                    <span className={`text-xs ${muted}`}>{tr("截图基线 PNG")}</span>
-                    <div className="flex gap-2">
-                      <input
-                        value={baselineImagePath}
-                        onChange={(event) => setBaselineImagePath(event.target.value)}
-                        placeholder={tr("选择或粘贴 PNG 路径")}
-                        className="wb-field min-w-0 flex-1"
-                      />
-                      <button onClick={() => pickFile('image')} className="wb-btn" type="button">
-                        <FileText size={14} />{tr("选择")}</button>
-                    </div>
-                    <FieldError message={acceptanceErrors.baselineImagePath} />
-                  </label>
-                )}
-
-                {['install-launch', 'launch-stability', 'visual-compare'].includes(suiteId) && <details open={advancedAcceptance} onToggle={event => setAdvancedAcceptance(event.currentTarget.open)} className={`rounded-lg border p-3 lg:col-span-2 ${soft}`}>
-                  <summary className={`cursor-pointer text-xs font-medium ${muted}`}>{tr('高级验收参数')}</summary><div className="mt-3 grid gap-3 sm:grid-cols-2">
-                {(suiteId === 'install-launch' || suiteId === 'launch-stability') && (
-                  <label className="space-y-1">
-                    <span className={`text-xs ${muted}`}>{tr("首屏等待 ms")}</span>
-                    <input
-                      type="number"
-                      min="1000"
-                      max="60000"
-                      step="500"
-                      value={launchWaitMs}
-                      onChange={(event) => setLaunchWaitMs(Number(event.target.value))}
-                      className="wb-field w-full"
-                    />
-                    <FieldError message={acceptanceErrors.launchWaitMs} />
-                  </label>
-                )}
-
-                {suiteId === 'launch-stability' && (
-                  <label className="space-y-1">
-                    <span className={`text-xs ${muted}`}>{tr("启动轮次")}</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={rounds}
-                      onChange={(event) => setRounds(Number(event.target.value))}
-                      className="wb-field w-full"
-                    />
-                    <FieldError message={acceptanceErrors.rounds} />
-                  </label>
-                )}
-
-                {suiteId === 'visual-compare' && (
-                  <label className="space-y-1">
-                    <span className={`text-xs ${muted}`}>{tr("相似度阈值 %")}</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={threshold}
-                      onChange={(event) => setThreshold(Number(event.target.value))}
-                      className="wb-field w-full"
-                    />
-                    <FieldError message={acceptanceErrors.threshold} />
-                  </label>
-                )}
-                  </div></details>}
-              </div>
-
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className={`text-xs ${muted}`}>
-                  {visibleAcceptanceTask ? (
-                    <button type="button" onClick={() => setShowTaskDetails(true)} className="text-left text-emerald-500 hover:underline">{tr("最近任务：")}{visibleAcceptanceTask.scriptName || visibleAcceptanceTask.id} · {getTaskStatusLabel(visibleAcceptanceTask.status)}{tr(" · 查看详情")}</button>
-                  ) : tr("验收结果会进入任务中心和产物中心")}
-                  {Object.keys(acceptanceErrors).length > 0 && <p className="mt-2 text-amber-600">{tr("请先补齐上方标出的参数")}</p>}
-                </div>
-                <button
-                  onClick={runAcceptance}
-                  disabled={!selectedDevice || Boolean(busy) || Object.keys(acceptanceErrors).length > 0}
-                  className={primary}
-                >
-                  {busy === 'acceptance' ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{tr("运行验收套餐")}</button>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={() => openPath(visibleStoppedGuard.reportPath)} className="wb-btn">
+                  <FileText size={14} />{tr("打开报告")}</button>
+                <button onClick={() => openPath(visibleStoppedGuard.outputDir)} className="wb-btn">
+                  <FolderOpen size={14} />{tr("打开目录")}</button>
               </div>
             </div>
-          </div>
-          )}
-
-          {qualityTab === 'guard' && (
-          <div className={`rounded-lg border ${soft} overflow-hidden`}>
-            {requestedGuardId && <div role="status" className="border-b border-current/10 px-4 py-3 text-xs">
-              {!guardStateLoaded ? tr('正在定位所选守护记录…') : requestedGuard ? tr('正在查看所选守护记录：{0}', { 0: requestedGuard.name || requestedGuard.id }) : tr('所选守护记录不存在或已移除；未切换到其他记录。')}
-              {requestedGuard && requestedGuard.deviceId !== selectedDeviceId && <p className="mt-2 text-amber-500">{tr('所选记录来自设备 {0}；下方操作仍仅针对当前设备 {1}。', { 0: requestedGuard.deviceId, 1: selectedDeviceId || tr('未选择设备') })}</p>}
-              <button type="button" onClick={() => setRequestedGuardId('')} className="ml-3 text-emerald-500 hover:underline">{tr('返回当前设备守护')}</button>
-            </div>}
-            <div className={`px-4 py-3 border-b ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
-              <div className={`text-sm font-semibold flex items-center gap-2 ${text}`}>
-                <ShieldCheck size={16} className="text-teal-400" />{tr("设备守护")}</div>
-              <div className={`text-xs mt-1 ${muted}`}>{tr("后台周期采样在线状态、性能快照和异常日志，停止后生成守护报告")}</div>
-            </div>
-
-            <div className="p-4 space-y-4">
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="min-w-0 flex-[1_1_13rem] space-y-1">
-                  <span className={`text-xs ${muted}`}>{tr("采样间隔 ms")}</span>
-                  <input
-                    type="number"
-                    min="5000"
-                    max="300000"
-                    step="1000"
-                    value={guardIntervalMs}
-                    onChange={(event) => setGuardIntervalMs(Number(event.target.value))}
-                    className="wb-field w-full"
-                  />
-                </label>
-                <div className="flex items-end gap-2">
-                  {activeGuard ? (
-                    <button
-                      onClick={stopGuard}
-                      disabled={busy === 'guard'}
-                      className="wb-btn wb-danger"
-                    >
-                      {busy === 'guard' ? <Loader2 size={16} className="animate-spin" /> : <Square size={16} />}{tr("停止并生成报告")}</button>
-                  ) : (
-                    <button
-                      onClick={startGuard}
-                      disabled={!selectedDevice || Boolean(busy)}
-                      className={primary}
-                    >
-                      {busy === 'guard' ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}{tr("启动设备守护")}</button>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
-                <GuardStat label={tr("运行中守护")} value={guardState.activeGuards.length} isDark={isDark} />
-                <GuardStat label={tr("当前设备采样")} value={activeGuard?.tickCount || 0} isDark={isDark} />
-                <GuardStat label={tr("当前设备事件")} value={activeGuard?.eventCount || 0} isDark={isDark} />
-              </div>
-
-              {activeGuard && (
-                <div className={`rounded-lg border p-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-                  <div className={`text-sm font-medium ${text}`}>{activeGuard.name}</div>
-                  <div className={`text-xs mt-1 ${muted}`}>{tr("状态：")}{activeGuard.busy ? tr("采样中") : tr("等待下次采样")}{tr(" · 最近采样：")}{formatDate(activeGuard.lastSample?.at)}
-                  </div>
-                  {activeGuard.events?.length > 0 && (
-                    <div className="mt-3 space-y-2">
-                      {activeGuard.events.slice(-3).map((event, index) => (
-                        <div key={`${event.at}-${index}`} className={`text-xs rounded-lg px-3 py-2 ${event.severity === 'high' ? 'bg-red-500/10 text-red-400' : 'bg-amber-500/10 text-amber-400'}`}>
-                          {event.label}：{event.detail || '-'}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {visibleStoppedGuard?.reportPath && (requestedGuardId || visibleStoppedGuard.deviceId === selectedDeviceId) && (
-                <div data-guard-id={visibleStoppedGuard.id} className={`rounded-lg border p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-                  <div className="min-w-0">
-                    <div className={`text-sm font-medium ${text}`}>{visibleStoppedGuard.name || tr("设备守护报告")}</div>
-                    <div className={`text-xs mt-1 ${muted}`}>{tr('记录设备：{0}', { 0: visibleStoppedGuard.deviceId })}</div>
-                    <div className={`text-xs mt-1 font-mono truncate ${muted}`}>{visibleStoppedGuard.outputDir}</div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button onClick={() => openPath(visibleStoppedGuard.reportPath)} className="wb-btn">
-                      <FileText size={14} />{tr("打开报告")}</button>
-                    <button onClick={() => openPath(visibleStoppedGuard.outputDir)} className="wb-btn">
-                      <FolderOpen size={14} />{tr("打开目录")}</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
           )}
         </div>
-      </section>
+        </section>
+      )}
       {showTaskDetails && visibleAcceptanceTask && (
         <TaskCenterResultDrawer
           onOpenAnalysis={onOpenAnalysis}
@@ -746,6 +696,7 @@ function Toggle({ checked, onChange, label, isDark }) {
   return (
     <button
       type="button"
+      aria-pressed={checked}
       onClick={() => onChange(!checked)}
       className={`flex items-center gap-2 text-xs ${isDark ? 'text-[#BDC1C6]' : 'text-slate-600'}`}
     >
@@ -756,18 +707,6 @@ function Toggle({ checked, onChange, label, isDark }) {
     </button>
   );
 }
-
-function EmptyState({ icon, text, muted }) {
-  useLocale();
-  const EmptyIcon = icon;
-  return (
-    <div className={`text-center ${muted}`}>
-      <EmptyIcon size={28} className="mx-auto mb-2 opacity-60" />
-      <div className="text-sm">{text}</div>
-    </div>
-  );
-}
-
 
 function formatDate(value) {
   if (!value) return '-';

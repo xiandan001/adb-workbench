@@ -4,7 +4,7 @@ import {
   LOG_PRESETS_KEY, captureLogEvidence, deleteLogPreset, findEvidenceReferences,
   fingerprintLogLines, logEvidenceScopeKey, nearbyHiddenLogEvidence, normalizeLogFilter, readLogPresets, resolveLogEvidenceRow, saveLogPreset
 } from '../src/shared/logWorkspace.js';
-import { PERFORMANCE_METRICS, buildPerformanceTimeline, makePerformancePath, nearestPerformanceSample, performanceAxisMax, performanceLogPositions, performanceSampleIndex, performanceTimelinePositions } from '../src/shared/performanceChart.js';
+import { PERFORMANCE_METRICS, buildPerformanceTimeline, makePerformancePath, nearestPerformanceSample, performanceAxisMax, performanceLogPositions, performanceSampleIndex, performanceTimeTicks, performanceTimelinePositions } from '../src/shared/performanceChart.js';
 
 function memoryStorage() {
   const values = new Map();
@@ -130,6 +130,14 @@ test('evidence maximum is a rejection without modifying prior evidence', () => {
   const previous = Array.from({ length: 100000 }, (_, index) => ({ id: String(index), raw: '', ref: `L${index + 1}` }));
   assert.throws(() => captureLogEvidence([{ id: 'new', raw: 'new' }], previous), /100,000/);
   assert.equal(previous.length, 100000);
+});
+
+test('time ticks follow elapsed time, keeping both ends and avoiding repeated seconds on short traces', () => {
+  const ticks = (...timestamps) => performanceTimeTicks(timestamps.map(timestamp => ({ timestamp })));
+  assert.deepEqual(ticks(1000), []);
+  assert.deepEqual(ticks(1000, 1500), [1000, 1500]);
+  assert.deepEqual(ticks(1000, 4000), [1000, 2500, 4000]);
+  assert.deepEqual(ticks(1000, 1500, 49000), [1000, 13000, 25000, 37000, 49000]);
 });
 
 test('performance axes never mix units or clip high refresh rates', () => {

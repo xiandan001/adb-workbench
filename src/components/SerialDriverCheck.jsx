@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Cable, ChevronDown, Download, Loader2, RotateCw, ShieldCheck } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 
@@ -24,7 +24,7 @@ const installError = code => ({
   'not-confirmed': tr('Windows 未确认驱动已经生效。请重插适配器后重新检测。'),
 })[code] || tr('未能安装串口驱动，请重新检测后再试。');
 
-export default function SerialDriverCheck({ theme, isDark, blocked, onRefreshPorts }) {
+export default function SerialDriverCheck({ theme, isDark, blocked, detect = false, onRefreshPorts }) {
   useLocale();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState(null);
@@ -49,6 +49,10 @@ export default function SerialDriverCheck({ theme, isDark, blocked, onRefreshPor
     finally { lock.current = false; setPending(''); }
   }
 
+  useEffect(() => {
+    if (detect && !status && !pending) void read();
+  }, [detect, status, pending]);
+
   async function install() {
     if (lock.current || blocked || !status?.canInstall) return;
     lock.current = true;
@@ -66,22 +70,22 @@ export default function SerialDriverCheck({ theme, isDark, blocked, onRefreshPor
     finally { lock.current = false; setPending(''); }
   }
 
-  return <section data-serial-driver-check className={`min-w-0 rounded-lg border border-slate-400/20 ${theme.text}`}>
+  return <section data-serial-driver-check className="contents">
     <button type="button" aria-expanded={open} onClick={() => {
       setOpen(!open);
       if (!open && !status && !pending) void read();
-    }} className="flex w-full min-w-0 flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-[var(--control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--control-accent)]">
-      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-500/10 text-emerald-500"><Cable size={15} aria-hidden="true" /></span>
-      <span className="text-sm font-semibold">{tr('串口驱动检测')}</span>
+    }} className="wb-btn wb-compact" title={label}>
+      <Cable size={14} aria-hidden="true" />
+      <span className="font-medium">{tr('串口驱动检测')}</span>
       <span role="status" className={`inline-flex min-w-0 flex-wrap items-center gap-1.5 text-xs ${ready ? (isDark ? 'text-emerald-300' : 'text-emerald-800') :
         needsAttention ? (isDark ? 'text-amber-300' : 'text-amber-800') : theme.textMuted}`}>
         {pending ? <Loader2 size={13} className="motion-safe:animate-spin" aria-hidden="true" /> : ready
           ? <ShieldCheck size={13} aria-hidden="true" /> : needsAttention && <AlertTriangle size={13} aria-hidden="true" />}
-        {label}
+        {(pending || needsAttention) && label}
       </span>
       <ChevronDown size={15} className={`ml-auto shrink-0 ${theme.textMuted} ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
-    {open && <div className="grid gap-3 border-t border-slate-400/20 px-3 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
+    {open && <div className="grid basis-full gap-3 border-t border-slate-400/20 px-3 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
       <div className="min-w-0 space-y-1.5">
         <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('检测 Windows 中的 FTDI USB 转串口驱动。安装或重装需选择完整解压的原厂签名驱动包。')}</p>
         {state === 'not-detected' && <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('连接适配器或更换 USB 口后重新检测。')}</p>}

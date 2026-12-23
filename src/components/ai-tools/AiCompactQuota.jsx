@@ -2,20 +2,21 @@ import { tr, getLocale, useLocale } from '../../shared/i18n.js';
 import { useRef } from 'react';
 import { Loader2, RefreshCw, Wallet } from 'lucide-react';
 import { quotaValue, quotaView, quotaMetricText } from './aiToolsModel';
-import { quotaMetricRatio } from './aiQuotaPolling';
+import { quotaDisplay } from './aiQuotaPolling';
 import useQuotaPolling from './useQuotaPolling';
 
 const time = value => Number.isFinite(new Date(value).getTime()) && value !== null && value !== undefined ? new Date(value).toLocaleString(getLocale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 export function AiCompactQuotaMetrics({ metrics, provider, balance = false, stale = false, theme }) {
   useLocale();
   return <>{metrics.map((metric, index) => {
-      const ratio = quotaMetricRatio(metric); const value = metric.remaining !== undefined ? tr("剩余 {0}", { 0: quotaValue(metric.remaining) }) : metric.used !== undefined ? tr("已用 {0}", { 0: quotaValue(metric.used) }) : '—';
+      const {ratio,remaining,low} = quotaDisplay(metric, stale);
+      const value = remaining != null ? tr("剩余 {0}", { 0: quotaValue(remaining) }) : metric.used !== undefined ? tr("已用 {0}", { 0: quotaValue(metric.used) }) : '—';
       const label = balance ? tr("余额") : quotaMetricText(provider, metric.label) || tr("额度");
       const reset = metric.resetAt ? tr("重置 {0}", { 0: time(metric.resetAt) })
         : ratio && metric.unit !== '%' ? `${quotaValue(Math.round(ratio.value * 10) / 10)}%` : '';
-      return <div key={`${metric.label}-${index}`} className="ai-quota-line text-xs tabular-nums">
+      return <div key={`${metric.label}-${index}`} data-low={low} className="ai-quota-line text-xs tabular-nums">
         <span title={label} className={`truncate ${theme.textMuted}`}>{label}</span>
-        <span className="font-medium">{value} {quotaMetricText(provider, metric.unit) || ''}</span>
+        <span className="font-medium">{low && <span className="ai-quota-low">{tr('额度偏低')}</span>}{value} {quotaMetricText(provider, metric.unit) || ''}</span>
         {ratio && <div role="progressbar" aria-label={tr("{0}{1}比例", { 0: label, 1: ratio.kind === 'remaining' ? tr("剩余") : tr("已用") })}
           aria-valuenow={Math.round(ratio.value * 10) / 10} aria-valuemin={0} aria-valuemax={100}
           className="ai-quota-track wb-meter">

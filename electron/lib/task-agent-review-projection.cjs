@@ -1,6 +1,7 @@
 'use strict';
 const { createHmac, randomBytes } = require('node:crypto');
 const { redactWorkspaceText } = require('./ai-workspace-redaction.cjs');
+const { loopIdentity, occurrence } = require('./task-protocol-review.cjs');
 
 // References can be located again in this process; they are not network authorization.
 const refKey = randomBytes(32);
@@ -47,7 +48,7 @@ function freezeRunReview(run) {
   function projectTransaction(t,index) {
     const key = txKey(t,index), base = {
       transactionRef:'t-'+key, evidenceRef:'e-'+key, targetIndex:integer(t.targetIndex), round:integer(t.round), stepId:stepRef(t.stepId),
-      caseIndex:integer(t.caseIndex), role:token(t.role), medium:token(t.medium), protocol:token(t.protocol),
+      ...loopIdentity(t), caseIndex:integer(t.caseIndex), role:token(t.role), medium:token(t.medium), protocol:token(t.protocol),
       commandId:token(t.commandId), title:scrub(t.title), status:token(t.status) || 'unverified',
       caseStatus:token(t.caseStatus), reasonCode:reasonFor(t), legacy:t.legacy === true,
     };
@@ -94,8 +95,9 @@ function freezeRunReview(run) {
   const transactions = new Map(txs.map(t => [t.base.transactionRef,t]));
   function projectFailure(f) {
     const targetIndex = integer(f.targetIndex), round = integer(f.round), stepId = stepRef(f.stepId);
-    const matches = stepId && round !== null && targetIndex !== null ? txs.filter(t => t.base.targetIndex === targetIndex && t.base.round === round && t.base.stepId === stepId) : [];
-    return {targetIndex,round,stepId,status:token(f.status) || 'failed', label:scrub(f.label),
+    const matches = stepId && round !== null && targetIndex !== null ? txs.filter(t => t.base.targetIndex === targetIndex &&
+      t.base.round === round && t.base.stepId === stepId && occurrence(t.base) === occurrence(f)) : [];
+    return {targetIndex,round,stepId,...loopIdentity(f),status:token(f.status) || 'failed', label:scrub(f.label),
       transactionRefs:f.linked ? f.linked.map(t=>'t-'+txKey(t,t.ordinal)) : matches.map(t=>t.base.transactionRef)};
   }
   const failures = archive ? [] : (run.failures || []).map(projectFailure);

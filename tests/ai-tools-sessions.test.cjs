@@ -8,6 +8,32 @@ const { createAiToolsSessions } = require('../electron/lib/ai-tools-sessions.cjs
 const { createAiToolsSessionArchives, sessionArchiveId } = require('../electron/lib/ai-tools-session-archives.cjs');
 const jsonl = rows => rows.map(row => JSON.stringify(row)).join('\n');
 
+test('session titles skip tool-generated context, preserve original messages and keep actual questions about instructions', () => {
+  const codex = text => ({type:'response_item', payload:{type:'message',role:'user',content:[{type:'input_text',text}]}});
+  const rules = '# AGENTS.md instructions for D:/code\n\n<INSTRUCTIONS>\n# internal rules\n</INSTRUCTIONS>';
+  const parsed = parseSession(jsonl([codex(rules), codex('<environment_context>\n<cwd>D:/code</cwd>\n</environment_context>'),
+    codex('# Files mentioned by the user:\n## clipboard.png\nImage attachment: true\n\n## My request:\n  修复 Git 拉取\n  失败的问题')]), 'codex');
+  assert.equal(parsed.title,'修复 Git 拉取 失败的问题');
+  assert.equal(parsed.messages[0].text,rules);
+  assert.deepEqual(parsed.messages.map(m=>!!m.context),[true,true,false]);
+  assert.equal(parseSession(jsonl([codex(rules)]),'codex').title,'');
+  const question = '请检查 AGENTS.md 里的 <INSTRUCTIONS> 是否合理？';
+  assert.equal(parseSession(jsonl([codex(question)]),'codex').title,question);
+  assert.equal(parseSession(jsonl([codex(rules+'\n\n'+question)]),'codex').title,question);
+});
+
+test('Claude wrapper, tool results, editor scaffolding and Gemini content blocks do not become session titles', () => {
+  const claude = content => ({type:'user',message:{role:'user',content}});
+  const wrappers = [claude('<command-message>review</command-message> <command-name>/review</command-name>'),
+    claude([{type:'tool_result',content:'not a question'}]),claude('<local-command-stdout>ignored</local-command-stdout>')];
+  const parsed = parseSession(jsonl([...wrappers,claude('# Context from my IDE setup:\n## Open tabs:\na.kt\n## My request for Codex:\nFind crash')]),'claude');
+  assert.equal(parsed.title,'Find crash');
+  assert.equal(parsed.messages.slice(0,3).every(m=>m.context),true);
+  const command = '<command-message>review</command-message> <command-name>/review</command-name> <command-args>检查绘图坐标</command-args>';
+  assert.equal(parseSession(jsonl([claude(command)]),'claude').title,'检查绘图坐标');
+  assert.equal(parseSession(JSON.stringify({messages:[{type:'user',content:[{text:'Explain these traces'}]}]}),'gemini','json').title,'Explain these traces');
+});
+
 test('Claude text, repeated assistant usage, missing counters and HTML remain honest plain data', () => {
   const assistant = { type: 'assistant', sessionId: 'session-a', cwd: '/test', message: { id: 'a', role: 'assistant', model: 'fixture', content: [{ type: 'text', text: '<script>not executable</script>' }], usage: { input_tokens: 12, output_tokens: 4 } } };
   const parsed = parseSession(jsonl([{ type: 'user', message: { role: 'user', content: 'test title' } }, assistant, assistant]), 'claude');

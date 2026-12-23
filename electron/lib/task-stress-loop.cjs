@@ -27,4 +27,18 @@ function stressPlan(script) {
   return { stress, ...loop, attempts: loop.count || (loop.durationMs > 0 ? null : 1) };
 }
 
-module.exports = { STRESS_LOOP_LIMITS, normalizeStressLoop, stressPlan };
+// One ticket per actual command (including each row of a readback table).
+// A duration-only read stays tied to its session and task lifetime.
+function protocolAttempts(step, schedule, stepIndex) {
+  if (!step.loops?.length) return schedule.attempts;
+  const { stepLoopAttempts, MAX_ROUNDS } = require('./task-loop-model.mjs');
+  const attempts = stepLoopAttempts(step, schedule.attempts);
+  if (attempts !== null && (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > MAX_ROUNDS)) {
+    const { tr } = require('./localization.cjs');
+    throw Object.assign(new Error(tr('单条协议命令最多执行 10,000 次，请减少循环或重试次数。')),
+      { code: 'TASK_PROTOCOL_LOOP_LIMIT', stepIndex });
+  }
+  return attempts;
+}
+
+module.exports = { STRESS_LOOP_LIMITS, normalizeStressLoop, stressPlan, protocolAttempts };

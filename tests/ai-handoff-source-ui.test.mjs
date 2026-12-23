@@ -72,7 +72,7 @@ test('text artifact disables only a proven empty complete preview and preserves 
 });
 
 test('serial empty state is disabled, while current raw HEX and selected text retain their exact scopes', () => {
-  const props = { snapshot: { sessionId: 'serial-current', status: 'disconnected', entries: [] }, settings: { style: 'current' } };
+  const props = { api: {}, snapshot: { sessionId: 'serial-current', status: 'disconnected', entries: [] }, settings: { style: 'current' } };
   const ui = renderer('SerialTerminal', props);
   assert.equal(ui.action().disabled, true); assert.match(text(ui.tree()), /没有可带入 AI 工作区的上下文/);
   props.snapshot.sessionId = undefined; assert.equal(ui.action().disabled, true);
@@ -88,6 +88,19 @@ test('serial empty state is disabled, while current raw HEX and selected text re
   props.snapshot.sessionId = 'serial-next'; assert.equal(ui.action().disabled, true, 'A previous session selection is not current evidence');
   props.snapshot.sessionId = 'serial-current';
   ui.select(' \t'); assert.equal(ui.action().disabled, true);
+});
+
+test('additional serial terminals offer only an explicit selection, never a primary session reference', () => {
+  const props = { api: {}, secondary: true, snapshot: { sessionId: 'extra', status: 'connected',
+    entries: [{ sessionId: 'extra', hex: 'ABCD', bytes: 2 }] }, settings: { style: 'current' } };
+  const ui = renderer('SerialTerminal', props);
+  assert.equal(ui.action(), undefined);
+  ui.select('selected only');
+  const payload = ui.action().context();
+  assert.equal(payload.view.text, 'selected only');
+  assert.equal(payload.reference, undefined);
+  props.snapshot.sessionId = 'next';
+  assert.equal(ui.action(), undefined);
 });
 
 test('SSH uses known output state, not connection status, and selected text remains available', async () => {

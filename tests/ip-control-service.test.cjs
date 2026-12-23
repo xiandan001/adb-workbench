@@ -36,6 +36,43 @@ function fixture(options = {}) {
   return { sockets, service, start };
 }
 
+test('automatic recovery rotates the session, keeps raw rows and never replays old writes', async t=>{
+  const {service,sockets}=fixture({retryDelays:[3,5]}); t.after(service.dispose);
+  const opening=service.connect({host:'127.0.0.1',port:8192,autoReconnect:true});
+  sockets[0].emit('connect');
+  const { sessionId } = await opening;
+  sockets[0].emit('data',Buffer.of(1));
+  sockets[0].emit('end');
+  assert(service.read().reconnecting);
+  await until(()=>sockets.length===2);
+  sockets[1].emit('connect');
+  await until(()=>!service.read().reconnecting);
+  const state=service.read();
+  assert.notEqual(sessionId,state.sessionId);
+  assert.deepEqual(state.entries.map(row=>row.hex),['01']);
+  assert.equal((await service.send({sessionId,hex:'00'})).code,'STALE_SESSION');
+  assert.equal(sockets[1].bytes,undefined);
+  sockets[1].emit('end');
+  assert(service.disconnect({sessionId:state.sessionId}).ok);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(sockets.length,2);
+});
+
+test('recovery stops after a bounded number of failures',async t=>{
+  const {service,sockets}=fixture({retryDelays:[2,2]}); t.after(service.dispose);
+  const opening=service.connect({host:'127.0.0.1',port:8192,autoReconnect:true});
+  sockets[0].emit('connect');await opening;
+  sockets[0].emit('end');
+  for (const index of [1,2]) {
+    await until(()=>sockets.length===index+1);
+    sockets[index].emit('error',{code:'ECONNREFUSED'});
+  }
+  await until(()=>!service.read().reconnecting);
+  assert.equal(service.read().status,'error');
+  assert.equal(service.read().autoReconnect,false);
+  assert.equal(sockets.length,3);
+});
+
 test('unchanged transaction revisions skip a full projection only for the exact session and epoch', async t => {
   let wake = 0;
   const { sockets, service, start } = fixture({ onViewChange: () => { wake++; } }); t.after(service.dispose);

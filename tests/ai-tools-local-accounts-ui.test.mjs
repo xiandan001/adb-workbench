@@ -25,7 +25,7 @@ test('the supplier grid shows detected local accounts before API providers', () 
   assert.match(workspace, /\{snapshot && <>[\s\S]*?\{providerHome\}/);
   assert.doesNotMatch(workspace, /!snapshot\.membership\.activated \? <>\{providerHome\}/);
   assert.match(home, /@container space-y-3">[\s\S]*?grid gap-3 @min-\[58rem\]:grid-cols-2">[\s\S]*?\{accountRows\.map\(row => <AiLocalAccountCard[\s\S]+\{visible\.map\(provider/);
-  assert.match(home, /local\.refresh\(true\)/);
+  assert.match(home, /refreshLocal\(true\)/);
   const snapshot = { membership: { activated: false }, capabilities: ['local_accounts_list', 'codex_account_quota', 'codex_account_models', 'claude_account_usage', 'provider_save', 'config_preview'] };
   for (const command of snapshot.capabilities.slice(0, -1)) assert.equal(aiToolsCan(snapshot, command), true);
   assert.equal(aiToolsCan(snapshot, 'provider_save'), true);
@@ -40,7 +40,7 @@ test('only the native Codex and Claude Code cards stay hidden across searches an
   const providers = [{ name: 'Codex API' }, { name: 'Claude Code API' }];
   const local = { rows: ['codex', 'claude', 'claude-desktop', 'gemini'].map(toolId => ({ toolId, accounts: [{ label: toolId + '@example.com' }] })) };
   const view = needle => runInNewContext('({' + predicates + '})', {
-    active: true, can: () => true, tr: text => text, canListAccounts: true, accountLabel: id => id === 'claude' ? 'Claude Code' : id, needle, local, providers,
+    active: true, can: () => true, tr: text => text, canListAccounts: true, accountLabel: id => id === 'claude' ? 'Claude Code' : id, needle, local, providers, ordered:providers,
   });
   assert.deepEqual(view('').accountRows.map(row => row.toolId), ['claude-desktop', 'gemini']);
   assert.equal(view('chatgpt').showChatGpt, true);

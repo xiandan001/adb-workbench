@@ -124,7 +124,10 @@ function parseMtkTraceLine(line, pid) {
   const start = /^CmdExecutor::execute\(\): current command name: CMD:(ERASE-FLASH|FLASH-ALL|FLASH-UPDATE|WRITE-PARTITIONS),\s*command XML:\s*$/.exec(body);
   if (start) return { phase: 'device-command', command: start[1], outcome: 'request' };
   const end = /^CmdExecutor::execute\(\): CMD:(ERASE-FLASH|FLASH-ALL|FLASH-UPDATE|WRITE-PARTITIONS) command execute (successed\.|failed\b.*)$/.exec(body);
-  if (end) return { phase: 'device-command', command: end[1], outcome: end[2] === 'successed.' ? 'success' : 'failure' };
+  if (end) return {
+    phase: 'device-command', command: end[1], outcome: end[2] === 'successed.' ? 'success' : 'failure',
+    ...(/\berror msg:\s*data_mux receive timeout or canceled\.*$/i.test(end[2]) ? { receiveTimeout: true } : {}),
+  };
   if (body === 'ConsoleMode::ConsoleModeEntry::run(): All command exec done!') return { phase: 'tool-completed' };
   const message = /^(?:ConsoleMode::ConsoleModeRunner::cb(?:Download|Format)Progress|ConsoleMode::ConsoleModeEntry::run)\(\): (.*)$/.exec(body);
   return message ? parseMtkFlashLine(message[1]) : null;

@@ -21,12 +21,12 @@ function automaticLogKind(text, harmony) {
 }
 
 function openAutomaticLogs(deviceId, handlers, deviceRef, { spawnAdb = require('./adb-runtime.cjs').spawnAdb,
-  spawnHiLog = require('./harmony-log.cjs').spawnHiLog, triggerOnly = false } = {}) {
+  spawnHiLog = require('./harmony-log.cjs').spawnHiLog, triggerOnly = false, performanceOnly = false } = {}) {
   const harmony = isHarmonyDevice(deviceId);
   // The existing read-only commands tail one old line; that initial copy cannot trigger a new incident.
   const child = harmony ? spawnHiLog(deviceId, { maxLines: 1, deviceRef })
     : spawnAdb(['-s', deviceId, 'logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-v', 'threadtime', '-T', '1',
-      ...(triggerOnly?['am_anr:I','am_crash:I','ActivityManager:E','AndroidRuntime:E','libc:F','Choreographer:I','*:S']:[])],
+      ...(triggerOnly?['am_anr:I','am_crash:I','ActivityManager:E','AndroidRuntime:E','libc:F','Choreographer:I','*:S']:performanceOnly?['*:I']:[])],
       deviceRef?{deviceRef}:{});
   const decoder = new StringDecoder('utf8');
   let pending = '', dropping = false, tail = true, stopped = false;
@@ -34,10 +34,21 @@ function openAutomaticLogs(deviceId, handlers, deviceRef, { spawnAdb = require('
     const text = line.replace(/\r$/, '');
     if (!text || /^-+\s+beginning of\s/i.test(text)) return;
     if (tail) { tail = false; return; }
-    handlers.onLog({ text, kind: automaticLogKind(text, harmony) });
+    handlers.onLog({ text, kind: performanceOnly ? '' : automaticLogKind(text, harmony) });
   }
+  let second = 0, volume = 0;
   child.stdout.on('data', bytes => {
     if (stopped) return;
+    if (performanceOnly) {
+      // Bound decoding work too, and never join lines across a discarded chunk.
+      const current = Math.floor(Date.now() / 1000);
+      if (current !== second) { second = current; volume = 0; }
+      volume += bytes.length;
+      if (volume > 128 * 1024) {
+        decoder.end(); pending = ''; dropping = true; handlers.onLoss();
+        return;
+      }
+    }
     const parts = decoder.write(bytes).split('\n');
     for (const [index, part] of parts.entries()) {
       if (!dropping) {

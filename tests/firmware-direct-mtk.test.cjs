@@ -108,6 +108,9 @@ test('V6 trace parses exact current PID, COM scanner scope, host echo and writte
   assert.deepEqual(parseMtkTraceLine(line('CmdExecutor::execute(): CMD:WRITE-PARTITIONS command execute successed.', 'CmdExecutor'), 2100), { phase: 'device-command', command: 'WRITE-PARTITIONS', outcome: 'success' });
   assert.deepEqual(parseMtkTraceLine(line('CmdExecutor::execute(): current command name: CMD:ERASE-FLASH,	command XML:', 'CmdExecutor'), 2100), { phase: 'device-command', command: 'ERASE-FLASH', outcome: 'request' });
   assert.deepEqual(parseMtkTraceLine(line('CmdExecutor::execute(): CMD:FLASH-UPDATE command execute failed, return error code: -3', 'CmdExecutor'), 2100), { phase: 'device-command', command: 'FLASH-UPDATE', outcome: 'failure' });
+  const timeout = line('CmdExecutor::execute(): CMD:FLASH-ALL command execute failed, return error code: -1, error msg: data_mux receive timeout or canceled..', 'CmdExecutor');
+  assert.deepEqual(parseMtkTraceLine(timeout, 2100), { phase: 'device-command', command: 'FLASH-ALL', outcome: 'failure', receiveTimeout: true });
+  assert.equal(parseMtkTraceLine(timeout, 2101), null);
   assert.deepEqual(parseMtkTraceLine(line('CmdExecutor::execute(): CMD:FLASH-ALL command execute successed.', 'CmdExecutor'), 2100), { phase: 'device-command', command: 'FLASH-ALL', outcome: 'success' });
   assert.deepEqual(parseMtkTraceLine(line('ConsoleMode::ConsoleModeRunner::cbFormatProgress(): 100% of flash has been formatted(about 3s).', 'ConsoleModeRunner'), 2100),
     { phase: 'formatting', percentage: 100 });

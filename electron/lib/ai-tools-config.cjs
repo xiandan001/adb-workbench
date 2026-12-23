@@ -173,7 +173,13 @@ function createAiToolsConfig({ home, localAppData, paths = {}, backupDirectory, 
   function saveBackup(operation) {
     if (!encrypted()) throw fail('AI_TOOLS_ENCRYPTION_UNAVAILABLE', tr("系统安全加密不可用，不能安全备份并应用配置"));
     if (backupIds().length >= 100) throw fail('AI_TOOLS_BACKUP_LIMIT', tr("配置备份已达到 100 条，本次未修改文件"));
-    const value = { version: 1, id: randomUUID(), createdAt: now(), toolId: operation.toolId, providerId: operation.providerId, files: operation.files.map(row => ({ path: row.path, before: row.bytes?.toString('base64') ?? null, beforeHash: row.hash, appliedHash: row.afterHash })) };
+    // Keep the adapter's reviewed field projection, not arbitrary configuration text.
+    const value = { version: 1, id: randomUUID(), createdAt: now(), toolId: operation.toolId, providerId: operation.providerId,
+      files: operation.files.map(row => ({
+        path:row.path, before:row.bytes?.toString('base64') ?? null, beforeHash:row.hash, appliedHash:row.afterHash,
+        changes:row.changes.map(({field,secret,before,after})=>secret
+          ? {field,secret:true,before:'******',after:'******'} : {field,before,after}),
+      })) };
     let ciphertext;
     try { ciphertext = encrypt(JSON.stringify(value)); if (!Buffer.isBuffer(ciphertext) || !ciphertext.length) throw new Error('Invalid ciphertext'); }
     catch { throw fail('AI_TOOLS_ENCRYPTION_FAILED', tr("配置备份加密失败，未修改配置")); }
@@ -187,7 +193,12 @@ function createAiToolsConfig({ home, localAppData, paths = {}, backupDirectory, 
       const current = readSafe(row.path, io);
       if (current.hash !== row.appliedHash) throw fail('AI_TOOLS_CONFIG_CHANGED', tr("当前配置与该备份对应的已应用版本不同，未覆盖外部变化"));
       const original = row.before === null ? null : Buffer.from(row.before, 'base64');
-      return { ...current, after: original, afterHash: checksum(original), format: 'original-bytes', changes: [{ field: tr("文件内容"), before: tr("当前已应用版本"), after: original === null ? tr("恢复为不存在") : tr("恢复原始备份（内容已隐藏）"), secret: true }] };
+      // Old encrypted backups lack the field projection and remain restorable.
+      const changes = Array.isArray(row.changes) && row.changes.length
+        ? row.changes.map(({field,secret,before,after})=>secret
+          ? {field,secret:true,before:'******',after:'******'} : {field,before:after,after:before})
+        : [{ field: tr("文件内容"), before: tr("当前已应用版本"), after: original === null ? tr("恢复为不存在") : tr("恢复原始备份（内容已隐藏）"), secret: true }];
+      return { ...current, after: original, afterHash: checksum(original), format: 'original-bytes', changes };
     });
     return issue({ kind: 'restore', toolId: backup.toolId, providerId: backup.providerId, files });
   }

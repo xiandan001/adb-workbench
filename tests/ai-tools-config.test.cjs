@@ -103,6 +103,27 @@ test('one-use preview rejects file/provider change and expires without filesyste
   assert.equal(fs.readFileSync(file, 'utf8'), '{"external":true}');
 });
 
+test('rollback reverses managed fields, masks credentials, and refuses external edits after the preview', t=>{
+  const f=fixture(t), p=f.add('anthropic','claude');
+  const file=f.write('.claude/settings.json','{"env":{"ANTHROPIC_AUTH_TOKEN":"secret-before"}}');
+  const preview=f.service.preview({toolId:'claude',providerId:p.id});
+  const applied=f.service.apply({token:preview.token});
+  const rollback=createAiToolsConfig(f.options);
+  const reversed=rollback.previewRestore({backupId:applied.backupId});
+  const changes=reversed.files[0].changes;
+  for (const entry of preview.files[0].changes) {
+    const row=changes.find(x=>x.field===entry.field);
+    assert.ok(row);
+    assert.equal(row.before,entry.secret?'******':entry.after);
+    assert.equal(row.after,entry.secret?'******':entry.before);
+  }
+  assert(!JSON.stringify(reversed).includes('secret-before'));
+  assert(!JSON.stringify(reversed).includes(p.apiKey));
+  fs.writeFileSync(file,'{"external":true}');
+  assert.throws(()=>rollback.apply({token:reversed.token}));
+  assert.equal(fs.readFileSync(file,'utf8'),'{"external":true}');
+});
+
 test('backup restore has its own preview and conflict check, preserving exact original bytes', (t) => {
   const f = fixture(t); const p = f.add('anthropic', 'claude'); const original = Buffer.from('{\n  "keep": true\n}\n');
   const file = f.write('.claude/settings.json', original);

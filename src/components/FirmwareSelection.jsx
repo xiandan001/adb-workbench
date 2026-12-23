@@ -39,10 +39,14 @@ export function FirmwareSelection({view,detail,explanation,board}){
           <span className="fw-muted">{view.platform.toUpperCase()}</span>
         </div>
         <h2 title={file.filePath}>{file.fileName}</h2>
-        <small>{[board,file.project,chipLabel(file.chip),Number.isFinite(file.sizeBytes)&&formatBytes(file.sizeBytes)].filter(Boolean).join(' · ')}</small>
+        <small>{[board,file.project,chipLabel(file.chip),file.sizeBytes>0&&formatBytes(file.sizeBytes)].filter(Boolean).join(' · ')}</small>
       </div>
-      <button type="button" className="wb-btn" disabled={!!busy||confirm} onClick={pick}>
-        <FolderOpen size={16}/>{busy==='file'?tr('正在预检固件…'):tr('更换固件')}</button>
+      <div className="wb-actions">
+        <button type="button" className="wb-btn" disabled={!!busy||confirm} onClick={pick}>
+          <FolderOpen size={16}/>{busy==='file'?tr('正在预检固件…'):tr('更换固件')}</button>
+        {file.ok&&<button type="button" className="wb-btn wb-ghost" title={tr('清除记录')}
+          disabled={!!busy||!!confirm} onClick={()=>view.act('clear')}>{tr('清除')}</button>}
+      </div>
     </div>:<div className="fw-drop" data-disabled={!!busy}>
       <UploadCloud size={30} aria-hidden="true"/>
       <strong>{view.automatic?tr('拖入固件，自动识别平台'):view.platform==='rk'?tr('选择 RK 完整固件（update.img）。'):tr('选择 MTK 下载清单（flash.xml），保留配套文件原有目录。')}</strong>
@@ -51,7 +55,11 @@ export function FirmwareSelection({view,detail,explanation,board}){
         <FolderOpen/>{busy==='file'?tr('正在预检固件…'):tr('选择固件')}</button>
       {restoringFile&&<span role="status">{tr('正在恢复上次固件…')}</span>}
     </div>}
-    {file&&!file.ok&&<p role="alert" className="fw-warning">{explanation}</p>}
+    {file&&!file.ok&&<div className="fw-inline fw-file-error">
+      <p role="alert" className="fw-warning">{explanation}</p>
+      <button type="button" className="wb-btn wb-compact" disabled={!!busy||!!confirm}
+        onClick={()=>view.act('clear')}>{tr('清除')}</button>
+    </div>}
     {file?.ok&&<details className="fw-file-info"><summary><FileBox size={14}/>{tr('文件与校验信息')}</summary>
       <p>{explanation}</p>{detail}</details>}
     {file&&!file.ok&&detail}

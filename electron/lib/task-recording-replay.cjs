@@ -3,10 +3,13 @@ const {join}=require('node:path');
 const {tmpdir}=require('node:os');
 const {randomUUID}=require('node:crypto');
 const fs=require('node:fs/promises');
-const {readDisplay,mapGesture,verifiedField,sensitiveText}=require('./task-recording-guard.mjs');
+const {readDisplay,readWindowDisplay,mapGesture,verifiedField,sensitiveText}=require('./task-recording-guard.mjs');
 
 async function display(ref,android,harmony){
-  if(ref.transport!=='hdc')return readDisplay(await android('wm size; dumpsys input | grep -m 1 SurfaceOrientation'));
+  if(ref.transport!=='hdc'){
+    const input=await android("wm size; dumpsys input | grep -E 'SurfaceOrientation:|logicalFrame='");
+    return readDisplay(input)??readWindowDisplay(await android("dumpsys window displays | grep -E 'mDisplayId=|cur=|mDisplayInfo='"));
+  }
   const path=join(tmpdir(),'recorder-measure-'+randomUUID()+'.png');
   try{
     const media=require('./harmony-media.cjs');
@@ -21,6 +24,7 @@ async function resolveRecording(task,id,step,{runAdb,parseUiNodes,withHarmonyTas
   const ref=task.deviceRefs?.[id];
   if(!ref||ref.id!==id)return;
   const android=async command=>{
+    if(task.cancelled)return '';
     const result=await runAdb(task,['-s',id,'shell',command],7000);
     if(!result.ok||task.cancelled)return '';
     return result.stdout||result.output||'';

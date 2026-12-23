@@ -33,7 +33,7 @@ test('actual transaction view renders a bounded recent viewport, preserves origi
   const source = fs.readFileSync(new URL('../src/components/SerialTransactionsView.jsx', import.meta.url), 'utf8').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
   const code = transformSync('SerialTransactionsView.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
   let actions = 0;
-  const Component = vm.runInNewContext(code + '\nSerialTransactionsView', { ...transactions, jsx: createElement, useLocale: () => 'zh-CN', getLocale: () => 'zh-CN', useRef: () => ({ current: null }), useState: value => [value, () => {}], useLayoutEffect() {}, tr: (value, args = {}) => value.replace(/\{(\d+)\}/g, (all, key) => args[key] ?? all) });
+  const Component = vm.runInNewContext(code + '\nSerialTransactionsView', { ...transactions,useTrafficHeight:()=>308, jsx: createElement, useLocale: () => 'zh-CN', getLocale: () => 'zh-CN', useRef: () => ({ current: null }), useState: value => [value, () => {}], useLayoutEffect() {}, tr: (value, args = {}) => value.replace(/\{(\d+)\}/g, (all, key) => args[key] ?? all) });
   const entries = [{ id: 200 }, { id: 202 }]; assert.equal(transactions.serialTransactionRecord(entries, 202), entries[1]); assert.equal(transactions.serialTransactionRecord(entries, 201), undefined);
   const rows = Array.from({ length: 200 }, (_, index) => ({ id: index + 1, commandId: 'lango-005', status: 'matched', valueKind: 'power', value: 1, requestAt: 1700000000000, txRecordId: 200, rxRecordId: 202 }));
   const html = renderToStaticMarkup(createElement(Component, { transactions: rows, entries, following: true, theme: { input: '', textMuted: '' }, onRecord: () => actions++, onFollowing: () => actions++ }));
@@ -49,7 +49,7 @@ function compileComponents(files, name, runtime = {}) {
   const source = files.map(file => fs.readFileSync(new URL(`../src/components/${file}.jsx`, import.meta.url), 'utf8')
     .replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function')).join('\n');
   const code = transformSync(`${name}.jsx`, source, { jsx: { runtime: 'classic', pragma: 'jsx' } }).code;
-  return vm.runInNewContext(`${code}\n${name}`, { ...transactions, formatHex, jsx: createElement, useLocale: () => 'zh-CN', getLocale: () => 'zh-CN',
+  return vm.runInNewContext(`${code}\n${name}`, { ...transactions,useTrafficHeight:()=>308, formatHex, jsx: createElement, useLocale: () => 'zh-CN', getLocale: () => 'zh-CN',
     useRef: () => ({ current: null }), useState: value => [value, () => {}], useId: () => 'check-details', useLayoutEffect() {}, tr: testTr, ...runtime });
 }
 

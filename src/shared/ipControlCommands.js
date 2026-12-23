@@ -60,6 +60,10 @@ function load(storage,type) {
   const cached = cache.get(storage)?.[type];
   return cached && raw === cached.raw ? cached.entries : remember(storage,type,raw,parse(type,raw));
 }
+// The compact toolbar never needs the potentially much larger send history.
+export function readIpFavorites(value) {
+  return load(getStorage(value),'favorites');
+}
 export function readIpCommands(value) {
   const storage=getStorage(value);
   return { favorites:load(storage,'favorites'), history:load(storage,'history') };

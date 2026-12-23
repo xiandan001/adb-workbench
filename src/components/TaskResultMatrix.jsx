@@ -17,6 +17,19 @@ const statusView = {
   unknown: [() => tr('未知状态'), Circle, 'bg-slate-400/10'],
 };
 
+// Only scroll the matrix, keeping the drawer header and the reader's position stable.
+function revealSelectedStep(button) {
+  if (!button) return;
+  const region = button.closest('[role="region"]');
+  const bounds = region.getBoundingClientRect();
+  const sticky = region.querySelector('thead th').getBoundingClientRect();
+  const cell = button.getBoundingClientRect();
+  if (cell.right > bounds.right) region.scrollLeft += cell.right - bounds.right + 8;
+  else if (cell.left < sticky.right) region.scrollLeft -= sticky.right - cell.left + 8;
+  if (cell.bottom > bounds.bottom) region.scrollTop += cell.bottom - bounds.bottom + 8;
+  else if (cell.top < sticky.bottom) region.scrollTop -= sticky.bottom - cell.top + 8;
+}
+
 function stepLabel(column, task) {
   if (!column.label) return column.index === null ? tr('执行步骤') : tr('步骤 {0}', { 0: column.index + 1 });
   // Saved labels are user data. Translate only unchanged built-in smoke steps.
@@ -108,7 +121,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
   return (
     <section aria-labelledby={title} className="min-w-0 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 id={title} className="font-semibold">{tr('多设备结果矩阵')}</h4>
+        <h4 id={title} className="font-semibold">{task.deviceRuns?.length > 1 ? tr('多设备结果矩阵') : tr('步骤结果')}</h4>
         <div className="flex flex-wrap items-center gap-3 text-xs">
           {matrix.rounds.length > 0 && <div className="inline-flex items-center gap-2">
             <span>{tr('压测轮次')}</span>
@@ -128,7 +141,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
         </div>
       )}
       {matrix.rows.length > 0 && matrix.columns.length > 0 ? (
-        <div className={`grid min-w-0 gap-3 ${activeCell ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]' : ''}`}>
+        <div className={`run-evidence-grid grid min-w-0 gap-3 ${activeCell ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]' : ''}`}>
           <div className="max-h-[22rem] min-w-0 overflow-auto rounded-xl border border-current/10 focus-visible:outline focus-visible:outline-emerald-500" role="region" tabIndex={0} aria-label={tr('多设备结果矩阵')}>
             <table className="w-full border-separate border-spacing-0 text-left text-xs">
               <thead>
@@ -152,7 +165,7 @@ export default function TaskResultMatrix({ task, isDark, muted, onOpenPath, firs
                     return <td key={cell.column.key} className="border-b border-current/10 p-1.5">
                       {onlyAbnormal && !cell.abnormal ? <span aria-label={tr('已隐藏正常结果')} className={`block text-center ${muted}`}>—</span>
                         : <button type="button" aria-label={`${row.label} · ${stepLabel(cell.column, task)} · ${status}`}
-                          aria-pressed={pressed} onClick={() => setSelected({ row: row.key, column: cell.column.key, roundIndex: matrix.roundIndex })}
+                          ref={pressed ? revealSelectedStep : null} aria-pressed={pressed} onClick={() => setSelected({ row: row.key, column: cell.column.key, roundIndex: matrix.roundIndex })}
                           className={`inline-flex min-h-9 w-full items-center justify-center gap-1 rounded-md px-2 font-medium hover:ring-1 hover:ring-current focus-visible:outline focus-visible:outline-emerald-500 ${background} ${isDark ? dark : light} ${pressed ? 'ring-1 ring-emerald-500' : ''}`}><Icon size={13} aria-hidden="true" />{status}</button>}
                     </td>;
                   })}

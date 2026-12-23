@@ -26,7 +26,7 @@ function PasteConfirmation({ paste, theme, onConfirm, onCancel }) {
   </dialog>;
 }
 
-export default function SerialTerminal({ active = true, theme, isDark, snapshot, settings, onSettings, onSave, saving, busy, showToast }) {
+export default function SerialTerminal({ active = true, api = window.electronAPI, secondary = false, theme, isDark, snapshot, settings, onSettings, onSave, saving, busy, showToast }) {
   const locale = useLocale();
   const id = useId();
   const hostRef = useRef(null);
@@ -270,7 +270,7 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     actionsRef.current?.search.reset();
     live.current.readFailed = false;
     const reader = createSerialTerminalReader({ sessionId,
-      read: args => window.electronAPI.serialTerminalRead(args),
+      read: args => api.serialTerminalRead(args),
       write: data => new Promise(resolve => { if (disposed) resolve(); else term.write(data, resolve); }),
       onTruncated: () => { if (!disposed) { term.reset(); actionsRef.current?.search.reset(); syncInputRef.current?.(); setTruncated(true); } },
       onError: message => { if (!disposed) { live.current.readFailed = true; writerRef.current?.clearPending(); setReadError(tr("{0}；未发送输入已清除", { 0: message })); syncInputRef.current?.(); } },
@@ -280,15 +280,15 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     Promise.resolve().then(() => { if (!disposed) { setReadError(''); setTruncated(false); } });
     if (live.current.active && !document.hidden) reader.start();
     return () => { disposed = true; reader.dispose(); if (readerRef.current === reader) readerRef.current = null; };
-  }, [sessionId]);
+  }, [api, sessionId]);
 
   useEffect(() => {
     if (!connected || !sessionId) return undefined;
     let disposed = false;
     live.current.paused = false;
     const writer = createSerialTerminalWriter({ sessionId,
-      write: args => window.electronAPI.serialTerminalWrite(args),
-      canWrite: () => !disposed && live.current.connected && live.current.sessionId === sessionId,
+      write: args => api.serialTerminalWrite(args),
+      canWrite: () => !disposed && live.current.active && live.current.connected && live.current.sessionId === sessionId,
       onError: message => { if (!disposed) { live.current.paused = true; setSendError(message); syncInputRef.current?.(); } },
       onSent: content => {
         if (disposed) return;
@@ -300,7 +300,7 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     syncInputRef.current?.();
     Promise.resolve().then(() => { if (!disposed) setSendError(''); });
     return () => { disposed = true; writer.dispose(); if (writerRef.current === writer) writerRef.current = null; };
-  }, [connected, sessionId]);
+  }, [api, connected, sessionId]);
 
   useEffect(() => {
     if (!active) actionsRef.current?.deactivate();
@@ -331,8 +331,8 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     syncInputRef.current?.();
   };
   const inputReady = active && connected && !replaying && !sendError && !readError;
-  const aiSelected = aiSelection?.selected === true && aiSelection.sessionId === sessionId;
-  const aiEmpty = !aiSelected && Array.isArray(snapshot.entries) && !snapshot.entries.some(row => row.sessionId === sessionId);
+  const aiSelected = Boolean(sessionId && aiSelection?.selected && aiSelection.sessionId === sessionId);
+  const aiEmpty = !aiSelected && (secondary || !sessionId || !snapshot.entries.some(row => row.sessionId === sessionId));
   const openSearch = () => {
     setSearchOpen(true);
     searchInputRef.current?.focus();
@@ -357,26 +357,31 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
     if (value.trim()) searchTimer.current = setTimeout(() => actionsRef.current?.search.start(value), 120);
   };
 
-  return <section aria-label={tr("串口终端")} className="space-y-3" onKeyDownCapture={event => {
+  return <section aria-label={tr("串口终端")} className="serial-terminal-desk" onKeyDownCapture={event => {
     if (!active || paste || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return;
     event.preventDefault();
     event.stopPropagation();
     openSearch();
   }}>
-    <div className="flex flex-wrap items-center gap-2"><AiContextButton disabled={!aiSelected && (!sessionId || aiEmpty)} context={() => {
-      const text = actionsRef.current?.search.hasSearchSelection() ? '' : termRef.current?.getSelection() || '';
-      return text.trim() ? { view: { origin: 'serial-selection', title: tr('串口终端选区'), question: tr('请分析这段已选择的串口上下文。'), text, deviceId: '' } }
-        : { reference: { kind: 'serial', workspace: 'terminal', sessionId } };
-    }} />{aiEmpty && <span className={`text-xs ${theme.textMuted}`}>{tr('没有可带入 AI 工作区的上下文。')}</span>}</div>
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="serial-terminal-toolbar">
       <p role="status" className={`inline-flex items-center gap-1.5 text-xs ${inputReady && focused ? 'text-emerald-500' : theme.textMuted}`}><TerminalSquare size={15} />{!connected ? tr("未连接 · 终端只读") : replaying ? tr("正在恢复最近输出，暂不可输入…") : sendError || readError ? tr("输入已暂停") : focused ? tr("输入已激活 · Ctrl+C 发送中断") : tr("已连接 · 点击终端后输入")}</p>
+      {(!secondary || aiSelected) && <AiContextButton disabled={aiEmpty} context={() => {
+        if (aiEmpty) return null;
+        if (!aiSelected) return { reference: { kind: 'serial', workspace: 'terminal', sessionId } };
+        const text = actionsRef.current?.search.hasSearchSelection() ? '' : termRef.current?.getSelection() || '';
+        if (!text.trim()) return null;
+        return { view: { origin:'serial-selection', title:tr('串口终端选区'), question:tr('请分析这段已选择的串口上下文。'), text, deviceId:'' } };
+      }} />}
+      {!secondary && aiEmpty && <span className="sr-only">{tr('没有可带入 AI 工作区的上下文。')}</span>}
       <div className="wb-actions"><button type="button" ref={searchButtonRef} onClick={openSearch} className={button} aria-expanded={searchOpen} aria-controls={searchOpen ? `${id}-search` : undefined} title={tr("查找（{0}）", { 0: 'Ctrl+F' })}><Search size={13} />{tr("查找")}</button><button type="button" onClick={() => actionsRef.current?.copy()} className={button} title="Ctrl+Shift+C"><Copy size={13} />{tr("复制选区")}</button><button type="button" onClick={() => actionsRef.current?.pasteClipboard()} disabled={!inputReady} className={button} title={tr("Ctrl+Shift+V；多行粘贴需确认")}><ClipboardPaste size={13} />{tr("粘贴")}</button><button type="button" onClick={() => actionsRef.current?.clearScreen()} className={button} title={tr("仅清理终端显示，不清除收发记录")}><Eraser size={13} />{tr("清屏")}</button><button type="button" onClick={onSave} disabled={busy || !snapshot.entries.length} className={button} title={tr("保存当前收发记录，可能包含敏感输入")}><Save size={13} />{saving ? tr("保存中…") : tr("保存收发记录")}</button></div>
+    <button ref={settingsButtonRef} type="button" aria-expanded={settings.expanded} aria-controls={`${id}-settings`} onClick={() => onSettings({ expanded: !settings.expanded })} className="wb-btn wb-compact wb-ghost"><ChevronDown size={13} className={settings.expanded ? '' : '-rotate-90'} />{tr("终端设置")}</button>
     </div>
     {sendError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="min-w-0 flex-1 break-words">{tr(sendError)}</span><button type="button" onClick={resume} disabled={!connected} className={button}>{tr("恢复输入")}</button></div>}
     {readError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-500"><span className="min-w-0 flex-1 break-words">{tr(readError)}</span><button type="button" onClick={retryRead} className={button}>{tr("重试接收")}</button></div>}
     {notice && <p role="status" className="text-xs text-amber-500">{tr(notice)}</p>}
     {truncated && <p role="status" className="text-xs text-amber-500">{tr("终端较早输出已截断，仅恢复原始接收缓存中最近的内容；收发记录独立保留。")}</p>}
-    {searchOpen && <div id={`${id}-search`} role="search" aria-label={tr("搜索终端输出")} className={`flex flex-wrap items-center gap-2 rounded-lg border p-2 ${theme.input}`}
+    <div className="serial-console" data-style={settings.style}>
+    {searchOpen && <div id={`${id}-search`} role="search" aria-label={tr("搜索终端输出")} className={`serial-find flex flex-wrap items-center gap-2 rounded-lg border p-2 ${theme.input}`}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSearch(); }
@@ -399,10 +404,16 @@ export default function SerialTerminal({ active = true, theme, isDark, snapshot,
         <button type="button" className="wb-icon-btn wb-compact wb-ghost" onClick={closeSearch} title="Esc" aria-label={tr("关闭搜索")}><X size={14} /></button>
       </div>
     </div>}
-    <div className={`rounded-lg border p-2 ${settings.style === 'classic' ? 'border-slate-600 bg-black' : isDark ? 'border-slate-600 bg-[#111827]' : 'border-slate-200 bg-slate-50'}`}><div ref={hostRef} className="h-[360px] min-w-0 overflow-hidden" /></div>
+      <div ref={hostRef} className="serial-console-host min-w-0 overflow-hidden" />
+      {!connected && !snapshot.entries.length && <div className="serial-console-empty">
+        <TerminalSquare size={32}/><strong>{tr('等待串口连接')}</strong>
+        <span>{tr('连接后将在这里显示终端输出。')}</span>
+      </div>}
+    </div>
+    <details className="serial-console-info"><summary>{tr('快捷键与记录说明')}</summary>
     <p className={`text-[11px] ${theme.textMuted}`}>{tr("终端最多回滚 {0} 个显示行，原始接收缓存上限 {1} MiB；较长文本可能折行。", { 0: SERIAL_TERMINAL_SCROLLBACK.toLocaleString(getLocale()), 1: 16 })}</p>
     <p className={`text-[11px] leading-5 ${theme.textMuted}`}>{tr("Tab 补全、方向键历史由设备端 Shell 支持；Ctrl+C / Ctrl+D / Ctrl+Z 原样交给设备，Ctrl+Shift+M 移出终端焦点。清屏只清显示，不清收发记录。保存的收发记录可能包含敏感输入。")}</p>
-    <button ref={settingsButtonRef} type="button" aria-expanded={settings.expanded} aria-controls={`${id}-settings`} onClick={() => onSettings({ expanded: !settings.expanded })} className="wb-btn wb-compact wb-ghost"><ChevronDown size={13} className={settings.expanded ? '' : '-rotate-90'} />{tr("终端设置")}</button>
+    </details>
     {settings.expanded && <div id={`${id}-settings`} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-400/20 p-3">
       <div className="w-40 space-y-1 text-xs"><label htmlFor={`${id}-style`}>{tr("终端样式")}</label><SelectMenu id={`${id}-style`} isDark={isDark} value={settings.style} onChange={style => onSettings({ style })} options={[{ value: 'current', label: tr("当前主题") }, { value: 'classic', label: tr("经典黑底") }]} /></div>
       <div className="w-40 space-y-1 text-xs"><label htmlFor={`${id}-enter`}>{tr("回车发送")}</label><SelectMenu id={`${id}-enter`} isDark={isDark} value={settings.enter} onChange={enter => onSettings({ enter })} options={[{ value: 'cr', label: tr("CR（默认）") }, { value: 'lf', label: 'LF' }, { value: 'crlf', label: 'CRLF' }]} /></div>

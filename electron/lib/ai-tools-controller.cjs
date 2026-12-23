@@ -34,7 +34,7 @@ function createAiToolsController({ store, appModel, localAccounts, codexAccount,
     if (disposed) throw fail('AI_TOOLS_DISPOSED', tr("AI 工具工作区正在退出"));
     if (migrationReserved) throw fail('AI_TOOLS_MIGRATION_PENDING', tr("数据迁移已准备开始，请等待重启后继续操作 AI 工具"));
   }
-  async function perform(event, raw) {
+  async function perform(event, raw, droppedDirectory) {
     const abort = new AbortController();
     try {
       authorize(event);
@@ -136,8 +136,8 @@ function createAiToolsController({ store, appModel, localAccounts, codexAccount,
           if (restoreTokens.size >= 32) restoreTokens.delete(restoreTokens.values().next().value);
           restoreTokens.add(result.token); break;
         case 'sessions_scan': result = await sessions.scan(); break;
-        case 'sessions_list': result = await sessions.list({ search: args.search, toolId: args.toolId, offset: args.offset }); break;
-        case 'sessions_open': result = await sessions.open({ id: args.id, offset: args.offset }); break;
+        case 'sessions_list': result = await sessions.list({ search: args.search, toolId: args.toolId, offset: args.offset, projectPath:args.projectPath }); break;
+        case 'sessions_open': result = await sessions.open({ id: args.id, offset: args.offset, search:args.search, matchIndex:args.matchIndex }); break;
         case 'router_status': result = router.snapshot(); break;
         case 'router_save': result = router.save(args.route); break;
         case 'router_remove': result = router.remove(args.routeId); break;
@@ -160,14 +160,17 @@ function createAiToolsController({ store, appModel, localAccounts, codexAccount,
           resourceRestoreTokens.add(result.token); break;
         case 'projects_snapshot': result = projects.snapshot(); break;
         case 'projects_pick': {
-          const selected = await pickDirectory(tr("选择 AI 项目文件夹")); authorize(event);
+          const selected = droppedDirectory ?? await pickDirectory(tr("选择 AI 项目文件夹")); authorize(event);
           result = selected ? projects.offerDirectory(selected) : { cancelled: true }; break;
         }
         case 'projects_save': result = projects.save(args.project); break;
         case 'projects_remove': result = projects.remove(args.projectId); break;
         case 'projects_open': result = await projects.open(args.projectId); break;
         case 'projects_environment': result = await projects.environment(); break;
-        case 'projects_launch_preview': result = await projects.previewLaunch({ projectId: args.projectId, providerId: args.providerId }); break;
+        case 'projects_launch_preview':
+          if (args.sessionId !== undefined && !capabilities.includes('sessions_open')) throw fail('AI_TOOLS_COMMAND_UNKNOWN', tr("此 AI 工具功能尚未接通"));
+          result = await projects.previewLaunch({ projectId:args.projectId, providerId:args.providerId,
+            ...(args.model !== undefined && {model:args.model}), ...(args.sessionId !== undefined && {sessionId:args.sessionId}) }); break;
         case 'projects_launch': result = await projects.launch({ token: args.token }); break;
         case 'portable_export':
         case 'portable_preview': {
@@ -206,11 +209,11 @@ function createAiToolsController({ store, appModel, localAccounts, codexAccount,
         ...(known && typeof error.backupId === 'string' && /^[a-f0-9-]{36}$/i.test(error.backupId) ? { backupId: error.backupId } : {}) } };
     } finally { operations.delete(abort); }
   }
-  function execute(event, raw) {
-    const task = perform(event, raw); tasks.add(task);
+  function execute(event, raw, droppedDirectory) {
+    const task = perform(event, raw, droppedDirectory); tasks.add(task);
     void task.finally(() => tasks.delete(task)); return task;
   }
-  return { execute, register(ipcMain) { ipcMain.handle('ai-tools:request', execute); },
+  return { execute, register(ipcMain) { ipcMain.handle('ai-tools:request', (event,raw) => execute(event,raw)); },
     async reserveForMigration() {
       if (disposed || migrationReserved) throw fail('AI_TOOLS_MIGRATION_PENDING', tr("AI 工具正在退出或已有待完成的数据迁移"));
       migrationReserved = true;

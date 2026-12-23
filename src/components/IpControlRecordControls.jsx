@@ -4,7 +4,7 @@ import { tr, useLocale } from '../shared/i18n.js';
 import ResultActionsMenu from './ResultActionsMenu.jsx';
 
 // Remounted with the owning session and record epoch by IpControlPanel.
-export default function IpControlRecordControls({ view, disabled, isDark, onCleared, showToast, paused, onTogglePause }) {
+export default function IpControlRecordControls({ api: channel, view, disabled, isDark, onCleared, showToast, paused, onTogglePause }) {
   useLocale();
   const [confirming, setConfirming] = useState(false), [pending, setPending] = useState(''), [warning, setWarning] = useState('');
   const mounted = useRef(false), lock = useRef(false), confirmation = useRef(null);
@@ -24,7 +24,7 @@ export default function IpControlRecordControls({ view, disabled, isDark, onClea
     if (!ref) return;
     lock.current = true; setPending(kind); setWarning('');
     try {
-      const api = window.electronAPI;
+      const api = channel || window.electronAPI;
       const result = kind === 'clear' ? await api.ipControlClearRecords(ref) : await api.ipControlSaveRecords(ref);
       if (!mounted.current) return;
       if (!result?.ok) {

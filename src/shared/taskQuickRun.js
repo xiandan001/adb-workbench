@@ -7,6 +7,14 @@ export function isSerialOnlyTask(script) {
   return steps.some(protocol) && steps.every(step => protocol(step) || step.type === 'delay');
 }
 
+export function protocolTargetLabel(script) {
+  if (!isSerialOnlyTask(script)) return '';
+  return [
+    script.steps.some(step => step.type === 'rs232Query') && 'RS232',
+    script.steps.some(step => step.type === 'ipControlQuery') && 'IP Control',
+  ].filter(Boolean).join(' + ');
+}
+
 export function prepareSavedTaskRun({ script, deviceIds, devices, outputBaseDir = '' }) {
   if (isSerialOnlyTask(script)) return { script: JSON.parse(JSON.stringify(script)), deviceIds: [], outputBaseDir, continueOnError: script.continueOnError, concurrency: 1 };
   if (!Array.isArray(deviceIds) || !deviceIds.length) throw new Error(tr('请至少选择一台在线设备'));

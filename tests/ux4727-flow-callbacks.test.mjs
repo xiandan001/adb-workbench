@@ -103,10 +103,10 @@ test('actual serial combo callback saves before one connection and persistence f
   const combo = instantiate(serial.applySchemeAndConnect, { mode: 'rs232', selectedPath: 'COM9', selectedSchemes: { rs232: 'scheme' }, ports: [{ path: 'COM9' }], actionRef, act,
     applyAndConnectSerialScheme, preferencesRef: { current: preferences }, snapshots: { rs232: { status: 'disconnected', revision: 1 } },
     commitScheme: next => { order.push('persist'); assert.equal(next.config.baudRate, 230400); return persistOk; },
-    window: { electronAPI: { serialConnect: async value => { connects++; order.push('connect'); payload = value; return { success: true }; } } } });
+    retries: { rs232:true }, api: { serialConnect: async value => { connects++; order.push('connect'); payload = value; return { success: true }; } } });
   assert.equal(await combo(), false); assert.equal(connects, 0); assert.equal(actionRef.current.rs232, null);
   persistOk = true; const connected = combo(); assert.equal(await combo(), false); await flush(); assert.equal(await connected, true);
-  assert.equal(connects, 1); assert.equal(payload.path, 'COM9'); assert.equal(payload.config.baudRate, 230400);
+  assert.equal(connects, 1); assert.equal(payload.path, 'COM9'); assert.equal(payload.config.baudRate, 230400); assert.equal(payload.autoReconnect,true);
   assert.deepEqual(order, ['persist', 'persist', 'connect']); assert.equal(actionRef.current.rs232, null);
   assert.ok(errors.some(value => value.rs232)); assert.equal(pending.at(-1).rs232, '');
 });

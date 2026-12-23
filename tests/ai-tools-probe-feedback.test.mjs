@@ -13,11 +13,11 @@ const source = fs.readFileSync(new URL('../src/components/ai-tools/AiToolsWorksp
 let networkNode;
 traverse(parse(source, { sourceType: 'module', plugins: ['jsx'] }), { VariableDeclarator({ node }) { if (node.id.name === 'networkAction') networkNode = node.init; } });
 function harness(request) {
-  const notices = []; const state = { busy: {}, quotaBusy: {}, quota: {}, errors: {} };
+  const notices = []; const state = { busy: {}, quotaBusy: {}, quota: {}, errors: {}, checks: {} };
   const update = key => next => { state[key] = next(state[key]); };
   const scope = { request, alive: { current: true }, pending: { current: new Set() }, feedbackEpoch: { current: 1 },
     snapshotRef: { current: { providers: [provider] } }, providerFeedbackToken, providerFeedbackCurrent, connectionFeedback, connectionCompletionNotice,
-    setBusy: update('busy'), setQuotaBusy: update('quotaBusy'), setQuotaResults: update('quota'), setQuotaErrors: update('errors'), showToast: message => notices.push(message) };
+    setChecks: update('checks'), setBusy: update('busy'), setQuotaBusy: update('quotaBusy'), setQuotaResults: update('quota'), setQuotaErrors: update('errors'), showToast: message => notices.push(message) };
   const action = runInNewContext('(' + source.slice(networkNode.start, networkNode.end) + ')', scope);
   return { notices, state, scope, action: (command = 'provider_probe') => action(provider, command) };
 }
@@ -32,6 +32,8 @@ test('actual test handler keeps busy and context guards, then emits only a conci
   done(verified); await pending;
   assert.equal(h.notices.length, 1); assert.match(h.notices[0], /成功/);
   assert.doesNotMatch(h.notices[0], /1554|tokens|fixture-model|完成于/);
+  assert.equal(h.state.checks.fixture.latency,1554);
+  assert.equal(h.state.checks.fixture.kind,'model');
   assert.equal(h.state.busy.fixture, undefined);
 });
 

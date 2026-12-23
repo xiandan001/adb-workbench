@@ -101,4 +101,7 @@ test('Android recording and worker replay preserve intermediate curve points and
   assert.equal(call.command, '/fixture/android-curve');
   assert.deepEqual(Array.from(call.args.slice(0, 3)), ['-s', 'android-fixture', 'shell']);
   assert.match(call.args[3], /motionevent DOWN 29 24; .*motionevent MOVE 56 84; .*motionevent UP 98 25/);
+  assert.match(call.args[3], /motionevent MOVE 98 25; input touchscreen motionevent UP 98 25$/);
+  assert.equal(call.args[3].match(/motionevent DOWN/g).length, 1);
+  assert.equal(call.args[3].match(/motionevent UP/g).length, 1);
 });

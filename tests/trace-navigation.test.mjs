@@ -18,7 +18,7 @@ function renderTrace(name,args) {
   const nodes=[];
   const render=runInNewContext(code+';'+name,{
     React:{createElement:(type,props,...children)=>{const row={type,props,children};nodes.push(row);return row;}},
-    useState:value=>[value,()=>{}],Settings2:'i',
+    useState:value=>[value,()=>{}],Settings2:'i',Activity:'i',Check:'i',Rocket:'i',Power:'i',MousePointer2:'i',Layers:'i',MemoryStick:'i',ClockAlert:'i',
     cloneElement:(type,props)=>({type,props}),SelectMenu:'menu',ApplicationPicker:'app',PerformanceTrace:'capture',
     RefreshCw:'i',Loader2:'i',Play:'i',FileInput:'i',ChevronDown:'i',Info:'i',CheckCircle2:'i',TriangleAlert:'i',
     tr:(key,x)=>key.replace('{0}',x?.[0]),useLocale(){},isDarkTheme:()=>true,displayDeviceId:item=>item.id,
@@ -54,7 +54,11 @@ test('02 actual control transitions: auto to manual, rolling excludes costly opt
   assert.equal(field('调用栈采样').disabled,true);
   assert.equal(field('联合采证 · 录屏、日志与性能').disabled,true);
   assert.equal(field('异常触发保存').disabled,false);
-  render()('menu','追踪场景').props.onChange('boot');
+  assert.equal(render()('button','Frames').props['aria-pressed'],true);
+  const boot=render()('button','Boot');
+  assert.equal(boot.props['aria-pressed'],false);
+  boot.props.onClick();
+  assert.equal(render()('button','Boot').props['aria-pressed'],true);
   assert.equal(panel.capture,undefined);
   assert.equal(time().value,'auto');
   assert.equal(render()('app').props.disabled,true);

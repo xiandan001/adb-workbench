@@ -34,13 +34,32 @@ test('spawn alone is not success; only an interactive matching-PID nonce handsha
   assert.equal(row.settings.env.UNRELATED_SECRET, undefined); assert.ok(!JSON.stringify(row.args).includes(input.env.GEMINI_API_KEY));
   const bootstrap = Buffer.from(row.args.at(-1), 'base64').toString('utf16le');
   assert.match(bootstrap, /Start-Process -FilePath 'C:\\Windows\\System32\\cmd.exe'/);
-  assert.match(bootstrap, /\/D \/K/); assert.match(bootstrap, /-WindowStyle Normal/);
+  assert.match(bootstrap, /\/D \/C/); assert.match(bootstrap, /-WindowStyle Normal/);
   const inner = Buffer.from(bootstrap.match(/-EncodedCommand ([A-Za-z0-9+/=]+)/)[1], 'base64').toString('utf16le');
   assert.match(inner, /BackgroundColor = \[ConsoleColor\]::Black/); assert.doesNotMatch(inner, /-NoExit|终端已就绪|CLI 已退出/);
   assert.ok(!bootstrap.includes(input.env.GEMINI_API_KEY)); assert.ok(!inner.includes(input.env.GEMINI_API_KEY));
   const socket = h.connect(ready); assert.equal(settled, false, 'visible PID must also match the creator acknowledgement');
   row.child.stdout.write('{"pid":321}\n'); row.child.emit('exit', 0);
   assert.deepEqual(await pending, { terminalReady: true, terminalPid: 321, launcherPid: 322 }); assert.equal(socket.sent, 'launch\n');
+});
+
+test('only native-profile launches may keep a shell open, and OS environment overrides are rejected', async () => {
+  for (const [env, flag] of [[{}, '/K'], [{ AWB_PROJECT_API_KEY:'project-value' }, '/C'], [{ OPENCODE_CONFIG_CONTENT:'private-profile' }, '/C']]) {
+    const h = fixture({keepOpen:true});
+    const pending = h.launcher.launchTerminal({...input,env});
+    await new Promise(resolve=>setImmediate(resolve));
+    const row = h.children[0];
+    const bootstrap = Buffer.from(row.args.at(-1), 'base64').toString('utf16le');
+    h.connect(ready); row.child.stdout.write('{"pid":321}\n'); row.child.emit('exit',0);
+    await pending;
+    assert.ok(bootstrap.includes('/D ' + flag + ' '));
+    for (const value of Object.values(env)) assert(!bootstrap.includes(value));
+  }
+  const h = fixture();
+  for (const key of ['Path','SYSTEMROOT','ComSpec','NODE_OPTIONS','PSModulePath']) {
+    await assert.rejects(h.launcher.launchTerminal({...input, env:{ [key]:'not-allowed' }}), { code:'AI_TOOLS_LAUNCH_ARGUMENT' });
+  }
+  assert.equal(h.children.length,0);
 });
 
 test('wrong nonce and redirected console cannot be accepted as ready', async () => {

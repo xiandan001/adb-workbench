@@ -1,4 +1,5 @@
 const net = require('node:net');
+const { createConnectionRetry } = require('./connection-retry.cjs');
 const { randomUUID } = require('node:crypto');
 const { tcpServer, udpSocket } = require('./ip-control-transports.cjs');
 const { ipConnectionStatus } = require('./connection-status.cjs');
@@ -98,7 +99,7 @@ function createRecordBuffer() {
   return { append, page, analysisTail, exportRows, get size() { return rows.length - head; }, get nextId() { return lastId + 1; } };
 }
 
-function createIpControlService({ createSocket = () => new net.Socket(), createServer = tcpServer, createUdp = udpSocket, connectTimeoutMs = 5000, writeTimeoutMs = 5000, onSuccessfulEndpoint, onStatusChange, onViewChange, transactionTiming } = {}) {
+function createIpControlService({ createSocket = () => new net.Socket(), createServer = tcpServer, createUdp = udpSocket, connectTimeoutMs = 5000, writeTimeoutMs = 5000, onSuccessfulEndpoint, onStatusChange, onViewChange, transactionTiming, retryDelays } = {}) {
   let owner, transactions, disposed = false, records = createRecordBuffer(), recordEpoch = 0;
   let taskLease;
   const usedUdpScopes = new Set();
@@ -106,6 +107,10 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
   let saturatedUdpScopes = false;
   const noPeer = { peerId: '', peerHost: '', peerPort: 0 };
   let state = { status: 'idle', code: '', host: '', port: 0, sessionId: '', mode: 'tcp-client', localPort: 0, ...noPeer };
+  const retry = createConnectionRetry(fields => {
+    Object.assign(state, fields);
+    notifyStatus();
+  }, retryDelays);
   const connectionStatus = () => ipConnectionStatus(state);
   function notifyStatus() {
     onViewChange?.();
@@ -122,9 +127,10 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
     finishRequest(session, 'opening', failed(code || 'CANCELLED'));
     finishRequest(session, 'writing', failed(code || 'CANCELLED'));
     session.socket.destroy();
+    if (status === 'error' && !disposed) retry.lost();
     notifyStatus();
   }
-  function connect(args) {
+  function connect(args, restoring = false) {
     if (disposed) return Promise.resolve(failed('DISPOSED'));
     if (owner) return Promise.resolve(failed('CONNECT_BUSY'));
     const host = typeof args?.host === 'string' ? args.host.trim() : '', port = args?.port;
@@ -134,10 +140,18 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
     if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return Promise.resolve(failed('INVALID_PORT'));
     if (mode === 'udp' && (!Number.isSafeInteger(localPort) || localPort < 0 || localPort > 65535)) return Promise.resolve(failed('INVALID_BIND'));
     if (mode === 'udp' && (['0.0.0.0', '255.255.255.255', '::'].includes(host) || (net.isIPv4(host) && Number(host.split('.')[0]) >= 224) || /^ff/i.test(host))) return Promise.resolve(failed('INVALID_IP'));
-    const sessionId = randomUUID(); records = createRecordBuffer(); recordEpoch = 0;
+    // Keep the raw history on transport recovery. Transactions and all sender
+    // capabilities are always tied to one fresh session, never to the old socket.
+    if (!restoring) {
+      retry.cancel();
+      records = createRecordBuffer();
+      recordEpoch = 0;
+    }
+    const sessionId = randomUUID();
     transactions?.dispose();
     transactions = createIpControlTransactions({ sessionId, mode, timing: { ...transactionTiming, onChange() { transactionTiming?.onChange?.(); onViewChange?.(); } } });
-    state = { status: 'connecting', code: '', host, port, sessionId, mode, localPort: 0, ...noPeer };
+    state = { status: 'connecting', code: '', host, port, sessionId, mode, localPort: 0, ...noPeer,
+      ...(restoring && { autoReconnect:true, reconnecting:true, reconnectAttempt:state.reconnectAttempt }) };
     notifyStatus();
     let socket;
     try { socket = mode === 'tcp-client' ? createSocket() : mode === 'tcp-server' ? createServer() : createUdp(net.isIP(host)); } catch (error) {
@@ -152,9 +166,18 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
       try { Promise.resolve(onSuccessfulEndpoint({mode,host,port,...(mode === 'udp' ? {localPort} : {})})).catch(() => {}); }
       catch { /* Persistence must not break a successful socket operation. */ }
     }
+    function enableRecovery() {
+      if (restoring || args.autoReconnect !== true) return;
+      retry.arm(async () => {
+        if (taskLease) return false;
+        const result = await connect({ host, port, mode, localPort }, true);
+        return result.ok && !!owner && state.sessionId === result.sessionId;
+      });
+    }
     socket.once('connect', () => {
       if (owner !== session) return;
-      state.status = 'connected'; state.localPort = socket.localPort || 0; notifyStatus(); remember(); finishRequest(session, 'opening', { ok: true, sessionId });
+      socket.setKeepAlive?.(true, 10000);
+      state.status = 'connected'; state.localPort = socket.localPort || 0; enableRecovery(); notifyStatus(); remember(); finishRequest(session, 'opening', { ok: true, sessionId });
     });
     const openStatus = mode === 'tcp-server' ? 'listening' : 'ready';
     if (mode !== 'tcp-client') socket.once(openStatus, boundPort => {
@@ -164,7 +187,7 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
         session.reused = !session.udpScope || saturatedUdpScopes || unknownUdpPorts.has(boundPort) || usedUdpScopes.has(session.udpScope);
         if (session.reused) session.transactions.quarantine();
       }
-      Object.assign(state, { status: openStatus, localPort: boundPort }); notifyStatus(); finishRequest(session, 'opening', { ok: true, sessionId });
+      Object.assign(state, { status: openStatus, localPort: boundPort }); enableRecovery(); notifyStatus(); finishRequest(session, 'opening', { ok: true, sessionId });
     });
     socket.on('peer', peer => { if (owner === session) { session.transactions.setPeer(peer.peerId); session.peer = peer; Object.assign(state, peer, { status: 'connected' }); notifyStatus(); remember(); } });
     socket.on('leave', id => {
@@ -239,9 +262,12 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
   }
   function disconnect(args) {
     if (disposed) return failed('DISPOSED');
-    if (!owner) return failed('NOT_CONNECTED');
+    if (!owner && !retry.pending()) return failed('NOT_CONNECTED');
     if (args?.sessionId !== state.sessionId) return failed('STALE_SESSION');
-    close(owner, 'idle'); return { ok: true };
+    retry.cancel();
+    if (owner) close(owner, 'idle');
+    else { Object.assign(state, {status:'idle',code:''}); notifyStatus(); }
+    return { ok: true };
   }
   function read(args = {}) {
     if (disposed) return failed('DISPOSED');
@@ -277,6 +303,7 @@ function createIpControlService({ createSocket = () => new net.Socket(), createS
   }
   function dispose() {
     disposed = true;
+    retry.cancel();
     if (owner) close(owner, 'idle');
     transactions?.dispose();
     records = createRecordBuffer();

@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { copyTransaction } = require('./task-protocol-review.cjs');
+const { copyTransaction, loopIdentity, occurrence } = require('./task-protocol-review.cjs');
 const INDEX = 'stress-rounds.idx', JOURNAL = 'stress-rounds.jsonl';
 const SIZE = 48, MAX_LINE = 16 * 1024 * 1024;
 const hash = bytes => createHash('sha256').update(bytes).digest().subarray(0, 16);
@@ -22,7 +22,7 @@ function checkedOpen(file, write) {
 
 function failuresOf(row) {
   const steps = row.steps.filter(s => s.status === 'failed' || s.status === 'cancelled')
-    .map(s => ({ stepId:s.id, label:s.label, reason:s.error, status:s.status }));
+    .map(s => ({ stepId:s.id, label:s.label, reason:s.error, status:s.status, ...loopIdentity(s) }));
   for (const w of row.warnings) if (w.fail) steps.push({ stepId:null, label:w.label, reason:w.detail || w.type, status:'failed' });
   if (!steps.length && row.status === 'cancelled') steps.push({stepId:null,status:'cancelled'});
   return steps;
@@ -162,8 +162,11 @@ function openIndex(dir, value) {
           if (!item || item.round !== row.index || item.targetIndex !== 0) throw Error('Invalid protocol transaction');
           return { ...item, ordinal:e.start+i };
         });
-        const failures = failuresOf(row).map(f=>({ ...f, targetIndex:0,round:row.index,
-          linked: f.stepId ? transactions.filter(t => t.stepId === f.stepId) : [] }));
+        const failures = failuresOf(row).map(f=>({ ...f, targetIndex:0,round:row.index,linked:[] }));
+        const byStep = new Map(failures.map(f=>[JSON.stringify([f.stepId,occurrence(f)]),f.linked]));
+        if (byStep.size) for (const tx of transactions) {
+          byStep.get(JSON.stringify([tx.stepId,occurrence(tx)]))?.push(tx);
+        }
         if (failures.length !== e.failureEnd-e.failureStart) throw Error('Invalid failure index');
         return e.row=rowsOnly ? { ...row,transactions } : {transactions, failures};
       }

@@ -77,9 +77,11 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
   const steps = Array.isArray(script?.steps) ? script.steps : [];
   const targets = Array.isArray(deviceIds) ? [...new Set(deviceIds)] : [];
   const issues = [], checked = { devices: 0, files: 0 };
-  if (steps.some(step=>step?.flow!=null)) {
-    try {require('./task-visual-flow.cjs').validateFlow(steps,script.mode);}
-    catch(error){issues.push({code:'TASK_FLOW_INVALID',section:'steps',stepIndex:error.stepIndex||0});}
+  try {
+    require('./task-loop-model.mjs').validateStepLoops(steps);
+    if (steps.some(step=>step?.flow!=null)) require('./task-visual-flow.cjs').validateFlow(steps,script.mode);
+  } catch(error) {
+    return { ok:false, issues:[{code:'TASK_FLOW_INVALID',section:'steps',stepIndex:error.stepIndex||0}], checked, fingerprint:'' };
   }
   let rs232Commands = [];
   let ipCommands = [], ipTarget = null;
@@ -87,7 +89,11 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
     try {
       ipCommands = ipProtocol.validateIpPlan(script);
       ipTarget = ipProtocol.checkIpTarget(await getIpTarget(), ipCommands);
-    } catch (error) { issues.push({ code:error.code || 'TASK_IP_CHANGED', section:error.code === 'TASK_IP_LIMIT' ? 'stress' : 'ip' }); }
+    } catch (error) {
+      const section = error.code === 'TASK_IP_LIMIT' ? 'stress' : error.code === 'TASK_PROTOCOL_LOOP_LIMIT' ? 'steps' : 'ip';
+      issues.push({ code:error.code || 'TASK_IP_CHANGED', section,
+        ...(Number.isInteger(error.stepIndex) ? {stepIndex:error.stepIndex} : {}) });
+    }
   }
   const requiredInputs = steps.map(inputField).filter(Boolean).length;
   if (!steps.length) issues.push({ code: 'TASK_STEPS_REQUIRED', section: 'steps' });
@@ -100,8 +106,12 @@ async function inspectTaskRun({ script, deviceIds = [], serialSessionId = '', st
         transition: Boolean(transition), stepIndex: steps.findIndex(step => step.id === (parentStepId || stepId)),
         ...(caseNumber ? { caseNumber, expected, format, readbackId } : {}),
       }));
-    } catch (error) { issues.push({ code: error.code || 'TASK_RS232_QUERY', section: ['TASK_RS232_LIMIT', 'TASK_RS232_SINGLE_ONLY'].includes(error.code) ? 'stress' : 'steps',
-      ...(Number.isInteger(error.stepIndex) ? { stepIndex: error.stepIndex } : {}) }); }
+    } catch (error) {
+      const stress = error.code === 'TASK_RS232_LIMIT' ||
+        error.code === 'TASK_RS232_SINGLE_ONLY' && !steps[error.stepIndex]?.loops?.length;
+      issues.push({ code: error.code || 'TASK_RS232_QUERY', section: stress ? 'stress' : 'steps',
+        ...(Number.isInteger(error.stepIndex) ? { stepIndex: error.stepIndex } : {}) });
+    }
   }
   if (issues.length) return { ok: false, issues, checked, fingerprint: '' };
 

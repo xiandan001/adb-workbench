@@ -7,6 +7,8 @@ const { MTK_VERSION } = require('../electron/lib/firmware-direct-mtk.cjs');
 const { acceptedFlashProfiles } = require('../electron/lib/firmware-direct-profiles.cjs');
 const { createFirmwareDirectFlow } = require('../electron/lib/firmware-direct-flow.cjs');
 const { reconcileRkTargets } = require('../electron/lib/firmware-direct-targets.cjs');
+const { createStationLeases } = require('../electron/lib/station-leases.cjs');
+const { firmwareClaim } = require('../electron/lib/station-admission.cjs');
 
 const profile = {
   platform: 'mtk', mode: 'format-all-download', firmwareSha256: 'f'.repeat(64), chip: 'MT8189', toolVersion: MTK_VERSION,
@@ -472,6 +474,7 @@ test('a different device at the saved port and a missing format acknowledgement 
 });
 
 function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm, watchdog = true,
+  claimStation, toolsIdle = async () => true,
   deferWatchReady = false, stagedDigest, checkedDigest, sessionReview = false, holdWriter = false,
   confirmChecked = checked, confirmResponse = 1, quick = false, quickStageError, quickLeaseActive = true } = {}) {
   const profiles = sessionReview ? sessionProfiles : legacyProfiles;
@@ -491,7 +494,7 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
     profiles,
     ownerFor: () => owner, getOwnerFrame: () => frame, isWindows: true,
     createFlow: opts => createFirmwareDirectFlow({ ...opts, setTimer: next => { scan = next; return 1; }, clearTimer() {} }),
-    toolsIdle: async () => true, toolRoot: async () => 'C:/tool', canStart: () => true,
+    toolsIdle, claimStation, toolRoot: async () => 'C:/tool', canStart: () => true,
     ask: async options => {
       confirmations.push(options);
       duringConfirm?.(controls, options);
@@ -593,6 +596,75 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
   };
   return controls;
 }
+
+test('G520: MTK failure after confirmed process exit permits another explicit preparation without bypassing format consent', async () => {
+  const queue = createStationLeases();
+  const f = coldMtkFixture({ claimStation: firmwareClaim(queue), mode: 'format-all-download',
+    quick: true, sessionReview: true, watchdog: false, holdWriter: true });
+  await f.validateFile();
+  for (const code of ['mtk-receive-timeout', 'mtk-write-failed']) {
+    assert.equal((await f.click()).ok, true);
+    await flush();
+    const vendor = f.vendor();
+    vendor.onReady({ timeoutMs: 8000 });
+    vendor.onProgress(null, { stage: 'writing', part: 23, total: 24, partPercent: 27 });
+    assert.equal((await f.click()).code, 'flash-busy');
+    vendor.settle({ transferCompleted: false, code, processExited: true });
+    await flush();
+    const { job } = await f.call('state');
+    assert.equal(job.code, 'flash-' + code);
+    assert.equal(job.mode, 'format-all-download');
+    assert.equal(job.partPercent, 27);
+    assert.equal(queue.snapshot().jobs.at(-1).status, 'failed');
+  }
+  assert.equal(f.writes.length, 2);
+  assert.equal((await f.click()).ok, true);
+  await flush();
+  assert.equal(f.writes.length, 3);
+  assert.equal(f.confirmations.filter(x => /格式化/.test(x.checkboxLabel)).length, 3);
+  f.vendor().settle({ transferCompleted: true });
+  await flush();
+  assert.deepEqual(queue.snapshot().jobs.map(j => j.status), ['failed', 'failed', 'completed']);
+});
+
+test('previous unconfirmed MTK write after restart: check the vendor and require a fresh local review before rearming', async () => {
+  const before = createStationLeases();
+  const opts = { quick: true, sessionReview: true, watchdog: false, holdWriter: true };
+  const old = coldMtkFixture({ ...opts, claimStation: firmwareClaim(before) });
+  await old.validateFile();
+  await old.click();
+  await flush();
+  old.vendor().onReady({ timeoutMs: 8000 });
+  old.vendor().settle({ transferCompleted: false, code: 'mtk-write-failed' });
+  await flush();
+  assert.equal((await old.call('state')).job.code, 'flash-completion-unconfirmed');
+  const queue = createStationLeases({ initial: before.snapshot() });
+  const claimStation = firmwareClaim(queue);
+  for (const [idle, checked, code] of [
+    [[false], true, 'flash-vendor-busy'],
+    [[true], false, 'flash-reconcile-required'],
+    [[true, false], true, 'flash-vendor-busy'],
+  ]) {
+    const f = coldMtkFixture({ ...opts, claimStation, checked, toolsIdle: async () => idle.shift() });
+    await f.validateFile();
+    assert.equal((await f.click()).code, code);
+    assert.equal(queue.snapshot().jobs[0].status, 'reconcile');
+    assert.equal(f.writes.length, 0);
+  }
+  const f = coldMtkFixture({ ...opts, claimStation });
+  await f.validateFile();
+  const first = f.click();
+  assert.equal((await f.click()).code, 'flash-busy');
+  assert.equal((await first).ok, true);
+  await flush();
+  assert.equal(f.confirmations.length, 1);
+  assert.match(f.confirmations[0].message, /MTK/);
+  assert.equal(f.confirmations[0].defaultId, 0);
+  assert.deepEqual(queue.snapshot().jobs.map(j => j.status), ['failed', 'protected']);
+  assert.equal(f.writes.length, 1);
+  f.vendor().settle({ transferCompleted: true });
+  await flush();
+});
 
 test('MTK trusted local click authorizes this exact selection only, retaining USB, file and formatting checks',async()=>{
   for (const mode of ['download-only','firmware-upgrade','format-all-download']) {

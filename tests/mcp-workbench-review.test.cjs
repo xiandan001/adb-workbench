@@ -101,6 +101,11 @@ test('AC-14-3: limit large stored evidence, reject ambiguous sources and invalid
   assert.equal((await ask({area:'logs',source:'file',query:'wrong',logRef:'no-ref'})).ok,false);
   const {createWorkbenchReview}=require('../electron/lib/mcp-workbench-review.cjs');
   const wide=createWorkbenchReview({panel:{call:async()=>({ok:true,transactions:[{tx:'AA'.repeat(8000),rx:'FF'.repeat(8000),expected:'20',actual:'12'}]})}});
+  assert.deepEqual(wide.tools[0].inputSchema.properties.source.enum,['file','realtime']);
+  for(const source of ['simulated','file','realtime']) {
+    const rejected=await wide.call('workbench_review',{area:'panel',medium:'rs232',source});
+    assert.equal(rejected.code,'REVIEW_INVALID_ARGUMENT');
+  }
   const reply=await wide.call('workbench_review',{area:'panel',medium:'rs232'});
   assert.equal(reply.truncated,true);
   assert.ok(Buffer.byteLength(JSON.stringify(reply))<8192);

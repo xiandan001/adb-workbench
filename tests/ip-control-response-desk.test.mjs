@@ -7,6 +7,7 @@ import { mergeIpRead, ipResponseRecord } from '../src/shared/ipControlModel.js';
 import { serialTransactionEvidence } from '../src/shared/serialTransactions.js';
 import { captureIpRecord, ipDirection, ipTransport, rowEndpoint } from '../src/shared/ipTrafficRecord.js';
 import { formatHex } from '../src/shared/serialFormat.js';
+import { replyLinks } from '../src/shared/trafficRecords.js';
 
 const transaction = (id, status = 'waiting') => ({ id, sessionId: 'network-a', protocol: 'tcl', commandId: 'query-volume', status, requestAt: 100, txRecordId: 1 });
 const raw = id => ({ id, at: 100 + id, direction: id === 1 ? 'TX' : 'RX', hex: '0102', peerHost: '127.0.0.1', peerPort: 8192 });
@@ -49,6 +50,8 @@ function trafficFixture(initial, initialWidth = 720, initialDeskWidth = null) {
   const publish = observer => observer.onResize([...observer.targets].map(target => ({ target, contentRect: { width: target === desk ? deskWidth : width } })));
   const theme = { input: '', textMuted: '', button: { secondary: '' } };
   const runtime = { formatHex, serialTransactionEvidence, captureIpRecord, ipDirection, ipTransport, rowEndpoint, ipResponseRecord,
+    TrafficTools:'TrafficTools', useIpHistory:()=>null, useTrafficFilter:({entries,transactions})=>({rows:entries,transactions}),
+    TrafficRelation:'TrafficRelation',replyLinks, useTrafficHeight:()=>308,
     useLocale: () => 'zh-CN', tr: (value, params = {}) => value.replace(/\{(\d+)\}/g, (all, key) => params[key] ?? all),
     document: { documentElement: {} }, getComputedStyle: () => ({ fontSize: '16px' }),
     ResizeObserver: class { constructor(onResize) { this.onResize = onResize; this.targets = new Set(); } observe(target) { observers.add(this); this.targets.add(target); publish(this); } disconnect() { observers.delete(this); } },

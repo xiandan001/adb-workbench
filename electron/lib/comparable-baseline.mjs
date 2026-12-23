@@ -12,22 +12,36 @@ export function observeRound(evidence,row,definitions) {
   if (row.status==='cancelled') flag('interrupted');
   if (row.preview || row.transactionTruncation || row.transactions?.some(tx=>tx.truncated)) flag('partial');
   if (row.warnings?.some(w=>w.fail && ['collection','deviceRebind'].includes(w.type))) flag('partial');
-  const observed=new Map(row.steps.map(step=>[step.id,step]));
-  if (observed.size!==row.steps.length) flag('sequence');
+  const observed=new Map(), replies=new Map(), seen=new Set();
+  const key=(id,entry)=>JSON.stringify([id,entry.loopRounds,entry.attempt]);
+  for (const tx of row.transactions || []) {
+    const k=key(tx.stepId,tx);
+    if (!replies.has(k)) replies.set(k,[]);
+    replies.get(k).push(tx);
+  }
+  for (const step of row.steps) {
+    const k=JSON.stringify([step.id,step.loopRounds]);
+    if (seen.has(k) || observed.has(step.id) && (!row.stepTotals || !step.loopRounds?.length)) flag('sequence');
+    seen.add(k);
+    if (!observed.has(step.id)) observed.set(step.id,[]);
+    observed.get(step.id).push(step);
+  }
   for (const definition of definitions || []) {
-    const step=observed.get(definition.id);
-    if (!step || !['success','failed'].includes(step.status) || step.type && step.type!==definition.type) {
-      flag('partial'); continue;
+    const items=observed.get(definition.id);
+    if (!items) { flag('partial'); continue; }
+    for (const step of items) {
+      if (!['success','failed'].includes(step.status) || step.type && step.type!==definition.type) {
+        flag('partial'); continue;
+      }
+      if (definition.type!=='rs232Query' && definition.type!=='ipControlQuery') continue;
+      // A final reply from another iteration or a failed attempt cannot prove this step.
+      const txs=replies.get(key(step.id,step)) || [];
+      const finals=txs.filter(tx=>tx.role!=='action' && tx.rx);
+      if (!txs.length) flag('partial');
+      if (step.status==='success' && (!finals.length || (step.rs232Cases || []).some(c=>
+        c.status!=='pass' || !finals.some(tx=>tx.caseIndex===c.index && tx.role==='readback')))) flag('ack');
+      if (step.status==='failed' && !finals.length && txs.some(tx=>tx.ack)) flag('ack');
     }
-    if (definition.type!=='rs232Query' && definition.type!=='ipControlQuery') continue;
-    const txs=(row.transactions || []).filter(tx=>tx.stepId===step.id);
-    const finals=txs.filter(tx=>tx.role!=='action' && tx.rx);
-    // A recorded timeout/failure is a valid negative observation. An ACK
-    // cannot prove a successful read, including each row of a parameter table.
-    if (!txs.length) flag('partial');
-    if (step.status==='success' && (!finals.length || (step.rs232Cases || []).some(c=>
-      c.status!=='pass' || !finals.some(tx=>tx.caseIndex===c.index && tx.role==='readback')))) flag('ack');
-    if (step.status==='failed' && !finals.length && txs.some(tx=>tx.ack)) flag('ack');
   }
 }
 

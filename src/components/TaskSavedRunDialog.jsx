@@ -163,6 +163,7 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
       </div>}
       {staleStation && !check.pending && <p role="alert" className="text-amber-500">{tr('测试工位已变更，请刷新后重试。')}</p>}
       <p className={`text-xs leading-5 ${theme.textMuted}`}>{tr('核对目标和已保存参数后运行；当前编辑草稿保持不变。')}</p>
+      {script.steps.some(step=>step.loops?.length)&&<LoopReview steps={script.steps}/>}
       {(stationId || stationData.items.length > 0 || stationData.error) && <TaskStationSelector items={stationData.items} value={stationId} theme={theme}
         disabled={controlsLocked} loading={stationData.loading} error={stationData.error} review={check.result} deviceIds={targets} serial={check.serial}
         requiresDevice={!serialOnly} requiresSerial={needsSerial} canUseStationDevice={request.kind !== 'recording'}
@@ -237,4 +238,20 @@ export default function TaskSavedRunDialog({ request, devices, busy, error, them
         ...(reviewId ? { rs232ReviewId: reviewId, confirmedRs232StepIds: confirmed } : {}) }); }} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm disabled:opacity-40 ${theme.button.primary}`}><Play size={15} />{busy ? tr('正在准备') : tr('确认目标并运行')}</button>
     </footer>
   </dialog>;
+}
+
+function LoopReview({steps}) {
+  const groups=new Map();
+  for(const [i,step] of steps.entries()) for(const loop of step.loops||[]) {
+    if(!groups.has(loop.id)) groups.set(loop.id,{loop,first:i+1});
+    groups.get(loop.id).last=i+1;
+  }
+  return <ul className="grid gap-1.5 text-xs rounded-lg bg-emerald-500/5 p-3 max-h-36 overflow-auto">
+    {[...groups.values()].map(({loop,first,last},i)=><li key={loop.id}>
+      <strong>{tr('循环 {0} · 第 {1}–{2} 步',{0:i+1,1:first,2:last})}</strong>
+      {' · '}{loop.mode==='duration'?loop.durationMs/1000+' s':loop.mode==='condition'?
+        tr('最多 {0} 轮',{0:loop.count}):'× '+loop.count}
+      {loop.retries>0&&' · '+tr('失败重试 {0} 次',{0:loop.retries})}
+    </li>)}
+  </ul>;
 }

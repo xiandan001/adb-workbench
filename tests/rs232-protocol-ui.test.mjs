@@ -9,6 +9,7 @@ import * as persistence from '../src/shared/rs232ProtocolPreferences.js';
 import * as draftHelpers from '../src/shared/rs232ProtocolDraft.js';
 import { encodeMessage } from '../src/shared/serialSettings.js';
 import { formatHex } from '../src/shared/serialFormat.js';
+import { replyLinks } from '../src/shared/trafficRecords.js';
 import { trapAppMessageFocus } from '../src/shared/appMessageDialog.js';
 import * as protocolMemory from '../src/shared/rs232ProtocolMemory.js';
 import * as serialTransactions from '../src/shared/serialTransactions.js';
@@ -39,6 +40,8 @@ function environment({ manualFrames = false } = {}) {
     jsx: (type, props, ...children) => ({ type, props: { ...props, children } }), tr: (value, args = {}) => value.replace(/\{(\d+)\}/g, (all, key) => args[key] ?? all), getLocale: () => locale, useLocale: () => locale,
     trapAppMessageFocus, confirmAppMessage: async options => { confirms.push(options); return choices.shift() ?? false; }, encodeMessage, formatHex, formatAscii, completeManualTclHex, previewManualTclHex,
     SERIAL_VIEW_LIMIT, SUPPORTED_LOCALES, ...serialTransactions,
+    TrafficTools:'TrafficTools', useTrafficFilter:({entries,transactions})=>({rows:entries,transactions}),
+    TrafficRelation:'TrafficRelation',replyLinks, useTrafficHeight:()=>308,
     isDarkTheme: value => value?.isDark === true,
     ...Object.fromEntries(Object.entries(protocol).filter(([, value]) => typeof value === 'function').map(([name, fn]) => [name, (...args) => fn(...args.map(arg => structuredClone(arg)))])),
     ...Object.fromEntries(Object.entries(draftHelpers).filter(([, value]) => typeof value === 'function')),
@@ -63,6 +66,8 @@ function environment({ manualFrames = false } = {}) {
   const recordHook = fs.readFileSync(new URL('../src/shared/useSerialRecordView.js', import.meta.url), 'utf8').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
   runtime.useSerialRecordView = vm.runInContext(recordHook + '\nuseSerialRecordView', context);
   runtime.ResultActionsMenu = 'ResultActionsMenu';
+  runtime.SerialFavorites = 'SerialFavorites';
+  runtime.TimedSend = 'TimedSend';
   for (const name of ['Rs232ProtocolParametersEditor', 'Rs232ReplyRuleEditor', 'Rs232ProtocolCommandEditor', 'Rs232ProtocolPanel', 'TclFrameDialog', 'SerialSendPanel', 'SerialSchemeControls', 'SerialRecordTabs', 'SerialTransactionsView', 'SerialDataView']) {
     const source = fs.readFileSync(new URL('../src/components/' + name + '.jsx', import.meta.url), 'utf8').replace(/^import .+;\r?\n/gm, '').replace('export default function', 'function');
     components[name] = vm.runInContext('(function(){' + transformSync(name + '.jsx', source, { jsx: { runtime: 'classic', pragma: 'jsx', pragmaFrag: 'Fragment' } }).code + ';return ' + name + ';})()', context); runtime[name] = components[name];
@@ -549,6 +554,25 @@ test('category picker reuses canonical values and keeps new categories inside th
   find(h, '新增分类').props.onClick(); await h.drain(); input().props.onChange({ target: { value: 'X'.repeat(41) } }); await h.drain(); find(h, '确认分类').props.onClick(); await h.drain(); assert.match(text(h.tree()), /分类名称/); assert.ok(input());
   input().props.onChange({ target: { value: 'Bad\nCategory' } }); await h.drain(); find(h, '确认分类').props.onClick(); await h.drain(); assert.ok(input());
   find(h, '取消新增分类').props.onClick(); await h.drain(); await find(h, '保存命令').props.onClick(); await h.drain(); assert.equal(saved.length, 1); assert.equal(saved[0].category, '已有分类'); assert.equal(e.writes.length, 0); assert.ok(dirty.includes(true));
+});
+
+test('favorite bar fills original COM bytes and line endings with the command fold closed; no automatic send', async t => {
+  const e = environment(); t.after(e.dispose);
+  const item = { id:'lamp', name:'Lamp', content:'LAMP?', mode:'ascii', lineEnding:'crlf' };
+  const drafts = [], preferences = [], sends = [];
+  const h = e.mount('SerialSendPanel', { theme, preferences:{sendMode:'hex',lineEnding:'none',favorites:[item]},
+    draft:'', connected:true, commandsOpen:false, onDraft:v=>drafts.push(v), onPreferences:v=>preferences.push({...v}),
+    history:[], onSend:v=>sends.push(v) });
+  await h.drain();
+  const bar = nodes(h.tree()).find(node => node.type === 'SerialFavorites');
+  assert.equal(bar.props.items[0],item);
+  bar.props.onFill(item);
+  await h.drain();
+  assert.deepEqual(drafts,['LAMP?']);
+  assert.deepEqual(preferences,[{sendMode:'ascii',lineEnding:'crlf'}]);
+  assert.deepEqual(sends,[]);
+  assert.equal(find(h,'命令工具').props['aria-expanded'],false);
+  assert.match(text(region(h,'命令回填反馈')), /Lamp/);
 });
 
 test('both protocol shortcuts stay visible outside the history fold with no implicit send', async t => {

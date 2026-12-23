@@ -76,7 +76,7 @@ export default function TaskStressTools({ record, history = [], theme, fixedBase
     } catch (e) { setMessage({warning:true,text:e.message}); }
     finally { setBusy(''); }
   }
-  return <section className="space-y-3 rounded-xl border border-current/10 p-3">
+  return <section className={fixedBase ? 'space-y-3 rounded-xl border border-current/10 p-3' : 'run-detail-tools space-y-3'}>
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={button} disabled={!!busy} onClick={()=>action('excel')}><FileSpreadsheet size={15}/>{busy==='excel'?tr('正在导出…'):tr('导出 Excel')}</button>
       {!fixedBase && <button type="button" className={button} aria-expanded={open} onClick={()=>setOpen(!open)}><GitCompare size={15}/>{tr('压测对比')}</button>}
@@ -84,7 +84,10 @@ export default function TaskStressTools({ record, history = [], theme, fixedBase
       <span className="text-xs opacity-75">{tr('表格含原始报文，请谨慎分享。')}</span>
     </div>
     {message && <p role="status" className={'break-all text-xs '+(message.warning?'text-amber-600':'text-emerald-500')}>{message.text}</p>}
-    {!audit.eligible && <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">{tr('基准资格')} · {audit.issues.join(' · ')}</p>}
+    {!audit.eligible && <details className="run-audit" open={Boolean(fixedBase || open)}>
+      <summary>{tr('基准资格')} · {tr('不符合基准条件')} ({audit.issues.length})</summary>
+      <ul>{audit.issues.map((issue,i)=><li key={i}>{issue}</li>)}</ul>
+    </details>}
     {trends && <TaskQualityTrends key={record.id} record={record} history={history} theme={theme}/>}
     {open && <div className="space-y-3 border-t border-current/10 pt-3">
       {!fixedBase && <TaskBaselineHint selection={selection} selected={base} firmwareOnly={firmwareOnly} disabled={!!busy}

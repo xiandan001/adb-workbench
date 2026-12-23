@@ -286,9 +286,6 @@ app.whenReady().then(async () => {
   deviceMedia.register(diagnosticIpc);
   shortcutCapabilities.register(diagnosticIpc);
   serial.register(diagnosticIpc);
-  app.once('will-quit', require('./lib/protocol-simulation-ipc.cjs').registerSimulation(diagnosticIpc, {
-    getOwner:ctx.getMainWindow, appRoot:app.getAppPath(), isDev,
-  }));
   require('./lib/serial-driver-ipc.cjs').registerSerialDrivers(diagnosticIpc, {
     getOwner: ctx.getMainWindow,
     chooseDirectory: (owner, title) => dialog.showOpenDialog(owner, { title, defaultPath: app.getPath('downloads'), properties: ['openDirectory'] }),

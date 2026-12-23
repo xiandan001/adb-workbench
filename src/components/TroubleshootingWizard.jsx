@@ -25,6 +25,7 @@ import { deviceStatusLabel } from '../shared/deviceWorkflow';
 import { nextTroubleshootingContext } from '../shared/troubleshootingContext';
 import { canUseMembershipFeature } from '../shared/membershipEntitlements';
 import { LegacyReportSummary, ReportSummaryAction } from './TroubleshootingReportSummary';
+import './TroubleshootingWizard.css';
 
 const ISSUE_OPTIONS = () => ([
   { id: 'crash', label: tr("应用闪退/崩溃"), icon: ShieldAlert },
@@ -313,7 +314,7 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
   const openSummaryMembership = report => onOpenMemberCenter?.({
     deviceId: report.legacy ? activeDeviceId : report.deviceId, feature: tr('AI 总结'), capability: 'ai-analysis'
   });
-  const reportPanelProps = { isDark, text, muted, soft, onOpenPath: openPath, canGenerateSummary,
+  const reportPanelProps = { text, muted, soft, onOpenPath: openPath, canGenerateSummary,
     isVipLoading, onOpenSummaryMembership: openSummaryMembership, onAiSummary: updateAiSummary };
   const visibleResult = result && evidenceDeviceId === selectedDeviceId ? result : null;
   const visibleSteps = useMemo(
@@ -323,77 +324,50 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
   const completedCount = visibleSteps.filter(step => ['success', 'failed', 'skipped'].includes(step.status)).length;
   const progressTotal = visibleSteps.length;
   const progressPercent = progressTotal ? Math.round(completedCount / progressTotal * 100) : 0;
-  const progressGridClass = progressTotal >= 5 ? 'grid sm:grid-cols-2 lg:grid-cols-5 gap-2' : 'grid sm:grid-cols-2 lg:grid-cols-4 gap-2';
+  const showProgress = running || visibleResult || visibleSteps.some(step => step.status !== 'pending');
 
   return (
-    <div className="space-y-5">
-      <LegacyReportSummary {...reportPanelProps} panel={panel} />
-      <section className={`@container rounded-xl border ${panel} overflow-hidden`}>
-        <div className={`px-5 py-4 border-b ${isDark ? 'border-[#3E4145]' : 'border-slate-200'}`}>
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-emerald-500/15 flex items-center justify-center">
-                <ClipboardCheck size={22} className="text-emerald-400" />
-              </div>
-              <div>
-                <h3 className={`text-base font-semibold ${text}`}>{tr("采集诊断证据")}</h3>
-                <p className={`text-xs mt-0.5 ${muted}`}>{running ? tr("正在排查：{0}", { 0: runningDeviceId }) : tr("选择场景后开始；不会因切换页面自动执行")}</p>
-              </div>
-            </div>
-            <div className={`text-xs px-3 py-1.5 rounded-full border ${soft}`}>
-              {running ? tr("排查中") : result ? tr("已有结果") : tr("待开始")}
+    <div className="diagnostic-workspace" data-dark={isDark}>
+      <section className={`rounded-xl border ${panel}`}>
+        <header className="diagnostic-header">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--control-tint)] text-[var(--control-accent)]">
+              <ClipboardCheck size={22} />
+            </span>
+            <div className="min-w-0">
+              <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold">
+                {tr("采集诊断证据")}
+                {running && <span className="text-xs text-[var(--control-accent)]">{tr("排查中")}</span>}
+              </h3>
+              <p className={`mt-1 break-words text-xs ${muted}`}>{running ? tr("正在排查：{0}", { 0: runningDeviceId }) : tr("选择场景后开始；不会因切换页面自动执行")}</p>
             </div>
           </div>
-        </div>
+          <LegacyReportSummary {...reportPanelProps} />
+        </header>
 
-        <div className="p-5 grid @min-[52rem]:grid-cols-[22.5rem_minmax(0,1fr)] gap-5">
-          <div className="min-w-0 space-y-4">
-            <div>
+        <div className="diagnostic-setup">
+          <div className="diagnostic-targets">
+            <div className="min-w-0">
               <FieldLabel label={tr("目标设备")} isDark={isDark} />
               <DeviceSelect
                 value={selectedDeviceId}
                 options={deviceOptions}
                 isDark={isDark}
                 disabled={running}
-                onChange={(value) => {
-                  onActiveDeviceChange?.(value);
-                }}
+                onChange={value => onActiveDeviceChange?.(value)}
               />
               {selectedDeviceId && !selectedDevice && <p role="status" className="mt-2 text-xs text-amber-500">{tr("当前设备不可用，已保留选择。恢复连接后才能开始排查。")}</p>}
             </div>
-
-            <div>
-              <FieldLabel label={tr("问题类型")} isDark={isDark} />
-              <div className="grid grid-cols-2 gap-2">
-                {ISSUE_OPTIONS().map(option => {
-                  const Icon = option.icon;
-                  const active = issueType === option.id;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      disabled={running}
-                      onClick={() => setIssueType(option.id)}
-                      className={`min-h-[74px] rounded-lg border px-3 py-2 text-left transition-colors ${
-                        active
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
-                          : isDark ? 'border-[#3E4145] hover:bg-[#3E4145] text-[#E8EAED]' : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      <Icon size={17} className={active ? 'text-emerald-300' : muted} />
-                      <div className="text-xs font-medium mt-2 leading-snug">{option.label}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
+            <div className="min-w-0">
               <FieldLabel label={tr("目标包名")} isDark={isDark} optional />
-              <div ref={packagePickerRef}>
+              <div ref={packagePickerRef} className="relative">
                 <div className="wb-actions">
                   <input
+                    aria-label={tr("目标包名")}
                     value={packageName}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && !event.nativeEvent.isComposing && !packageLoading && selectedDevice) loadPackages();
+                    }}
                     onChange={(event) => {
                       setPackageName(event.target.value);
                       setPackageSearch(event.target.value);
@@ -409,13 +383,13 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                     type="button"
                     onClick={loadPackages}
                     disabled={running || packageLoading || !selectedDevice}
-                    className="wb-btn"
+                    aria-expanded={packagePickerOpen} className="wb-btn"
                   >
                     {packageLoading ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}{tr("搜索")}</button>
                 </div>
 
                 {packagePickerOpen && (
-                  <div className={`mt-2 w-full rounded-lg border shadow-sm ${isDark ? 'border-[#3E4145] bg-[#202124]' : 'border-slate-200 bg-white'}`}>
+                  <div className={`diagnostic-packages ${isDark ? 'border-[#3E4145] bg-[#202124]' : 'border-slate-200 bg-white'}`}>
                     <div className={`border-b p-2 ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}>
                       <input
                         autoFocus
@@ -425,7 +399,7 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                         className="wb-field w-full"
                       />
                     </div>
-                    <div className="max-h-56 overflow-y-auto p-2">
+                    <div className="min-h-0 overflow-y-auto p-2">
                       {packageLoading ? (
                         <div className={`py-8 text-center text-sm ${muted}`}>
                           <Loader2 size={18} className="mx-auto mb-2 animate-spin" />{tr("正在读取应用列表...")}</div>
@@ -456,14 +430,45 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                 )}
               </div>
             </div>
+          </div>
+          <fieldset className="min-w-0">
+            <legend className="mb-2 text-xs font-medium text-[var(--control-muted)]">{tr("问题类型")}</legend>
+            <div className="diagnostic-scenes">
+              {ISSUE_OPTIONS().map(option => {
+                const Icon = option.icon;
+                const active = issueType === option.id;
+                return (
+                  <button key={option.id} type="button" disabled={running} aria-pressed={active}
+                    onClick={() => setIssueType(option.id)}>
+                    <Icon size={19} aria-hidden="true" />
+                    <span>{option.label}</span>
+                    {active && <Check size={14} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+          {!showProgress && (
+            <div className="diagnostic-plan">
+              <strong>{tr("采集范围")}</strong>
+              <ol>
+                {visibleSteps.map((step, index) => (
+                  <li key={step.id}><span aria-hidden="true">{index + 1}</span>{step.label}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
 
-            <label className={`flex items-start gap-3 rounded-lg border p-3 ${soft}`}>
+        <div className="diagnostic-actions">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <label className="flex min-w-0 items-center gap-2.5">
               <input
                 type="checkbox"
                 checked={hasVip && includeInspection}
                 disabled={running || !hasVip}
                 onChange={(event) => setIncludeInspection(event.target.checked)}
-                className="mt-1 w-4 h-4 accent-emerald-500"
+                className="size-4 shrink-0 accent-[var(--control-solid)]"
               />
               <span className="flex-1">
                 <span className={`block text-sm font-medium ${text}`}>{tr("包含巡检证据包")}</span>
@@ -471,66 +476,65 @@ function TroubleshootingWizard({ devices, theme, vipStatus, showToast, onOpenMem
                   {hasVip ? tr("生成完整巡检报告和证据包") : isVipLoading ? tr("正在加载会员状态") : tr("会员版可用")}
                 </span>
               </span>
-              {!hasVip && !isVipLoading && (
-                <button
-                  type="button"
-                  onClick={() => onOpenMemberCenter?.({ deviceId: selectedDeviceId, feature: tr('设备巡检报告与证据包'), capability: 'inspection' })}
-                  className="text-xs text-amber-400 flex items-center gap-1"
-                >
-                  <Lock size={12} />{tr("会员")}</button>
-              )}
             </label>
-
-            <div className="flex gap-2">
-              {running ? (
-                <button
-                  type="button"
-                  onClick={cancelTroubleshooting}
-                  className="wb-btn wb-danger flex-1"
-                >
-                  <Square size={16} />{tr("取消排查")}</button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={startTroubleshooting}
-                  disabled={!selectedDevice || !taskStateLoaded}
-                  className="wb-btn wb-primary flex-1"
-                >
-                  <Play size={16} />{tr("开始排查")}</button>
-              )}
-            </div>
+            {!hasVip && !isVipLoading && (
+              <button
+                type="button"
+                onClick={() => onOpenMemberCenter?.({ deviceId: selectedDeviceId, feature: tr('设备巡检报告与证据包'), capability: 'inspection' })}
+                className="text-xs text-amber-400 flex items-center gap-1"
+              >
+                <Lock size={12} />{tr("会员")}</button>
+            )}
           </div>
-
-          <div className="space-y-4">
-            <ProgressCard title={tr("执行进度")} percent={progressPercent}
-              stage={tr("{0}/{1} 项完成", { 0: completedCount, 1: progressTotal })} />
-
-            <div className={progressGridClass}>
-              {visibleSteps.map(step => (
-                <StepTile key={step.id} step={step} isDark={isDark} />
-              ))}
-            </div>
-
-              {error && evidenceDeviceId === selectedDeviceId && (
-              <div className="rounded-lg border border-red-500/25 bg-red-500/10 text-red-400 px-4 py-3 text-sm flex items-start gap-2">
-                <AlertCircle size={16} className="mt-0.5 shrink-0" />
-                <span>{tr(error)}</span>
-              </div>
-            )}
-
-            {visibleResult && (
-              <ResultPanel key={visibleResult.taskId || 'result'} result={visibleResult} {...reportPanelProps} />
-            )}
-            {!running && savedReport && visibleResult?.taskId !== savedReport.taskId && (
-              <details className={`rounded-xl border p-4 ${soft}`}>
-                <summary className={`cursor-pointer text-sm font-medium ${text}`}>{tr('查看最近排查报告')}</summary>
-                <div className={`mt-2 break-all text-xs ${muted}`}>{savedReport.deviceLabel || savedReport.deviceId}</div>
-                <div className="mt-3"><ResultPanel key={savedReport.taskId} result={savedReport} {...reportPanelProps} /></div>
-              </details>
+          <div className="diagnostic-submit">
+            {running ? (
+              <button
+                type="button"
+                onClick={cancelTroubleshooting}
+                className="wb-btn wb-danger flex-1"
+              >
+                <Square size={16} />{tr("取消排查")}</button>
+            ) : (
+              <button
+                type="button"
+                onClick={startTroubleshooting}
+                disabled={!selectedDevice || !taskStateLoaded}
+                className="wb-btn wb-primary flex-1"
+              >
+                <Play size={16} />{tr("开始排查")}</button>
             )}
           </div>
         </div>
       </section>
+
+      {showProgress && (
+        <section className={`diagnostic-progress rounded-xl border ${panel}`}>
+          <ProgressCard title={tr("执行进度")} percent={progressPercent}
+            stage={tr("{0}/{1} 项完成", { 0: completedCount, 1: progressTotal })} />
+          <div className="diagnostic-steps">
+            {visibleSteps.map(step => (
+              <StepTile key={step.id} step={step} isDark={isDark} />
+            ))}
+          </div>
+        </section>
+      )}
+      {error && evidenceDeviceId === selectedDeviceId && (
+        <div role="alert" className="rounded-lg border border-red-500/25 bg-red-500/10 text-red-400 px-4 py-3 text-sm flex items-start gap-2">
+          <AlertCircle size={16} className="mt-0.5 shrink-0" />
+          <span>{tr(error)}</span>
+        </div>
+      )}
+
+      {visibleResult && (
+        <ResultPanel key={visibleResult.taskId || 'result'} result={visibleResult} {...reportPanelProps} />
+      )}
+      {!running && savedReport && visibleResult?.taskId !== savedReport.taskId && (
+        <details className={`rounded-xl border p-4 ${soft}`}>
+          <summary className={`cursor-pointer text-sm font-medium ${text}`}>{tr('查看最近排查报告')}</summary>
+          <div className={`mt-2 break-all text-xs ${muted}`}>{savedReport.deviceLabel || savedReport.deviceId}</div>
+          <div className="mt-3"><ResultPanel key={savedReport.taskId} result={savedReport} {...reportPanelProps} /></div>
+        </details>
+      )}
     </div>
   );
 }
@@ -545,24 +549,24 @@ function StepTile({ step, isDark }) {
     skipped: 'border-amber-500/30 bg-amber-500/10 text-amber-400'
   }[step.status] || '';
   return (
-    <div className={`rounded-lg border px-3 py-3 min-h-[92px] ${statusClass}`}>
+    <div className={`min-w-0 break-words rounded-lg border px-3 py-2.5 ${statusClass}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold">{step.label}</span>
         {step.status === 'running' ? <Loader2 size={14} className="animate-spin" /> : step.status === 'success' ? <CheckCircle2 size={14} /> : step.status === 'failed' ? <AlertCircle size={14} /> : null}
       </div>
-      <div className="text-[11px] leading-relaxed mt-2 line-clamp-2">{step.detail || statusText(step.status)}</div>
+      <div className="text-[11px] leading-relaxed mt-1">{step.detail || statusText(step.status)}</div>
     </div>
   );
 }
 
-function ResultPanel({ result, isDark, text, muted, soft, onOpenPath, ...summaryProps }) {
+function ResultPanel({ result, text, muted, soft, onOpenPath, ...summaryProps }) {
   useLocale();
   const ok = result.ok && !result.cancelled;
   return (
     <div className={`rounded-xl border p-4 ${soft}`}>
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${ok ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3 break-words">
+          <div className={`grid size-10 shrink-0 place-items-center rounded-lg ${ok ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}`}>
             {ok ? <CheckCircle2 size={21} /> : <AlertCircle size={21} />}
           </div>
           <div>
@@ -597,7 +601,7 @@ function ResultPanel({ result, isDark, text, muted, soft, onOpenPath, ...summary
         )}
       </div>
       {ok && result.aiSummaryAvailable === true && (
-        <ReportSummaryAction result={result} muted={muted} isDark={isDark} onOpenPath={onOpenPath} {...summaryProps} />
+        <ReportSummaryAction result={result} muted={muted} onOpenPath={onOpenPath} {...summaryProps} />
       )}
     </div>
   );
@@ -729,6 +733,7 @@ function DeviceSelect({ value, options, isDark, disabled, onChange }) {
         disabled={allDisabled}
         onClick={() => setOpen(prev => !prev)}
         className="wb-select-trigger"
+        aria-label={tr("目标设备")}
         aria-haspopup="listbox"
         aria-expanded={open}
       >

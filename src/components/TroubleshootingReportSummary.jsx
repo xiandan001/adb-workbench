@@ -2,9 +2,6 @@ import { useId, useRef, useState } from 'react';
 import { FileText, FolderOpen, Loader2, Lock, Sparkles } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 
-function actionClass(isDark) {
-  return `inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50 ${isDark ? 'border-[#5F6368] text-[#E8EAED] hover:bg-[#3E4145]' : 'border-slate-200 text-slate-700 hover:bg-slate-100'}`;
-}
 
 function LegacyEvidence({ sources, muted }) {
   if (!sources) return null;
@@ -22,7 +19,7 @@ function LegacyEvidence({ sources, muted }) {
 }
 
 export function ReportSummaryAction({
-  result, muted, isDark, canGenerateSummary, isVipLoading, onOpenSummaryMembership, onAiSummary, onOpenPath,
+  result, muted, canGenerateSummary, isVipLoading, onOpenSummaryMembership, onAiSummary, onOpenPath,
   disabled = false, onPendingChange,
 }) {
   useLocale();
@@ -32,7 +29,7 @@ export function ReportSummaryAction({
   const legacy = result.legacy === true;
   const generated = result.aiSummary?.ok === true;
   const savedSeparately = Boolean(result.aiSummaryPath);
-  const button = actionClass(isDark);
+  const button = 'wb-btn';
 
   const generate = async () => {
     if (running.current || disabled || isVipLoading || !result.reportRef) return;
@@ -88,7 +85,7 @@ export function ReportSummaryAction({
 }
 
 export function LegacyReportSummary({
-  isDark, text, muted, panel, soft, onOpenPath, canGenerateSummary, isVipLoading, onOpenSummaryMembership,
+  text, muted, soft, onOpenPath, canGenerateSummary, isVipLoading, onOpenSummaryMembership,
 }) {
   useLocale();
   const titleId = useId();
@@ -98,7 +95,7 @@ export function LegacyReportSummary({
   const [error, setError] = useState('');
   const selectingRef = useRef(false);
   const api = window.electronAPI;
-  const button = actionClass(isDark);
+  const button = 'wb-btn wb-outline';
 
   const chooseReport = async () => {
     if (selectingRef.current || summarizing || !api?.troubleshootingChooseReport) return;
@@ -117,25 +114,15 @@ export function LegacyReportSummary({
     setReport(current => current?.taskId === taskId ? { ...current, aiSummary, aiSummaryPath } : current);
   };
 
-  return <section aria-labelledby={titleId} className={`min-w-0 rounded-xl border p-4 ${panel}`}>
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex min-w-0 items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-500">
-          <FolderOpen size={20} aria-hidden="true" />
-        </div>
-        <div className="min-w-0">
-          <h3 id={titleId} className={`text-base font-semibold ${text}`}>{tr('使用已有排查报告')}</h3>
-          <p className={`mt-1 break-words text-xs ${muted}`}>{tr('使用本机报告和已保存的证据，无需连接设备。发送前可核对具体内容。')}</p>
-        </div>
-      </div>
-      <button type="button" onClick={chooseReport} disabled={selecting || summarizing || !api?.troubleshootingChooseReport} className={button}>
-        {selecting ? <Loader2 size={16} aria-hidden="true" className="shrink-0 animate-spin" />
-          : <FileText size={16} aria-hidden="true" className="shrink-0" />}
-        {tr('选择 Markdown 报告')}
-      </button>
-    </div>
-    {error && <p role="alert" className="mt-3 break-words text-sm text-amber-500">{error}</p>}
-    {report && <div className={`mt-4 min-w-0 rounded-lg border px-4 py-3 ${soft}`}>
+  return <section aria-label={tr('使用已有排查报告')} className="diagnostic-import">
+    <button type="button" onClick={chooseReport} disabled={selecting || summarizing || !api?.troubleshootingChooseReport}
+      className={button} aria-describedby={titleId} title={tr('使用本机报告和已保存的证据，无需连接设备。发送前可核对具体内容。')}>
+      {selecting ? <Loader2 size={16} aria-hidden="true" className="animate-spin" /> : <FolderOpen size={16} aria-hidden="true" />}
+      {tr('选择 Markdown 报告')}
+    </button>
+    <span id={titleId} className="sr-only">{tr('使用本机报告和已保存的证据，无需连接设备。发送前可核对具体内容。')}</span>
+    {error && <p role="alert" className="basis-full break-words text-sm text-amber-500">{error}</p>}
+    {report && <div className={`min-w-0 basis-full rounded-lg border px-4 py-3 ${soft}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className={`min-w-0 break-all text-sm font-medium ${text}`}>{report.filename || report.title}</p>
         {report.reportPath && <button type="button" onClick={() => onOpenPath(report.reportPath)} className={button}>
@@ -143,7 +130,7 @@ export function LegacyReportSummary({
         </button>}
       </div>
       <ReportSummaryAction key={report.reportRef.importId || report.taskId}
-        result={report} muted={muted} isDark={isDark} onOpenPath={onOpenPath}
+        result={report} muted={muted} onOpenPath={onOpenPath}
         canGenerateSummary={canGenerateSummary} isVipLoading={isVipLoading} onOpenSummaryMembership={onOpenSummaryMembership}
         disabled={selecting} onPendingChange={setSummarizing} onAiSummary={updateSummary} />
     </div>}

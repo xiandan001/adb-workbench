@@ -68,6 +68,7 @@ test('late performance start/stop responses cannot replace B running state or re
   for (const name of ['startMonitor', 'stopMonitor']) {
     const pending = deferred(); const expected = name === 'stopMonitor'; const state = { running: expected, refreshes: [], calls: [] };
     const context = { selectedDeviceId: 'A', selectedDeviceOnline: true, intervalMs: 5000, hasVipAccess: true,
+      includeLogs:true, selectedDevice:{id:'A', generation:1, transportId:'2', serverSession:'test'},
       selectedDeviceIdRef: { current: 'A' }, deviceContextRef: { current: { deviceId: 'A', generation: 1 } }, monitorActionRef: { current: null },
       stateRequestSeqRef: { current: 0 }, runningDeviceRef: { current: '' }, setLoading() {}, setIntervalMs() {}, showToast() {}, flushSync: callback => callback(),
       setRunning: value => { state.running = value; }, refreshPerformanceState: id => state.refreshes.push(id),

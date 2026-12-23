@@ -74,6 +74,47 @@ test('pre-write firmware rejections say the flash did not start, not that a writ
   assert.doesNotMatch(text(tree), /未开始刷机：固件校验未通过/);
 });
 
+test('a failed MTK transfer shows the last partition, not a total, and never retries by itself', async () => {
+  const calls = [];
+  const app = mount({
+    firmwareDirectState: async () => ({
+      ok: true, enabled: true, powerOnOnly: true, modes: modeOptions,
+      job: { id: 'old', firmwareId: readyFile.firmwareId, phase: 'failed', mode: 'format-all-download',
+        progressStage: 'writing', part: 23, total: 24, partPercent: 27, code: 'flash-mtk-receive-timeout' },
+    }),
+    firmwareDirectArm: async () => { calls.push('arm'); return { ok: false, code: 'flash-reconcile-required' }; },
+  });
+  await flush();
+  const tree = app.render().tree;
+  assert.match(text(tree), /上次写入：分区 23\/24 · 27%/);
+  assert.match(text(tree), /等待设备响应超时或传输中断.*USB.*供电/);
+  assert.match(text(tree), /可能已清空.*不要重复格式化/);
+  assert.equal(nodes(tree).some(node => node.props.role === 'progressbar'), false);
+  assert.deepEqual(calls, []);
+  const prepare = button(tree, '准备上电自动刷机');
+  assert.equal(prepare.props.disabled, false);
+  prepare.props.onClick();
+  await flush();
+  const notice = text(app.render().tree);
+  assert.match(notice, /上次刷机待核对.*厂商工具已退出.*重新准备/);
+  assert.doesNotMatch(notice, /已有刷机任务在运行/);
+  assert.deepEqual(calls, ['arm']);
+});
+
+test('a failed MTK download without partition data does not imply formatting or invent a progress value', async () => {
+  const app = mount({
+    firmwareDirectState: async () => ({
+      ok: true, enabled: true, powerOnOnly: true, modes: modeOptions,
+      job: { id: 'old', firmwareId: readyFile.firmwareId, phase: 'failed', mode: 'download-only',
+        progressStage: 'writing', code: 'flash-mtk-write-failed' },
+    }),
+  });
+  await flush();
+  const notice = text(app.render().tree);
+  assert.match(notice, /厂商工具报告写入失败.*固件可能不完整/);
+  assert.doesNotMatch(notice, /上次写入：|可能已清空|等待设备响应超时/);
+});
+
 test('a new ticket suppresses the old job while revalidation blocks starting until the chosen mode passes', async () => {
   const calls = [];
   const app = mount({

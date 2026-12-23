@@ -1,6 +1,6 @@
 import {chipLabel} from '../shared/firmwareSuggestion.js';
 import {useEffect,useRef,useState} from 'react';
-import {Archive,Check,ChevronRight,FileBox,History,Search,X} from 'lucide-react';
+import {Archive,Check,ChevronRight,Eraser,FileBox,History,Search,X} from 'lucide-react';
 import {formatDateTime,tr,useLocale} from '../shared/i18n.js';
 import {formatBytes} from '../shared/artifactWorkspace.js';
 import {diagnoseFlash} from '../shared/firmwareDiagnosis.js';
@@ -88,32 +88,52 @@ export function RecentFirmware({active,view,suggestedBoard,locked,showLibrary,to
       }).catch(()=>{if(live)save([]);});
     },90);
     return ()=>{live=false;clearTimeout(timer);};
-  },[active,file?.firmwareId,locked,platform,suggestedBoard]);
+  },[active,file?.firmwareId,locked,platform,suggestedBoard,view.recentRevision]);
   const filtered=items.filter(item=>view.automatic||item.platform===platform);
+  const staleIds=filtered.filter(item=>!item.available).map(item=>item.id);
+  const clearAll = async () => {
+    if (locked || !await view.act('clear', undefined, { allRecent: true })) return;
+    save([]);
+    expand(false);
+  };
   return <section className="fw-recent">
     <header className="fw-head">
       <h2>{tr('最近使用')}</h2>
       <div className="wb-actions">
+        {staleIds.length>1&&<button type="button" className="wb-btn wb-ghost wb-compact"
+          disabled={locked} onClick={()=>view.act('clear',staleIds)}>{tr('移除失效项')}</button>}
         {filtered.length>3&&<button type="button" className="wb-btn wb-ghost wb-compact" onClick={()=>expand(!more)}>
           {more?tr('收起'):tr('查看全部')+' · '+filtered.length}</button>}
+        {items.length>0&&<button type="button" className="wb-btn wb-ghost wb-compact" disabled={locked}
+          title={tr('清空 RK 和 MTK 的全部最近记录，保留当前选择和本地文件。')}
+          onClick={clearAll}><Eraser/>{tr('清空记录')}</button>}
         <button type="button" className="wb-btn wb-ghost wb-compact" aria-expanded={showLibrary}
           onClick={toggleLibrary}><Archive/>{tr('固件库')}<ChevronRight/></button>
       </div>
     </header>
     {filtered.length?<div className="fw-row-list">{filtered.slice(0,more?filtered.length:3).map(item=>{
       const picked=!!file?.ok&&item.available&&platform===item.platform&&file.filePath===item.filePath;
-      return <button type="button" key={item.id} className="fw-recent-item" title={item.filePath}
-        disabled={locked||!item.available||picked} data-picked={picked} onClick={()=>view.act('file',null,{recentId:item.id})}>
+      const info=<>
         <span className="fw-box"><FileBox size={19}/></span>
         <span className="fw-lines">
           <strong>{[item.fileName,item.project||item.board].filter(Boolean).join(' · ')}</strong>
-          <small>{[item.platform.toUpperCase(),chipLabel(item.chip),Number.isFinite(item.sizeBytes)&&formatBytes(item.sizeBytes),
+          <small>{[item.platform.toUpperCase(),chipLabel(item.chip),item.sizeBytes>0&&formatBytes(item.sizeBytes),
             item.filePath?.split(/[\\/]/).slice(-3,-1).join('/')].filter(Boolean).join(' · ')}</small>
         </span>
         {item.available&&item.match&&<span className="fw-chip" title={suggestedBoard}>{item.match==='board'?tr('板卡匹配'):tr('芯片匹配')}</span>}
         <small className="fw-when">{formatDateTime(item.usedAt)}</small>
-        <span className="fw-use">{!item.available?tr('文件失效'):picked?<><Check size={14}/>{tr('已选用')}</>:<>{tr('选用')}<ChevronRight size={14}/></>}</span>
-      </button>;
+      </>;
+      return <div key={item.id} className={item.available?'fw-recent-item':'fw-recent-item fw-expired'}
+        data-picked={picked} title={item.filePath}>
+        {item.available?<button type="button" className="fw-recent-select" disabled={locked||picked}
+          onClick={()=>view.act('file',null,{recentId:item.id})}>
+          {info}
+          <span className="fw-use">{picked?<><Check size={14}/>{tr('已选用')}</>:<>{tr('选用')}<ChevronRight size={14}/></>}</span>
+        </button>:<>{info}<span className="fw-warning">{tr('文件失效')}</span></>}
+        <button type="button" className="wb-btn wb-compact" disabled={locked} title={tr('清除记录')}
+          aria-label={tr('清除')+' · '+item.fileName}
+          onClick={()=>view.act('clear',item.available?item.id:[item.id])}>{tr('清除')}</button>
+      </div>;
     })}</div>:<div className="fw-empty-list">{tr('选过的固件会显示在这里，方便下次直接选用。')}</div>}
   </section>;
 }

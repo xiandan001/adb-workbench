@@ -1,0 +1,162 @@
+.tql {
+  --tql-panel:#fff;
+  --tql-rule:var(--wb-line,#dce4ec);
+  --tql-soft:color-mix(in srgb,var(--control-hover) 72%,var(--tql-panel));
+  --tql-muted:var(--control-muted);
+  --tql-accent:var(--control-accent);
+  --tql-aux:#7559bd;
+  --tql-success:#087858;
+  --tql-pad:18px;
+  container:task-library / inline-size;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:15px;
+  color:var(--control-text);
+  font-size:13px;
+}
+.tql[data-dark=true] {
+  --tql-panel:#212223;
+  --tql-rule:#383a3c;
+  --tql-soft:#27292a;
+  --tql-aux:#bfabff;
+  --tql-success:#51dcb4;
+}
+.tql-bar,.tql-filters,.tql-info,.tql-draft,.tql-row-actions,.tql-target,.tql-outcome {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-width:0;
+}
+.tql-bar,.tql-filters {justify-content:space-between;flex-wrap:wrap}
+.tql-actions {margin-inline-start:auto}
+.tql-create {display:flex;align-items:stretch}
+.tql-create>button.wb-btn {border-start-end-radius:0;border-end-end-radius:0}
+.tql-create details,.tql-targets {position:relative}
+.tql-create summary.wb-primary {
+  height:100%;
+  border-start-start-radius:0;
+  border-end-start-radius:0;
+  border-inline-start:1px solid color-mix(in srgb,currentColor 20%,transparent);
+}
+.tql summary {cursor:pointer;list-style:none}
+.tql summary::-webkit-details-marker {display:none}
+.tql details[open]>summary>svg:last-child {transform:rotate(180deg)}
+.tql-pop {
+  position:absolute;
+  z-index:20;
+  inset-inline-end:0;
+  top:calc(100% + 6px);
+  padding:5px;
+  background:var(--tql-panel);
+  border:1px solid var(--control-border);
+  border-radius:12px;
+  box-shadow:var(--control-menu-shadow);
+  overflow:auto;
+  max-height:min(340px,44vh);
+  overscroll-behavior:contain;
+}
+.tql-choices {width:max-content;min-width:min(180px,70cqi);max-width:min(340px,80cqi)}
+.tql-choices button,.tql-tile-grid button {
+  display:flex;align-items:center;gap:10px;
+  width:100%;min-width:0;text-align:start;
+  padding:10px 12px;border-radius:8px;
+  cursor:pointer;
+}
+.tql-choices button:hover,.tql-tile-grid button:hover {background:var(--tql-soft);color:var(--tql-accent)}
+.tql-choices svg,.tql-tile-grid svg,.tql-target svg,.tql-draft svg {flex:none}
+.tql-choices svg,.tql-target svg {color:var(--tql-muted)}
+.tql-box {
+  border:1px solid var(--tql-rule);
+  background:var(--tql-panel);
+  border-radius:15px;
+  min-width:0;
+}
+.tql-templates {padding:14px var(--tql-pad) var(--tql-pad)}
+.tql-templates h3 {font-size:14px;font-weight:600}
+.tql-tile-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:8px;margin-top:10px}
+.tql-tile-grid button {align-items:flex-start;border:1px solid var(--tql-rule);padding:14px;overflow-wrap:anywhere}
+.tql-tile-grid svg,.tql-targets>summary svg:first-child {color:var(--tql-accent)}
+.tql-tile-grid svg {margin-top:2px}
+.tql-filters {padding:14px var(--tql-pad);gap:12px}
+.tql-search {flex:1 1 210px;max-width:380px}
+.tql-count,.tql small,.tql-columns {color:var(--tql-muted);font-size:12px;font-weight:400}
+.tql-targets {margin-inline-start:auto;max-width:min(40%,350px)}
+.tql-targets summary.wb-btn {max-width:100%}
+.tql-targets small {flex:none}
+.tql .tql-target-body {padding:14px;width:min(92cqi,360px)}
+.tql-grid {
+  display:grid;
+  grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1.1fr) minmax(114px,.55fr);
+  align-items:center;
+  gap:14px;
+  padding-inline:var(--tql-pad);
+  border-top:1px solid var(--tql-rule);
+}
+.tql-columns {padding-block:9px;background:var(--tql-soft)}
+.tql-columns span:last-child {justify-self:end}
+.tql-row {padding-block:15px}
+.tql-row:last-child {border-end-start-radius:14px;border-end-end-radius:14px}
+.tql-row:hover {background:var(--tql-soft)}
+.tql-info {gap:12px}
+.tql-icon {
+  display:grid;place-items:center;flex:none;
+  width:36px;height:36px;border-radius:11px;
+  color:var(--tql-accent);background:color-mix(in srgb,currentColor 10%,transparent);
+}
+.tql-icon[data-stress=true] {color:var(--tql-aux)}
+.tql-info>div {min-width:0}
+.tql-name,.tql-info small,.tql-target span,.tql-targets summary span,.tql-draft strong {
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.tql-name {font-size:14px;font-weight:600;text-align:start;cursor:pointer}
+.tql-name:hover {color:var(--tql-accent)}
+.tql-info small,.tql-tile-grid small {display:block;margin-top:3px}
+.tql-outcome,.tql-target {gap:7px;color:var(--tql-muted)}
+.tql-outcome {flex-wrap:wrap;gap:4px 9px;font-size:12px}
+.tql-outcome span {
+  display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+  border-radius:7px;padding:3px 8px;background:color-mix(in srgb,currentColor 9%,transparent);
+}
+.tql-outcome span::before {content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.tql-outcome [data-status=success] {color:var(--tql-success)}
+.tql-outcome [data-status=failed] {color:var(--control-danger)}
+.tql-outcome small {font-variant-numeric:tabular-nums}
+.tql-row-actions {justify-content:flex-end;gap:5px;--control-height:32px}
+.tql-row-actions button {white-space:nowrap}
+.tql-row-actions .wb-icon-btn {color:var(--tql-muted)}
+.tql-row-actions .tql-run:enabled {background:var(--control-tint);color:var(--tql-accent);border-color:transparent}
+.tql-row-actions .tql-run:enabled:hover {background:var(--control-solid);color:var(--control-on-solid)}
+.tql-empty {border-top:1px solid var(--tql-rule);padding:36px 10px;text-align:center;color:var(--tql-muted)}
+.tql-draft {
+  width:100%;border-radius:11px;
+  border:1px solid color-mix(in srgb,var(--tql-accent) 24%,transparent);
+  background:var(--control-tint);
+  text-align:start;padding:11px var(--tql-pad);
+  color:var(--tql-accent);cursor:pointer;
+}
+.tql-draft span {margin-inline-start:auto;white-space:nowrap}
+.tql-draft small {white-space:nowrap}
+@container task-library (max-width:760px) {
+  .tql-box,.tql-draft {--tql-pad:13px}
+  .tql-targets small {display:none}
+  .tql-grid {grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) 112px;gap:8px}
+  .tql-icon {width:30px;height:32px}
+  .tql-info {gap:8px}
+}
+@container task-library (max-width:610px) {
+  .tql-count,.tql-columns,.tql-draft small {display:none}
+  .tql-search {flex-basis:120px}
+  .tql-targets {max-width:49%}
+  .tql-row {grid-template-columns:minmax(0,1fr) auto;gap:12px 6px}
+  .tql-row-actions {grid-area:1/2}
+  .tql-outcome {justify-content:flex-end}
+  .tql-target {font-size:12px}
+}
+@container task-library (max-width:400px) {
+  .tql-info .tql-icon {display:none}
+  .tql-targets,.tql-search {flex-basis:100%;max-width:100%}
+  .tql-targets summary.wb-btn {width:100%;justify-content:flex-start}
+  .tql-targets summary>svg:last-child {margin-inline-start:auto}
+  .tql-targets small {display:inline}
+  .tql-row-actions {--control-padding:7px}
+}

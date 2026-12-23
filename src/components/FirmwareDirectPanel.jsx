@@ -47,6 +47,9 @@ const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 1
 function writeDetail(job) {
   const partPercent = validPercent(job.partPercent);
   if (Number.isInteger(job.part) && Number.isInteger(job.total) && job.part > 0 && job.part <= job.total) {
+    if (job.phase === 'failed' && partPercent !== undefined) {
+      return tr('上次写入：分区 {0}/{1} · {2}%', { 0: job.part, 1: job.total, 2: partPercent });
+    }
     return partPercent === undefined ? tr('当前分区 {0}/{1}', { 0: job.part, 1: job.total })
       : tr('当前分区 {0}/{1} · {2}%', { 0: job.part, 1: job.total, 2: partPercent });
   }
@@ -120,6 +123,7 @@ export default function FirmwareDirectPanel({ active = true, direct, platform, t
   const preparationLabel = quickPackage && platform === 'mtk' && preparation === 'checking-environment' ? phaseLabels.preparing
     : Object.hasOwn(preparationLabels, preparation) ? preparationLabels[preparation] : null;
   const writing = job?.phase === 'writing';
+  const failedMtk = platform === 'mtk' && job?.phase === 'failed' && ['formatting', 'writing', 'finalizing'].includes(job.progressStage);
   const formatting = writing && job.progressStage === 'formatting';
   const verifying = job?.phase === 'verifying';
   const writeSucceeded = job?.phase === 'written' && !job.code;
@@ -319,9 +323,13 @@ export default function FirmwareDirectPanel({ active = true, direct, platform, t
         <p className={`text-xs ${accent}`}>{formatting ? tr('格式化期间请保持 USB 连接和供电。') : writing ? tr('写入期间请保持 USB 连接和供电。')
           : keepSameDevice()}</p>
       </>}
+      {failedMtk && validPercent(job.partPercent) !== undefined &&
+        <p className={`text-xs tabular-nums ${theme.textMuted}`}>{writeDetail(job)}</p>}
       {job.code && !(quickReview && sessionReviewExpired(job.code)) && job.code !== 'flash-platform-mismatch' && (job.phase !== 'cancelled' || job.code === 'flash-wait-expired') &&
         <p role={firmwareCheckFailed(job.code) ? 'alert' : undefined}
           className={`break-words text-xs leading-5 ${job.phase === 'failed' ? accent : theme.textMuted}`}>{errorText(job.code)}</p>}
+      {failedMtk && job.mode === 'format-all-download' &&
+        <p className={`text-xs leading-5 ${accent}`}>{tr('上次操作可能已清空设备存储。请先核对刷机模式，不要重复格式化。')}</p>}
       {mismatchActions}
     </div>}
     {mismatch ? <p role="alert" className={`flex items-start gap-2 rounded-md bg-amber-500/10 px-2.5 py-2 text-xs leading-5 ${accent}`}>

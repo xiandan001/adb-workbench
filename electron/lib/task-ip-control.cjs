@@ -1,7 +1,7 @@
 const { compileQuery } = require('./task-rs232.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { tr } = require('./localization.cjs');
-const { stressPlan } = require('./task-stress-loop.cjs');
+const { stressPlan, protocolAttempts } = require('./task-stress-loop.cjs');
 
 const ipStep = step => step?.type === 'ipControlQuery';
 const protocolOnly = steps => steps.some(s => ipStep(s) || s.type === 'rs232Query') &&
@@ -15,12 +15,16 @@ function validateIpPlan(script) {
   const steps = Array.isArray(script?.steps) ? script.steps : [];
   const queries = steps.filter(ipStep);
   if (!queries.length) return [];
+  require('./task-loop-model.mjs').validateStepLoops(steps);
   const plan = stressPlan(script);
   if (!plan) throw error('TASK_IP_LIMIT', tr('请核对压测轮数、最长时长和轮次间隔。'));
+  const positions = new Map();
+  steps.forEach((step, index) => positions.set(step.id, positions.has(step.id) ? -1 : index));
   return queries.map(step => {
     const cmd = compileQuery(step.ipCommandId);
-    if (!cmd || typeof step.id !== 'string' || !step.id || steps.filter(s => s.id === step.id).length !== 1) throw invalid();
-    return { ...cmd, stepId: step.id, attempts: plan.attempts };
+    const index = positions.get(step.id);
+    if (!cmd || typeof step.id !== 'string' || !step.id || index === -1) throw invalid();
+    return { ...cmd, stepId: step.id, attempts: protocolAttempts(step, plan, index) };
   });
 }
 function checkIpTarget(target, commands) {

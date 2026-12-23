@@ -1,0 +1,60 @@
+.wf-editor .wf-capture-open {
+  width:100%;
+  color:var(--control-accent);
+  background:var(--control-tint);
+  border-color:color-mix(in srgb,var(--control-accent) 30%,transparent);
+}
+.wf-capture {
+  margin:auto;
+  width:min(1080px,94vw);
+  height:min(790px,90dvh);
+  background:var(--wf-panel);
+  color:var(--control-text);
+  padding:0;
+  border:1px solid var(--wf-line);
+  border-radius:16px;
+  box-shadow:0 24px 80px #0004;
+}
+.wf-capture[open] {display:flex;flex-direction:column}
+.wf-capture::backdrop {background:#0008}
+.wf-capture header,.wf-capture footer {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  padding:14px 18px;
+  font-size:13px;
+}
+.wf-capture header>div,.wf-capture footer>div {flex:1 1 165px}
+.wf-capture header strong {display:flex;align-items:center;gap:8px;font-size:15px}
+.wf-capture header strong svg {color:var(--control-accent);flex:none}
+.wf-capture header p {color:var(--wf-muted);margin-top:4px}
+.wf-capture header .wf-capture-device {flex:0 1 min(250px,42vw)}
+.wf-capture footer {min-height:74px}
+.wf-capture footer .wb-btn {flex:none}
+.wf-capture-error {color:var(--control-danger);margin-bottom:4px}
+.wf-capture-surface,.wf-capture-empty {
+  display:grid;
+  place-items:center;
+  flex:1;
+  min-height:0;
+  background:var(--control-field);
+  color:var(--wf-muted);
+  font-size:14px;
+}
+.wf-capture-surface {
+  container-type:size;
+  background:#141517;
+  color:#cbd1d9;
+  overflow:hidden;
+}
+.wf-gesture-screen {
+  position:relative;
+  height:min(100cqh,calc(100cqw / var(--gesture-aspect)));
+  aspect-ratio:var(--gesture-aspect);
+  cursor:crosshair;
+  touch-action:none;
+  user-select:none;
+}
+.wf-gesture-screen[aria-busy=true] {cursor:wait}
+.wf-gesture-screen img {pointer-events:none}

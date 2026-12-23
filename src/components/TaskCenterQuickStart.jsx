@@ -1,11 +1,26 @@
 import { createElement, memo, useEffect, useRef, useState } from 'react';
-import { ArrowRight, ChevronDown, ClipboardList, FilePlus, FilePenLine, Layers3, Pencil, Play, Plus, Search, Smartphone, Upload, X } from 'lucide-react';
+import { ArrowRight, Cable, ChevronDown, FilePenLine, Layers3, Pencil, Play, Plus, Search, Smartphone, Upload, Workflow, X } from 'lucide-react';
 import { tr, useLocale } from '../shared/i18n';
 import { isDarkTheme } from '../shared/theme';
-import { getTaskStatusLabel, targetNames } from '../shared/taskCenterWorkspace';
+import { getTaskStatusLabel } from '../shared/taskCenterWorkspace';
+import { protocolTargetLabel } from '../shared/taskQuickRun.js';
+import './TaskCenterQuickStart.css';
+
+// Presentation only: keep all distinct target IDs for selection, readiness and run checks.
+function targetSummary(ids, devices) {
+  const names = new Map(devices.map(device => [device.id, device.model || device.name || device.id]));
+  const groups = new Map(), lines = [];
+  for (const id of new Set(ids)) {
+    const name = names.get(id) || id;
+    groups.set(name, (groups.get(name) || 0) + 1);
+    lines.push(name === id ? id : name + ' · ' + id);
+  }
+  const label = [...groups].map(([name,count]) => count > 1 ? name + ' × ' + count : name).join(' · ');
+  return { label: label || tr('未指定'), title: lines.join('\n') || tr('未指定') };
+}
 
 export default function TaskCenterQuickStart({
-  theme, navigation, targetPicker, scripts, readiness, devices, targetIds, history, draft, templates,
+  theme, navigation, queue, queuePanel, targetPicker, scripts, readiness, devices, targetIds, history, draft, templates,
   onRecord, recordingGuide, onImport, onPreparedDraft, onCreate, onTemplate, onOpenScript, onRunScript, onResume, running
 }) {
   const locale = useLocale();
@@ -13,21 +28,21 @@ export default function TaskCenterQuickStart({
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const newMenuRef = useRef(null);
   const dark = isDarkTheme(theme);
-  const panel = dark ? 'border-[#3E4145] bg-[#202124]' : 'border-slate-200 bg-white';
-  const divider = dark ? 'border-[#3E4145]' : 'border-slate-200';
-  const secondary = theme.button.secondary;
+  const targetsRef = useRef(null);
+  const searchRef = useRef(null);
   const search = query.trim().toLocaleLowerCase();
-  const targets = targetNames(targetIds, devices);
+  const targets = targetSummary(targetIds, devices);
   const rows = scripts.filter(script => !search || [scriptLabel(script), script.description].some(value => String(value || '').toLocaleLowerCase().includes(search)));
   const latestById = new Map();
   for (const run of history) if (run.scriptId && !latestById.has(run.scriptId)) latestById.set(run.scriptId, run);
 
   useEffect(() => {
     const close = event => {
-      const menu = newMenuRef.current;
-      if (menu?.open && ((event.type === 'pointerdown' && !menu.contains(event.target)) || event.key === 'Escape')) {
-        menu.open = false;
-        if (event.key === 'Escape') menu.querySelector('summary')?.focus();
+      for (const menu of [newMenuRef.current, targetsRef.current]) {
+        if (menu?.open && ((event.type === 'pointerdown' && !menu.contains(event.target)) || event.key === 'Escape')) {
+          menu.open = false;
+          if (event.key === 'Escape') menu.querySelector('summary')?.focus();
+        }
       }
     };
     document.addEventListener('pointerdown', close);
@@ -43,74 +58,110 @@ export default function TaskCenterQuickStart({
     [Layers3, tr('从模板新建'), () => setTemplatesOpen(open => !open)],
     [Upload, tr('导入脚本'), onImport],
     [FilePenLine, tr('载入最近的 Agent 草案'), onPreparedDraft],
-    [FilePlus, tr('空白任务'), onCreate]
   ];
-  return <div className="@container space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
+  return <div className="tql" data-task-library="" data-dark={dark}>
+    <div className="tql-bar">
       {navigation}
-      <div className="wb-actions ml-auto">
-        {recordingGuide && <button type="button" data-task-center-guide="recording-entry" onClick={onRecord} className={secondary}><Smartphone size={16} />{tr('录制操作')}</button>}
-        <details ref={newMenuRef} className="relative">
-          <summary className={`list-none [&::-webkit-details-marker]:hidden ${theme.button.primary}`}><Plus size={16} />{tr('新建任务')}<ChevronDown size={13} /></summary>
-          <div className={`absolute right-0 top-full z-20 mt-2 min-w-48 rounded-xl border p-1.5 shadow-xl ${panel}`}>
-            {newActions.map(([Icon, label, action]) => <button key={label} type="button" onClick={() => { newMenuRef.current.open = false; action(); }} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2.5 text-left text-sm hover:bg-slate-500/10">{createElement(Icon, { size: 16, className: theme.textMuted })}{label}</button>)}
-          </div>
-        </details>
+      <div className="wb-actions tql-actions">
+        {queue}
+        {recordingGuide && <button type="button" data-task-center-guide="recording-entry" onClick={onRecord} className="wb-btn">
+          <Smartphone/>{tr('录制操作')}
+        </button>}
+        <div className="tql-create">
+          <button type="button" className="wb-btn wb-primary" onClick={onCreate}><Plus/>{tr('新建任务')}</button>
+          <details ref={newMenuRef}>
+            <summary className="wb-icon-btn wb-primary" title={tr('更多操作')} aria-label={tr('更多操作')}><ChevronDown/></summary>
+            <div className="tql-pop tql-choices">
+              {newActions.map(([Icon, label, action]) => <button key={label} type="button" onClick={() => {
+                newMenuRef.current.open = false; action();
+              }}>{createElement(Icon, {size:16})}{label}</button>)}
+            </div>
+          </details>
+        </div>
       </div>
     </div>
-    {templatesOpen && <section className={`rounded-xl border p-4 ${panel}`}>
-      <div className="mb-3 flex items-center justify-between gap-3"><h3 className="font-semibold">{tr('选择场景')}</h3><button type="button" className="wb-btn wb-icon-btn wb-ghost" onClick={() => setTemplatesOpen(false)} aria-label={tr('关闭')}><X size={14} /></button></div>
-      <div className="grid gap-2 @min-[36rem]:grid-cols-2 @min-[66rem]:grid-cols-3">
-        {templates.map(({ id, icon: Icon, title, description }) => <button type="button" className={`flex items-start gap-3 rounded-lg border p-3 text-left hover:bg-slate-500/10 ${divider}`} key={id} onClick={() => onTemplate(id)}>
-          {createElement(Icon, { size: 17, className: 'mt-0.5 shrink-0 text-emerald-500' })}<span className="min-w-0"><span className="block text-sm font-medium">{title}</span><span className={`mt-1 block text-xs leading-5 ${theme.textMuted}`}>{description}</span></span>
+    {queuePanel}
+    {templatesOpen && <section className="tql-box tql-templates">
+      <div className="tql-bar">
+        <h3>{tr('选择场景')}</h3>
+        <button type="button" className="wb-icon-btn wb-compact wb-ghost" onClick={() => setTemplatesOpen(false)} aria-label={tr('关闭')}><X/></button>
+      </div>
+      <div className="tql-tile-grid">
+        {templates.map(({ id, icon: Icon, title, description }) => <button type="button" key={id} onClick={() => onTemplate(id)}>
+          {createElement(Icon, { size: 17 })}<span><strong>{title}</strong><small>{description}</small></span>
         </button>)}
       </div>
     </section>}
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="relative w-full sm:max-w-72">
-        <Search size={16} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${theme.textMuted}`} />
-        <input value={query} maxLength={200} onChange={event => setQuery(event.target.value)} aria-label={tr('搜索任务名称')} placeholder={tr('搜索任务名称')} className={`w-full pl-9 pr-9 ${theme.input}`} />
-        {query && <button type="button" onClick={() => setQuery('')} className={`absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 hover:bg-slate-500/10 ${theme.textMuted}`} aria-label={tr('清空搜索')}><X size={14} /></button>}
+    {draft && <button type="button" className="tql-draft" onClick={onResume}>
+      <FilePenLine size={16}/><strong>{tr('未保存草稿：{0}', { 0: draft.name })}</strong>
+      <small>{tr('{0} 个步骤', { 0: draft.steps?.length || 0 })}</small>
+      <span>{tr('继续编辑')}</span><ArrowRight size={15}/>
+    </button>}
+    <section className="tql-box" aria-label={tr('任务库')}>
+      <div className="tql-filters">
+        <div className="wb-input-group tql-search">
+          <Search/>
+          <input ref={searchRef} value={query} maxLength={200} onChange={event => setQuery(event.target.value)}
+            aria-label={tr('搜索任务名称')} placeholder={tr('搜索任务名称')}
+            onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) setQuery(''); }}/>
+          {query && <button type="button" onClick={() => { setQuery(''); searchRef.current.focus(); }}
+            className="wb-icon-btn wb-ghost wb-compact" aria-label={tr('清空搜索')}><X/></button>}
+        </div>
+        <span className="tql-count">{tr('共 {0} 个任务', { 0: rows.length })}</span>
+        <details className="tql-targets" ref={targetsRef}>
+          <summary className="wb-btn" data-task-library-target="" title={targets.title}>
+            <Smartphone/><small>{tr('运行目标')}</small><span>{targets.label}</span><ChevronDown/>
+          </summary>
+          <div className="tql-pop tql-target-body">{targetPicker}</div>
+        </details>
       </div>
-      {targetPicker}
-    </div>
-    <div className={`overflow-hidden rounded-xl border ${panel}`}>
-      <div className={`hidden grid-cols-[minmax(0,2fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_auto] gap-4 border-b px-4 py-3 text-xs @min-[46rem]:grid ${divider} ${theme.textMuted}`}>
-        <span>{tr('任务')}</span><span>{tr('运行目标')}</span><span>{tr('最近结果')}</span><span>{tr('操作')}</span>
-      </div>
-      {rows.length ? <ul className="divide-y divide-current/10">
-        {rows.map(script => <ScriptRow key={script.id} script={script} readiness={readiness.get(script.id)}
-          last={latestById.get(script.id)} targets={targets} locale={locale} theme={theme} secondary={secondary}
-          running={running} onRunScript={onRunScript} onOpenScript={onOpenScript} />)}
-      </ul> : <p className={`p-8 text-center text-sm ${theme.textMuted}`}>{search ? tr('没有符合条件的任务') : tr('暂无已保存测试')}</p>}
-      <div className={`flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs ${divider} ${theme.textMuted}`}><span>{tr('共 {0} 个任务', { 0: rows.length })}</span><span>{tr('点击任务名称可查看或编辑步骤')}</span></div>
-    </div>
-    {draft && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3">
-      <div className="flex min-w-0 items-center gap-2.5 text-sm"><FilePenLine size={16} className="shrink-0 text-emerald-500" /><span className="min-w-0 truncate">{tr('未保存草稿：{0}', { 0: draft.name })}</span><span className={`shrink-0 text-xs ${theme.textMuted}`}>{tr('{0} 个步骤', { 0: draft.steps?.length || 0 })}</span></div>
-      <button type="button" onClick={onResume} className="flex items-center gap-1.5 text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400">{tr('继续编辑')}<ArrowRight size={14} /></button>
-    </div>}
+      {rows.length ? <>
+        <div className="tql-columns tql-grid">
+          <span>{tr('任务')}</span><span>{tr('运行目标')}</span><span>{tr('最近结果')}</span><span>{tr('操作')}</span>
+        </div>
+        <ul>
+          {rows.map(script => <ScriptRow key={script.id} script={script} readiness={readiness.get(script.id)}
+            last={latestById.get(script.id)} targetLabel={targets.label} targetTitle={targets.title} locale={locale}
+            running={running} onRunScript={onRunScript} onOpenScript={onOpenScript} />)}
+        </ul>
+      </> : <p className="tql-empty">{search ? tr('没有符合条件的任务') : tr('暂无已保存测试')}</p>}
+    </section>
   </div>;
 }
 
-const ScriptRow = memo(function ScriptRow({ script, readiness, last, targets, locale, theme, secondary, running, onRunScript, onOpenScript }) {
+const ScriptRow = memo(function ScriptRow({ script, readiness, last, targetLabel, targetTitle, locale, running, onRunScript, onOpenScript }) {
   const { ready, issue } = readiness;
   const lastDate = last && formatDate(last.endedAt || last.createdAt, locale);
-  const ScriptIcon = script.mode === 'stress' ? Layers3 : ClipboardList;
-  return <li className="grid items-center gap-3 px-4 py-3.5 @min-[28rem]:grid-cols-[minmax(0,1fr)_minmax(0,0.6fr)] @min-[46rem]:grid-cols-[minmax(0,2fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_auto] @min-[46rem]:gap-4">
-    <div className="flex min-w-0 items-center gap-3">
-      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-emerald-500/10 text-emerald-500"><ScriptIcon size={18} /></span>
-      <div className="min-w-0">
-        <button type="button" onClick={() => onOpenScript(script)} className="max-w-full truncate text-left text-sm font-semibold hover:text-emerald-500" title={scriptLabel(script)}>{scriptLabel(script)}</button>
-        <p className={`truncate text-xs ${theme.textMuted}`}>{tr('{0} 个步骤', { 0: script.steps?.length || 0 })}{issue?.name && ` · ${issue.label}`}</p>
+  const protocol = protocolTargetLabel(script);
+  const stress = script.mode === 'stress';
+  const label = scriptLabel(script);
+  return <li className="tql-row tql-grid">
+    <div className="tql-info">
+      <span className="tql-icon" data-stress={stress}>{stress ? <Layers3 size={18}/> : <Workflow size={18}/>}</span>
+      <div>
+        <button type="button" className="tql-name" onClick={() => onOpenScript(script)}
+          title={label+' · '+tr('点击任务名称可查看或编辑步骤')}>{label}</button>
+        <small title={issue?.label || script.description}>
+          {stress ? tr('自动化压测') : tr('普通回放')} · {tr('{0} 个步骤', { 0: script.steps?.length || 0 })}
+          {issue?.name && ' · '+issue.label}
+        </small>
       </div>
     </div>
-    <p className={`min-w-0 truncate text-sm ${theme.textMuted}`} title={targets}>{targets}</p>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-      <span className={`whitespace-nowrap rounded-md px-2 py-1 ${last?.status === 'success' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : last?.status === 'failed' ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300' : `bg-slate-500/10 ${theme.textMuted}`}`}>{last ? getTaskStatusLabel(last.status) : tr('未执行')}</span>
-      {last && lastDate && <span className={theme.textMuted}>{lastDate}</span>}
+    <div className="tql-target" title={protocol || targetTitle}>
+      {protocol ? <Cable size={15}/> : <Smartphone size={15}/>}<span>{protocol || targetLabel}</span>
     </div>
-    <div className="flex items-center gap-1.5 @min-[28rem]:justify-self-end">
-      {ready ? <button type="button" disabled={running} className={`${secondary} disabled:opacity-50`} onClick={() => onRunScript(script)}><Play size={14} />{tr('运行')}</button> : <button type="button" className={secondary} onClick={() => onOpenScript(script, issue)} title={issue?.label}><Pencil size={14} />{tr('去配置')}</button>}
+    <div className="tql-outcome">
+      <span data-status={last?.status}>{last ? getTaskStatusLabel(last.status) : tr('未执行')}</span>
+      {lastDate && <small>{lastDate}</small>}
+    </div>
+    <div className="tql-row-actions">
+      <button type="button" className="tql-edit wb-icon-btn wb-ghost" onClick={() => onOpenScript(script)}
+        title={tr('编辑步骤')} aria-label={tr('编辑')+' · '+label}><Pencil/></button>
+      {ready ? <button type="button" disabled={running} className="tql-run wb-btn" onClick={() => onRunScript(script)}>
+        <Play/>{tr('运行')}
+      </button> : <button type="button" className="wb-btn" onClick={() => onOpenScript(script, issue)} title={issue?.label}>
+        {tr('去配置')}
+      </button>}
     </div>
   </li>;
 });

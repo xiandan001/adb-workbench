@@ -600,3 +600,107 @@ test('the single vendor button selects tools only when needed and never opens af
   assert.equal(calls.at(-1), 'pick');
   ui.unmount();
 });
+
+test('clearing expired files invalidates both cached platforms without restoring another choice', async () => {
+  const restored = [], cleared = [];
+  const ui = mount({
+    firmwareRestoreFile: async type => {
+      restored.push(type);
+      return { ok:false, fileName:type+'.img', recentId:type, code:'file-unavailable' };
+    },
+    firmwareClearInvalid: async ids => { cleared.push([...ids]); return { ok:true, removed:ids }; },
+  });
+  await flush();
+  ui.view().changePlatform('mtk');
+  ui.view();
+  await flush();
+  assert.equal(ui.view().file.recentId, 'mtk');
+  await ui.view().act('clear', ['rk']);
+  assert.equal(ui.view().file.recentId, 'mtk');
+  await ui.view().act('clear');
+  assert.equal(ui.view().file, null);
+  ui.view().changePlatform('rk');
+  assert.equal(ui.view().file, null);
+  ui.active(false); ui.view(); ui.active(true); ui.view();
+  await flush();
+  assert.deepEqual(restored, ['rk', 'mtk']);
+  assert.deepEqual(cleared, [['rk'], ['mtk']]);
+  ui.unmount();
+});
+
+test('failed cleanup keeps the warning retryable; transient picker errors can be dismissed locally', async () => {
+  const ui = mount({
+    firmwareChooseFile: async () => ({ok:false,code:'unsupported-format',fileName:'bad.xml'}),
+    firmwareRestoreFile: async () => ({ok:false,fileName:'old.img',recentId:'old'}),
+    firmwareClearInvalid: async () => ({ok:false}),
+  });
+  await flush();
+  await ui.view().act('clear');
+  assert.equal(ui.view().file.fileName,'old.img');
+  assert.match(ui.view().error,/清除失败/);
+  await ui.view().act('file');
+  assert.equal(ui.view().file.fileName,'bad.xml');
+  await ui.view().act('clear');
+  assert.equal(ui.view().file,null);
+  assert.equal(ui.view().error,'');
+  ui.unmount();
+});
+
+test('clearing a usable package detaches only its own receipt and ignores late validation', async () => {
+  const checks = Promise.withResolvers(), calls = [];
+  let fail=false;
+  const ui=mount({
+    firmwareRestoreFile:async type=>({ok:true,fileName:type+'.img',recentId:type,firmwareId:type+'-receipt'}),
+    firmwareDirectValidateFile:()=>checks.promise,
+    firmwareClearRecent:async (id, receipt)=>{
+      calls.push([id,receipt]);
+      return fail?{ok:false}:{ok:true,removed:[id]};
+    },
+    firmwareClearInvalid:()=>assert.fail('a valid selection is not a stale-file batch'),
+  });
+  await flush();
+  ui.view().changePlatform('mtk');
+  ui.view();
+  await flush();
+  await ui.view().act('clear','backup');
+  assert.equal(ui.view().file.firmwareId,'mtk-receipt');
+  await ui.view().act('clear','rk');
+  assert.equal(ui.view().file.firmwareId,'mtk-receipt');
+  fail=true;
+  await ui.view().act('clear');
+  assert.match(ui.view().error,/清除失败/);
+  assert.equal(ui.view().file.firmwareId,'mtk-receipt');
+  fail=false;
+  await ui.view().act('clear');
+  checks.resolve({ok:true,modes:['upgrade']});
+  await flush();
+  assert.equal(ui.view().file,null);
+  ui.view().changePlatform('rk');
+  assert.equal(ui.view().file,null);
+  assert.deepEqual(calls,[['backup',undefined],['rk','rk-receipt'],['mtk','mtk-receipt'],['mtk','mtk-receipt']]);
+  ui.unmount();
+});
+
+test('clearing the recent list once leaves the active file selected, including on retry', async () => {
+  let calls = 0;
+  const pending = Promise.withResolvers();
+  const ui = mount({
+    firmwareRestoreFile:async()=>({ok:true,fileName:'valid.img',recentId:'one',firmwareId:'active'}),
+    firmwareClearAllRecent:async()=>++calls === 1 ? pending.promise : {ok:true},
+    firmwareClearRecent:()=>assert.fail('must not clear the active receipt'),
+  });
+  await flush();
+  const clear = () => ui.view().act('clear',undefined,{allRecent:true});
+  const current = ui.view().file;
+  const first = clear();
+  await clear();
+  assert.equal(calls,1);
+  pending.resolve({ok:false});
+  assert.equal(await first,false);
+  assert.match(ui.view().error,/清除失败/);
+  assert.equal(ui.view().file,current);
+  assert.equal(await clear(),true);
+  assert.equal(ui.view().error,'');
+  assert.equal(ui.view().file,current);
+  ui.unmount();
+});

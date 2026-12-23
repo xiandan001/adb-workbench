@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import traverseModule from '@babel/traverse';
 import catalog from '../electron/locales/en-tools.json' with { type: 'json' };
-import workspaceCatalog from '../electron/locales/en-workspace.json' with { type: 'json' };
+import englishDomains from '../src/locales/en-catalog.js';
 import fields from '../electron/assets/ai-cli-config-fields.json' with { type: 'json' };
 import { tr, setLanguage } from '../src/shared/i18n.js';
 import { providerDraft, providerInput, quotaMetricText } from '../src/components/ai-tools/aiToolsModel.js';
@@ -21,6 +21,7 @@ const source = file => readFileSync(new URL(file, root), 'utf8');
 const placeholders = text => [...text.matchAll(/\{(\d+)\}/g)].map(match => match[1]).sort();
 
 test('every tools and SSH literal translation has an English entry with identical interpolation slots', () => {
+  const translations = new Map(englishDomains.flatMap(domain => Object.entries(domain)));
   let count = 0;
   for (const directory of ['src/components/ai-tools/', 'src/components/ssh/']) {
     for (const file of readdirSync(new URL(directory, root)).filter(name => /\.(?:js|jsx)$/.test(name))) {
@@ -31,9 +32,7 @@ test('every tools and SSH literal translation has an English entry with identica
           const node = path.node;
           if (node.callee.name !== 'tr' || node.arguments[0]?.type !== 'StringLiteral') return;
           const key = node.arguments[0].value;
-          // Shared workspace actions (the module switch, SSH restore) are
-          // resolved before the tools catalog, just as in the desktop app.
-          const translation = workspaceCatalog[key] ?? catalog[key];
+          const translation = translations.get(key);
           assert.equal(typeof translation, 'string', `${file}: ${key}`);
           assert.deepEqual(placeholders(translation), placeholders(key), key);
           assert.equal(/[\u3400-\u9fff]/u.test(translation), false, key);

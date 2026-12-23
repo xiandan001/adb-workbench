@@ -58,6 +58,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
   const [automatic, setAutomatic] = useState(true);
   const [supportExpanded, updateSupportExpanded] = useState(readSupportExpanded);
   const [states, setStates] = useState({});
+  const [recentRevision, setRecentRevision] = useState(0);
   const [busy, setBusy] = useState('');
   const [confirm, updateConfirm] = useState(false);
   const alive = useRef(false);
@@ -253,6 +254,33 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
     return false;
   }
 
+  async function clearFiles(api, value) {
+    const currentFile = states[platform]?.file;
+    const id = typeof value === 'string' ? value : value == null && currentFile?.ok ? currentFile.recentId : null;
+    const targets = id ? [id] : value ?? (currentFile?.recentId ? [currentFile.recentId] : []);
+    let result = { ok: true, removed: [] };
+    if (id) {
+      const selected = Object.values(states).find(state => state.file?.recentId === id)?.file;
+      result = await api?.firmwareClearRecent?.(id, selected?.firmwareId);
+    } else if (targets.length) {
+      result = await api?.firmwareClearInvalid?.(targets);
+    }
+    if (!alive.current) return;
+    setRecentRevision(value => value + 1);
+    if (!result?.ok) {
+      update(platform, { error: tr('清除失败，请检查文件占用或权限后重试。') });
+      return;
+    }
+    for (const type of ['rk', 'mtk']) {
+      const file = states[type]?.file;
+      const dismissed = !file?.ok && (targets.includes(file?.recentId) || (value == null && type === platform));
+      if (!dismissed && !result.removed.includes(file?.recentId)) continue;
+      recentRequest.current[type] = Symbol();
+      fileChecks.current[type] = null;
+      update(type, { file: null, restoringFile: false, error: '', notice: '', feedbackKind: '' });
+    }
+  }
+
   async function act(kind, value, options) {
     if (operation.current) return;
     operation.current = true;
@@ -262,7 +290,19 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
     if (kind !== 'file') update(type, { feedbackKind: kind, error: '', notice: '' });
     const api = window.electronAPI;
     try {
-      if (kind === 'file') {
+      if (kind === 'clear') {
+        if (options?.allRecent) {
+          const result = await api?.firmwareClearAllRecent?.();
+          if (!alive.current) return false;
+          setRecentRevision(previous => previous + 1);
+          if (!result?.ok) {
+            update(type, { error: actionError('clear') });
+            return false;
+          }
+          return true;
+        }
+        await clearFiles(api, value);
+      } else if (kind === 'file') {
         recentRequest.current[type] = Symbol();
         update(type, { restoringFile: false });
         const recent = options?.recentId;
@@ -329,7 +369,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
   }
 
   return {
-    platform, automatic, changePlatform, busy, confirm, setConfirm, act, supportExpanded, setSupportExpanded,
+    platform, automatic, recentRevision, changePlatform, busy, confirm, setConfirm, act, supportExpanded, setSupportExpanded,
     refresh: async () => {
       if (operation.current) return;
       await refresh(platform, true);
@@ -341,6 +381,7 @@ export function useFirmwareWorkspace({ active, entryDevice }) {
 
 function actionError(kind) {
   return {
+    clear: tr('清除失败，请检查文件占用或权限后重试。'),
     install: installError(), copy: tr('复制失败'), 'copy-fingerprint': tr('复制失败'),
     file: tr('固件文件不可访问，请重新选择。'),
     review: tr('本次固件核对失败，请重试。'),

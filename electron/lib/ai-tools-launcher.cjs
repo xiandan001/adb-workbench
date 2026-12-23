@@ -6,6 +6,7 @@ const { createServer } = require('node:net');
 const { randomUUID } = require('node:crypto');
 const { fail } = require('./ai-tools-file-safety.cjs');
 const { buildLaunchScript, buildTerminalScript, buildBootstrapScript, encode } = require('./ai-tools-launcher-script.cjs');
+const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|USERPROFILE|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|COMSPEC|USERNAME|COMPUTERNAME|LANG|LC_ALL)$/i;
 async function findExecutable(command) {
   if (!/^[a-z][a-z0-9-]{0,30}$/.test(command)) return null;
   const folders = String(process.env.PATH || '').split(path.delimiter).filter(folder => path.isAbsolute(folder.replace(/^"|"$/g, ''))).slice(0, 256);
@@ -23,16 +24,20 @@ function createAiToolsLauncher({ platform = process.platform, environment = proc
     const text = value => typeof value === 'string' && value.length <= 8192 && !value.includes('\0');
     if (!text(executable) || !path.win32.isAbsolute(executable) || !text(cwd) || !path.win32.isAbsolute(cwd)
       || !Array.isArray(args) || args.length > 32 || !args.every(text) || !additions || typeof additions !== 'object' || Array.isArray(additions)
-      || Object.entries(additions).some(([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key) || !text(value))) throw fail('AI_TOOLS_LAUNCH_ARGUMENT', tr("终端启动参数无效，未执行命令"));
+      || Object.entries(additions).some(([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key) ||
+        inherited.test(key) || /^(?:NODE_OPTIONS|PSModulePath|__proto__)$/i.test(key) || !text(value))) throw fail('AI_TOOLS_LAUNCH_ARGUMENT', tr("终端启动参数无效，未执行命令"));
     const env = {};
-    for (const [key, value] of Object.entries(environment)) if (/^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|USERPROFILE|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|COMSPEC|USERNAME|COMPUTERNAME|LANG|LC_ALL)$/i.test(key)) env[key] = value;
+    for (const [key, value] of Object.entries(environment)) if (inherited.test(key)) env[key] = value;
     Object.assign(env, additions);
     const terminal = path.win32.join(environment.SystemRoot || environment.SYSTEMROOT || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const host = path.win32.join(environment.SystemRoot || environment.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe');
     const command = path.win32.basename(executable).replace(/\.(?:exe|cmd|bat)$/i, '');
     const title = windowTitle || ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }[command.toLowerCase()] || `${command} · CLI`);
     const nonce = randomId(); const pipeName = `awb-ai-launch-${randomId()}`;
-    const script = buildBootstrapScript({ host, terminal, cwd, keepOpen, terminalScript: buildTerminalScript({ executable, args, cwd, pipeName, nonce, title }) });
+    // The parent cmd inherits the project environment. Never leave that shell
+    // available for unrelated commands after a credential-scoped CLI exits.
+    const script = buildBootstrapScript({ host, terminal, cwd, keepOpen:keepOpen && !Object.keys(additions).length,
+      terminalScript: buildTerminalScript({ executable, args, cwd, pipeName, nonce, title }) });
     return new Promise((resolve, reject) => {
       let settled = false; let granting = false; let child; let terminalPid; let ready; let stdout = ''; const sockets = new Set();
       const failed = () => fail('AI_TOOLS_LAUNCH_FAILED', tr("外部终端未能就绪，请检查 PowerShell、CLI 安装与项目目录；未确认 CLI 启动成功"));

@@ -62,3 +62,27 @@ test('main incident IPC rejects subframes and late cross-device requests without
   assert.equal(fixture.calls.length, 0);
   assert.equal(fixture.children.length, 0);
 });
+
+test('performance samples can show synchronized logs without starting or replacing the log viewer', () => {
+  let reads = 0;
+  const fixture = captureHarness({ './performance-log-buffer.cjs': { performanceLogs: {
+    read(input) {
+      reads++;
+      if (input.deviceId !== 'device-A') return null;
+      const rows = input.timestamp === timestamp ? [row('from monitor', timestamp)] : [];
+      return { ...readLogIncidentContext(input, { entries: rows, deviceId:'device-A' }), captureState:'running' };
+    },
+  } } });
+  const main = fixture.context.getMainWindow();
+  const event = {sender:main.webContents,senderFrame:main.webContents.mainFrame};
+  const handler = fixture.handlers.get('log:incidentContext');
+  assert.equal(handler(fixture.event,request).ok,false);
+  assert.equal(reads,0);
+  fixture.api.setCurrentLogSource('realtime', 'device-B');
+  fixture.api.getLogStore().realtime = [row('B',timestamp,{deviceId:'device-B'})];
+  assert.deepEqual(handler(event,request).rows.map(entry=>entry.raw),['from monitor']);
+  assert.equal(handler(event,{...request,timestamp:timestamp+60000}).captureState,'running');
+  assert.equal(handler(event,{...request,deviceId:'device-B'}).rows[0].raw,'B');
+  assert.equal(fixture.children.length,0);
+  assert.equal(fixture.calls.length,0);
+});

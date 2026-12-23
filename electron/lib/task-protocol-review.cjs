@@ -1,6 +1,7 @@
 // Frozen observations for offline review. Never compile a command or re-evaluate a verdict here.
 const MAX_TRANSACTIONS = 128, MAX_BYTES = 128 * 1024;
 const pending = new WeakMap(), budgets = new WeakMap();
+const localRounds = new WeakMap(), MAX_LOOP_BYTES = 2 * 1024 * 1024;
 const text = (v, n = 256) => typeof v === 'string' ? v.slice(0, n) : null;
 const integer = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
 const hex = v => typeof v === 'string' && /^(?:[0-9a-f]{2})+$/i.test(v) ? v.slice(0, 1024).toUpperCase() : null;
@@ -64,10 +65,26 @@ function append(review, entry) {
   retained.push(entry);
 }
 
+// Keep command parameters and custom loop names out of the identity. One step
+// ID has one fixed ancestry; the round path and attempt identify its occurrence.
+function loopIdentity(value) {
+  const rounds = value?.loopRounds || (Array.isArray(value?.loopPath) && value.loopPath.map(part=>part?.round));
+  if (!Array.isArray(rounds) || !rounds.length) return {};
+  const { MAX_DEPTH, MAX_ROUNDS, MAX_RETRIES } = require('./task-loop-model.mjs');
+  if (rounds.length > MAX_DEPTH || !rounds.every(n=>integer(n) && n <= MAX_ROUNDS) ||
+      !integer(value.attempt) || value.attempt > MAX_RETRIES + 1) return {};
+  return { loopRounds:[...rounds], attempt:value.attempt };
+}
+
+function occurrence(value) {
+  const {loopRounds,attempt}=loopIdentity(value);
+  return loopRounds ? loopRounds.join('.') + ':' + attempt : '';
+}
+
 function copyTransaction(t) {
   if (!t || !['rs232','ip-control'].includes(t.medium) || !['command','readback','action'].includes(t.role) ||
       integer(t.targetIndex) === null || !Number.isSafeInteger(t.round) || t.round < 1 || typeof t.stepId !== 'string') return null;
-  const out = { targetIndex:t.targetIndex, round:t.round, stepId:text(t.stepId), caseIndex:integer(t.caseIndex),
+  const out = { targetIndex:t.targetIndex, round:t.round, stepId:text(t.stepId), ...loopIdentity(t), caseIndex:integer(t.caseIndex),
     role:t.role, medium:t.medium, protocol:['tcl','xbhcmd'].includes(t.protocol) ? t.protocol : null,
     commandId:text(t.commandId,64), title:text(t.title), status:text(t.status,32), caseStatus:text(t.caseStatus,32),
     expected:text(t.expected,1024), actual:text(t.actual,1024), format:text(t.format,32), rule:ruleSnapshot(t.rule),
@@ -96,14 +113,35 @@ function retain(task, run, step, result) {
   const review = task.protocolReview ||= plan(task.script, task.deviceRuns.length);
   const targetIndex = task.deviceRuns.indexOf(run);
   if (targetIndex < 0) return;
-  const rows = result.transactions.map(tx => ({ ...tx, targetIndex, round:step.roundIndex || 1, stepId:step.id,
+  const position = loopIdentity(step);
+  const rows = result.transactions.map(tx => ({ ...tx, targetIndex, round:step.roundIndex || 1, stepId:step.id, ...position,
     caseIndex:tx.caseIndex ?? null, role:tx.role || 'command', medium: step.type === 'ipControlQuery' ? 'ip-control' : 'rs232' }));
-  // A step belongs to exactly one round. Never expose an unbounded transaction array on its public DTO.
-  if (step.roundIndex) pending.set(step, rows);
+  // Loop runs recycle their step preview. Keep each attempt separately up to
+  // a shared byte budget, not one full readback table per retained iteration.
+  if (step.roundIndex && step.attempt) {
+    let batch = localRounds.get(run);
+    if (batch?.round !== step.roundIndex) {
+      batch = { round:step.roundIndex, rows:[], bytes:0, truncated:false };
+      localRounds.set(run,batch);
+    }
+    for (const row of rows) {
+      if (batch.truncated) break;
+      const copied = copyTransaction(row);
+      if (copied) batch.bytes += Buffer.byteLength(JSON.stringify(copied)) + 1;
+      if (!copied || batch.bytes > MAX_LOOP_BYTES) batch.truncated = true;
+      else batch.rows.push(copied);
+    }
+  } else if (step.roundIndex) pending.set(step, rows);
   for (const row of rows) append(review, row);
 }
 
-function takeRound(steps) {
+function takeRound(steps, run, round) {
+  const batch = localRounds.get(run);
+  if (batch && batch.round === round?.index) {
+    localRounds.delete(run);
+    if (batch.truncated) round.transactionTruncation = true;
+    return batch.rows;
+  }
   return steps.flatMap(step => {
     const rows = pending.get(step);
     pending.delete(step);
@@ -125,17 +163,17 @@ function reviewRecord(record) {
   const transactions = copied.transactions;
   const failures = [], seen = new Set();
   let failuresLimited = false;
-  function add(targetIndex,round,stepId,label,status,reason) {
-    const key = JSON.stringify([targetIndex,round,stepId,label]);
+  function add(targetIndex,round,stepId,label,status,reason,step) {
+    const key = JSON.stringify([targetIndex,round,stepId,label,occurrence(step)]);
     if (seen.has(key)) return;
     if (failures.length >= 512) { failuresLimited = true; return; }
-    seen.add(key); failures.push({targetIndex,round,stepId,label,status,reason});
+    seen.add(key); failures.push({targetIndex,round,stepId,label,status,reason,...loopIdentity(step)});
   }
   for (const [index,run] of runs.entries()) {
     for (const step of (run.steps || [])) {
       const round = integer(step.roundIndex) ?? (record.mode === 'stress' ? null : 1);
       if (['failed','cancelled'].includes(step.status)) {
-        add(index,round,text(step.id),text(step.label),step.status,text(step.error,512));
+        add(index,round,text(step.id),text(step.label),step.status,text(step.error,512),step);
       }
       if (!frozen && transactions.length < MAX_TRANSACTIONS && ['ipControlQuery','rs232Query'].includes(step.type)) {
         for (const obs of legacyObservations(step,index,round)) append(copied,obs);
@@ -150,7 +188,7 @@ function reviewRecord(record) {
   for (const f of (Array.isArray(s.failures) ? s.failures : [])) {
     const target = indexFor(f), round = integer(f.round), label = text(f.step);
     if (!f.stepId && failures.some(v=>v.targetIndex === target && v.round === round && v.label === label && v.reason === text(f.error,512))) continue;
-    add(target,round,text(f.stepId),label,'failed',text(f.error,512));
+    add(target,round,text(f.stepId),label,'failed',text(f.error,512),f);
   }
   return { id:record.id, title:text(record.scriptName), mode:record.mode, status:record.status, interrupted:record.interrupted === true, plannedRounds:integer(frozen?.plannedRounds),
     targets, summary:{ totalRounds:integer(s.totalRounds), successRounds:integer(s.successRounds), failedRounds:integer(s.failedRounds),
@@ -181,4 +219,4 @@ function legacyObservations(step,targetIndex,round) {
     caseIndex:null,role:'command',rule:null}];
 }
 
-module.exports = { capture, plan, retain, takeRound, append, copyTransaction, savedReview, reviewRecord };
+module.exports = { capture, plan, retain, takeRound, append, copyTransaction, savedReview, reviewRecord, loopIdentity, occurrence };

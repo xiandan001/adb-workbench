@@ -11,7 +11,7 @@ const tr = (text, values) => text.replace(/\{(\d+)\}/g, (_, key) => values?.[key
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Real sampler, IPC handlers and report formatter. No Electron process, device or disk output.
-async function monitor(vip = false) {
+async function monitor(vip = false, extraMocks = {}) {
   const parentPort = new EventEmitter(), events = new EventEmitter(), handlers = {};
   let now = 1700000000000, timer, requests = 0, refuse = false, timeout = false;
   class Clock extends Date { static now() { return now; } }
@@ -42,6 +42,7 @@ async function monitor(vip = false) {
       return { kill() {} };
     } }
   };
+  Object.assign(mocks, extraMocks);
   function load(name) {
     const context = { module: { exports: {} }, __dirname, require: key => mocks[key] || {}, Date: Clock,
       setTimeout: (fn, ms) => setTimeout(fn, timeout ? 1 : ms), clearTimeout, AbortController,
@@ -54,7 +55,7 @@ async function monitor(vip = false) {
   load('performance-worker');
   const main = load('performance-monitor');
   main.module.exports.register({ handle: (key, fn) => { handlers[key] = fn; } });
-  const call = async (name, args) => structuredClone(await handlers['perf:' + name]({}, { deviceId, ...args }));
+  const call = async (name, args, event = {}) => structuredClone(await handlers['perf:' + name](event, { deviceId, ...args }));
   assert.equal((await call('start', { intervalMs: 5000 })).ok, true);
   await settle();
   return {
@@ -105,6 +106,49 @@ async function dashboard(t, fixture) {
   })));
   return view;
 }
+
+test('dashboard capture follows the sampler lifecycle and cannot leak into history or exports', async () => {
+  const viewer = require('./helpers/log-capture-harness.cjs');
+  const { createPerformanceLogBuffer } = require('../electron/lib/performance-log-buffer.cjs');
+  const ref = { id:deviceId, status:'device', generation:4, transportId:'3', serverSession:'s' };
+  let tail, opened=0, stopped=0;
+  const logs = createPerformanceLogBuffer({now:()=>f.Clock.now(),open:(_,hooks,target)=>{
+    assert.equal(target,ref);
+    opened++; tail=hooks;
+    return {stop(){stopped++;}};
+  }});
+  const capture = viewer({'./performance-log-buffer.cjs':{performanceLogs:logs}});
+  const sender = capture.context.getMainWindow().webContents;
+  const event = {sender,senderFrame:sender.mainFrame};
+  const f = await monitor(false, {
+    './performance-log-buffer.cjs': {performanceLogs:logs},
+    './app-context.cjs': capture.context,
+    './device-registry.cjs': {resolveDeviceRef(id,{deviceRef}){
+      if(id!==deviceId || deviceRef?.generation!==ref.generation)throw Error('stale');
+      return ref;
+    }},
+  });
+  const args = {intervalMs:5000, includeLogs:true, logBinding:ref};
+  await f.call('start',args,{sender,senderFrame:{}});
+  await f.call('start',{...args,logBinding:{...ref,generation:1}},event);
+  assert.equal(opened,0);
+  assert.equal((await f.call('start',args,event)).includeLogs,true);
+  await f.tick();
+  tail.onLog({text:'12-22 15:02:01.000  111  222 W Choreographer: marker-for-incident'});
+  const state = await f.call('state');
+  assert.equal(state.monitor.includeLogs,true);
+  const query = () => capture.handlers.get('log:incidentContext')(event,{deviceId,timestamp:state.history.at(-1).timestamp});
+  assert.match(query().rows[0].raw,/marker-for-incident/);
+  assert.doesNotMatch(JSON.stringify(state)+f.report(state.history),/marker-for-incident/);
+  await f.call('start',{intervalMs:6000,updateInterval:true},event);
+  assert.equal(opened,1);assert.equal(stopped,0);
+  await f.call('stop',{},event);
+  assert.equal(stopped,1);
+  assert.equal(query().captureState,'stopped');
+  assert.equal(query().rows.length,1);
+  await f.call('start',{...args,includeLogs:false},event);
+  assert.equal(opened,1);
+});
 
 test('cached manual samples do not duplicate history or threshold alerts', async () => {
   const f = await monitor();

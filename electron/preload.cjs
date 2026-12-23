@@ -188,6 +188,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.off('app-message-dialog:event', listener);
   },
   aiToolsRequest: args => ipcRenderer.invoke('ai-tools:request', args),
+  aiProjectDrop: file => ipcRenderer.invoke('ai-tools:project-drop', webUtils.getPathForFile(file)),
   sshSnapshot: () => ipcRenderer.invoke('ssh:snapshot'),
   sshSubscribe: args => ipcRenderer.invoke('ssh:subscribe', args),
   sshConnectionStatusSubscribe: args => ipcRenderer.invoke('ssh:connection-status-subscribe', args),
@@ -244,13 +245,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('ssh:changed', listener);
     return () => ipcRenderer.off('ssh:changed', listener);
   },
-  serialListPorts: () => ipcRenderer.invoke('serial:list'),
-  protocolSimulation: args => ipcRenderer.invoke('protocol-simulation:request', args),
-  onProtocolSimulationChanged: callback => {
+  serialChannelRequest: (channelId, action, args) => ipcRenderer.invoke('serial:extra', { channelId, action, args }),
+  ipChannelRequest: (channelId, action, args) => ipcRenderer.invoke('ip-control:extra', { channelId, action, args }),
+  onSerialChannelEvent: callback => {
     const listener = safeListener(callback);
-    ipcRenderer.on('protocol-simulation:changed',listener);
-    return () => ipcRenderer.off('protocol-simulation:changed',listener);
+    ipcRenderer.on('serial:channel-event', listener);
+    return () => ipcRenderer.off('serial:channel-event', listener);
   },
+  serialListPorts: () => ipcRenderer.invoke('serial:list'),
   ipControlConnect: args => ipcRenderer.invoke('ip-control:connect', args),
   ipControlDisconnect: args => ipcRenderer.invoke('ip-control:disconnect', args),
   ipControlSend: args => ipcRenderer.invoke('ip-control:send', args),
@@ -300,6 +302,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   firmwareChooseFile: platform => ipcRenderer.invoke('firmware:chooseFile', platform),
   firmwareRecentFiles: hints => ipcRenderer.invoke('firmware:recentFiles', hints),
   firmwareChooseRecent: id => ipcRenderer.invoke('firmware:chooseRecent', id),
+  firmwareClearAllRecent: () => ipcRenderer.invoke('firmware:clearAllRecent'),
+  firmwareClearInvalid: ids => ipcRenderer.invoke('firmware:clearInvalid', ids),
+  firmwareClearRecent: (id, firmwareId) => ipcRenderer.invoke('firmware:clearRecent', id, firmwareId),
   firmwareHistory: () => ipcRenderer.invoke('firmware:history'),
   firmwareRestoreFile: platform => ipcRenderer.invoke('firmware:restoreFile', platform),
   firmwareInstallDriver: platform => ipcRenderer.invoke('firmware:installDriver', platform),

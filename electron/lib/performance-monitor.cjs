@@ -45,6 +45,7 @@ let currentReportTask = null;
 let lastReportTask = null;
 let thresholdCache = null;
 let traceRuntime, shutdown;
+let incidentLogs;
 let performanceWorker = null;
 let workerRequestSeq = 0;
 const workerRequests = new Map();
@@ -85,6 +86,13 @@ function register(ipcMain, activities) {
       catch (error) { return {ok:false, error:error.message}; }
       if (monitors.get(deviceId)?.running) return {ok:false,error:tr('已有性能采样正在进行。')};
     } else await stopMonitor(deviceId);
+    // Only the main dashboard can request a separate, connection-bound memory tail.
+    let logRef;
+    const main = args?.includeLogs === true && ctx.getMainWindow?.();
+    if (main && !main.isDestroyed() && event?.sender === main.webContents && event.senderFrame && event.senderFrame === main.webContents.mainFrame) {
+      try { logRef = resolveDeviceRef(deviceId, {deviceRef:args.logBinding, requireBinding:true}); }
+      catch { /* Logs are optional; a failed binding must not fall back to a different device. */ }
+    }
     const monitor = {
       deviceId,
       ...performanceTarget(deviceId),
@@ -119,7 +127,14 @@ function register(ipcMain, activities) {
       }
       return { ok: false, error: workerResult.error || tr("性能采样 Worker 启动失败") };
     }
-    return { ok: true, deviceId, intervalMs, vip: isVip };
+    if (logRef && !shutdown && monitors.get(deviceId) === monitor && monitor.running) {
+      try {
+        const ref = resolveDeviceRef(deviceId, {deviceRef:logRef, requireBinding:true});
+        incidentLogs ||= require('./performance-log-buffer.cjs').performanceLogs;
+        monitor.includeLogs = incidentLogs.start(ref);
+      } catch { monitor.includeLogs = false; }
+    }
+    return { ok: true, deviceId, intervalMs, vip: isVip, includeLogs: monitor.includeLogs === true };
   });
 
   ipcMain.handle('perf:stop', async (event, args) => {
@@ -660,6 +675,7 @@ function broadcastUpdate(deviceId, payload) {
 }
 
 function syncDeviceConnections(devices) {
+  incidentLogs?.sync(devices);
   for (const monitor of monitors.values()) {
     if (!isHarmonyDevice(monitor.deviceId)) continue;
     const current = devices.find(device => device.id === monitor.deviceId);
@@ -761,6 +777,7 @@ function handleWorkerFailure(error) {
     monitor.running = false;
     monitor.inFlight = false;
     monitor.sampleError = tr('性能采样 Worker 异常');
+    if (monitor.includeLogs) incidentLogs.stop(monitor.deviceId);
     monitor.activity?.finish('failed');
     broadcastUpdate(monitor.deviceId, { ok: false, running: false, error: monitor.sampleError });
   });
@@ -831,6 +848,7 @@ async function stopMonitor(deviceId, status = 'completed') {
   const running = monitor.running;
   monitor.running = false;
   monitors.delete(deviceId);
+  if (monitor.includeLogs) incidentLogs.stop(deviceId);
   if (running && performanceWorker) await requestWorker('stop', { deviceId, adbPath: getAdbCommand() }, 3000).catch(() => {});
   // 停止监控时清理该设备的 FPS 差值状态，避免下次启动使用过期采样点。
   clearDeviceFpsState(deviceId);
@@ -844,6 +862,7 @@ function publicMonitor(monitor) {
     deviceId: monitor.deviceId,
     intervalMs: monitor.intervalMs,
     includeProcesses: monitor.includeProcesses,
+    includeLogs: monitor.includeLogs === true,
     running: monitor.running === true,
     startedAt: monitor.startedAt || null,
     sampleError: monitor.sampleError || '', lastGoodAt: monitor.lastGoodAt || null,
@@ -856,6 +875,7 @@ function cleanup() {
   if (shutdown) return shutdown;
   const traceDrain = traceRuntime?.cleanup();
   currentReportTask?.aiSummaryController?.abort();
+  incidentLogs?.clear();
   monitors.forEach(monitor => monitor.activity?.finish('cancelled'));
   monitors.clear();
   workerRequests.forEach(pending => {

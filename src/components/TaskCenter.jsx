@@ -25,8 +25,10 @@ import TaskCenterOnboarding from './TaskCenterOnboarding';
 import TaskCenterQuickStart from './TaskCenterQuickStart';
 import TaskSavedRunDialog from './TaskSavedRunDialog';
 import TaskStationQueue from './TaskStationQueue';
-import TaskCenterFlow from './TaskCenterFlow';
+import TaskGestureCapture from './TaskGestureCapture.jsx';
+import TaskWorkflowEditor from './TaskWorkflowEditor.jsx';
 import TaskRs232QueryFields from './TaskRs232QueryFields.jsx';
+import { taskCommandDisplayName } from '../shared/taskRs232Picker.js';
 import TaskIpQueryFields from './TaskIpQueryFields.jsx';
 import TaskSerialConnection from './TaskSerialConnection.jsx';
 import { isSerialOnlyTask, prepareSavedTaskRun } from '../shared/taskQuickRun';
@@ -34,22 +36,21 @@ import { getTaskReadiness, getTaskRequiredFields, prefillTaskApplication, taskAp
 import TaskCenterRecordingWorkspace from './TaskCenterRecordingWorkspace';
 import TaskCenterResultDrawer from './TaskCenterResultDrawer';
 import { taskOutcomeLabel, outcomeStatus } from '../shared/taskOutcomeLabels.js';
+import TaskLoopStatus from './TaskLoopStatus.jsx';
 import TaskStressProgress from './TaskStressProgress';
 import TaskAiTargets from './TaskAiTargets';
 import TaskCenterDraftDialog from './TaskCenterDraftDialog';
 import TaskRunComparisonDialog from './TaskRunComparisonDialog';
-import SelectMenu from './SelectMenu';
+import './TaskRunHistory.css';
 import './WorkbenchTabs.css';
 import {
-  AlertCircle,
-  ArrowLeft,
-  Camera,
+  AlertCircle, ArrowLeftRight, CalendarClock, ChevronRight,
+  Cable, Camera, Network,
   Check,
   CheckCircle2,
   ChevronDown,
   Clock3,
   ClipboardList,
-  Download,
   FolderOpen,
   Gauge,
   HelpCircle,
@@ -57,12 +58,9 @@ import {
   Loader2,
   Maximize2,
   Package,
-  Play,
   Plus,
   RefreshCw,
-  Save,
   Search,
-  Settings2,
   Smartphone,
   Square,
   Terminal,
@@ -221,10 +219,10 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const [configurationFocus, setConfigurationFocus] = useState(null);
   const [selectedRecordingStepId, setSelectedRecordingStepId] = useState('');
   const [supplementalRecording, setSupplementalRecording] = useState(false);
+  const [queueOpen,setQueueOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState('all');
   const defaultTargetChosen = useRef(false);
   const lastDraftView = useRef('');
-  const editorRef = useRef(null);
   const recordingRunInFlightRef = useRef(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingLoaded, setOnboardingLoaded] = useState(false);
@@ -364,14 +362,6 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     if (workspaceView !== 'editor') editReviewOrigin.current = null;
   }, [workspaceView]);
 
-  useLayoutEffect(() => {
-    if (!configurationFocus || workspaceView !== 'editor') return;
-    const target = editorRef.current?.querySelector(`[data-task-config="${configurationFocus.key}"]`);
-    if (target?.tagName === 'SUMMARY') target.parentElement.open = true;
-    target?.scrollIntoView({ block: 'nearest' });
-    target?.focus({ preventScroll: true });
-  }, [configurationFocus, workspaceView]);
-
   useEffect(() => {
     if (loading || draftStorageBlocked) return;
     setDraftStorageError(writeTaskDraft({
@@ -405,6 +395,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     if (!queueRequested || loading || repairing) return;
     const frame = requestAnimationFrame(() => {
       setWorkspaceView('home');
+      setQueueOpen(true);
       setOnboardingOpen(false);
     });
     return () => cancelAnimationFrame(frame);
@@ -613,15 +604,33 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     });
   };
 
+  function locateLoopFailure(task, point) {
+    const script = task.scriptId === draft.id ? draft : scripts.find(row=>row.id===task.scriptId);
+    const index = script?.steps.findIndex(step=>step.id===point.stepId) ?? -1;
+    const path = script?.steps[index]?.loops || [];
+    if (index < 0 || path.length!==point.path.length || path.some((loop,i)=>loop.id!==point.path[i].id)) {
+      showToast?.(tr('任务已变更或删除，请以本次运行记录为准。'));
+      return;
+    }
+    const open = () => {
+      setEditorMode('simple');
+      setWorkspaceView('editor');
+      setConfigurationFocus({key:'edit-step-'+index, failure:point});
+    };
+    setSelectedTaskId('');
+    if (script===draft) open();
+    else selectScript(script,open);
+  }
+
   const createScript = () => {
     replaceDraft(() => {
-      const next = createEmptyScript(taskPlatformForDevice(activeDeviceId || selectedDeviceIds[0]));
+      const next = { ...createEmptyScript(taskPlatformForDevice(activeDeviceId || selectedDeviceIds[0])), steps: [] };
       setSelectedScriptId(next.id);
       setDraft(next);
       setSavedFingerprint(draftFingerprint(next));
       setEditorMode('simple');
       setWorkspaceView('editor');
-      setConfigurationFocus({ key: 'targets' });
+      setConfigurationFocus(null);
     });
   };
 
@@ -814,7 +823,11 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     if(!incomingFile?.requestId||loading||importedDrop.current===incomingFile.requestId)return;
     importedDrop.current=incomingFile.requestId;
     onFileHandled?.(incomingFile.requestId);
-    if(incomingFile.recovery){
+    if(incomingFile.protocolDraft) {
+      const {name, steps} = incomingFile.protocolDraft;
+      openProtocolDraft({...createEmptyScript(), name, continueOnError:false,
+        steps:steps.map(step=>({...createStep(step.type),...step}))});
+    } else if(incomingFile.recovery){
       const original=incomingFile.recovery;
       replaceDraft(()=>{
         const row=scripts.find(script=>script.id===original.id);
@@ -1292,13 +1305,6 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
     }));
   };
 
-  const addStep = (type) => {
-    setDraft(prev => ({
-      ...prev,
-      steps: [...prev.steps, createStep(type, prev.targetPlatform)]
-    }));
-  };
-
   const removeStep = (index) => {
     setDraft(prev => ({
       ...prev,
@@ -1326,15 +1332,15 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   const selectedRecordingStepIndex = draft.steps.findIndex(step => step.id === selectedRecordingStepId);
   const navigation = (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="workbench-tabs" data-dark={isDark} role="group" aria-label={tr('任务中心')}>
+      <div className="workbench-tabs task-lib-tabs" data-dark={isDark} role="group" aria-label={tr('任务中心')}>
         {[['home', tr('任务库'), ClipboardList], ['runs', tr('运行记录'), History]].map(([view, label, Icon]) => (
           <button key={view} type="button" aria-pressed={workspaceView === view} onClick={() => setWorkspaceView(view)}>
             {Icon && <Icon aria-hidden="true" />}<span>{label}{view === 'runs' && activeCount > 0 ? ` · ${activeCount}` : ''}</span>
           </button>
         ))}
       </div>
-      <button type="button" onClick={openOnboarding} className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 py-2 text-sm hover:bg-slate-500/10 ${muted}`}>
-        <HelpCircle size={15} />{tr('新手教程')}
+      <button type="button" onClick={openOnboarding} title={tr('新手教程')} aria-label={tr('新手教程')} className="wb-icon-btn wb-ghost">
+        <HelpCircle size={15} />
       </button>
       {previousScript&&<button type="button" title={previousScript.name} className={`max-w-60 truncate rounded-lg px-3 py-2 text-xs ${t.button.secondary}`}
         onClick={()=>replaceDraft(()=>{
@@ -1346,6 +1352,11 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         })}>{tr('恢复上一版草稿')} · {previousScript.name}</button>}
     </div>
   );
+  const deviceLabels = new Map();
+  for (const device of onlineDevices) {
+    const name=device.model||device.name||device.id;
+    deviceLabels.set(name,(deviceLabels.get(name)||0)+1);
+  }
   const targetPicker = (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1356,7 +1367,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         {onlineDevices.map(device => (
           <button type="button" key={device.id} aria-pressed={selectedDeviceIds.includes(device.id)} onClick={() => { defaultTargetChosen.current = true; toggleDevice(device.id); }}
             className={`inline-flex min-h-9 max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-sm ${selectedDeviceIds.includes(device.id) ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : t.button.secondary}`}>
-            <Smartphone size={14} className="shrink-0" /><span className="truncate" title={device.id}>{device.model || device.name || device.id}</span>
+            <Smartphone size={14} className="shrink-0" /><span className="truncate" title={device.id}>{device.model || device.name || device.id}{deviceLabels.get(device.model || device.name)>1 && <span className="font-mono text-xs"> · {device.id}</span>}</span>
           </button>
         ))}
         {onlineDevices.length > 1 && <button type="button" onClick={() => { defaultTargetChosen.current = true; setSelectedDeviceIds(onlineDevices.map(device => device.id)); }} className={`min-h-9 rounded-lg border px-3 py-2 text-sm ${t.button.secondary}`}>{tr('全选')}</button>}
@@ -1387,25 +1398,20 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
       </div>}
       <div hidden={reviewOpen} className="space-y-4">
       {taskTarget&&workspaceView==='home'&&<p className={`text-xs break-all ${muted}`}>{tr('目标应用')} · {taskTarget.packageName}</p>}
-      {workspaceView === 'home' && <TaskStationQueue focusQueue={queueRequested && !loading && !repairing} onQueueOpened={onQueueOpened}
-        theme={t} scripts={scripts} onReview={(job,station,script)=>openReview({
-        script:cloneScript(script),deviceIds:isSerialOnlyTask(script)?[]:[station.deviceId],queueTaskId:job.taskId,
-        returnView:{stationId:station.id},error:'',
-      })}/>}
       {workspaceView === 'home' ? (
         <TaskCenterQuickStart
           theme={t}
           navigation={navigation}
-          targetPicker={(
-            <details className={`relative text-sm ${text}`}>
-              <summary className={`flex min-h-10 max-w-xs cursor-pointer list-none items-center gap-2 rounded-lg border px-3 py-2 [&::-webkit-details-marker]:hidden ${t.button.secondary}`}>
-                <Smartphone size={15} className="shrink-0 text-emerald-500" /><span className="truncate">{targetNames(selectedDeviceIds, devices)}</span><ChevronDown size={14} className="shrink-0" />
-              </summary>
-              <div className={`absolute right-0 top-full z-10 mt-2 w-[min(24rem,80vw)] rounded-xl border p-4 shadow-xl ${panelClass}`}>
-                {targetPicker}
-              </div>
-            </details>
-          )}
+          queue={window.electronAPI?.stationQueueRead && <button type="button" data-task-queue-toggle=""
+            aria-expanded={queueOpen} aria-pressed={queueOpen} className="wb-btn wb-ghost" onClick={()=>setQueueOpen(open=>!open)}>
+            <CalendarClock/>{tr('工位预约与队列')}
+          </button>}
+          queuePanel={queueOpen && <TaskStationQueue focusQueue={queueRequested && !loading && !repairing} onQueueOpened={onQueueOpened}
+            onClose={()=>setQueueOpen(false)} theme={t} scripts={scripts} onReview={(job,station,script)=>openReview({
+              script:cloneScript(script),deviceIds:isSerialOnlyTask(script)?[]:[station.deviceId],queueTaskId:job.taskId,
+              returnView:{stationId:station.id},error:'',
+            })}/>}
+          targetPicker={targetPicker}
           scripts={scripts}
           readiness={readinessById}
           devices={devices}
@@ -1425,24 +1431,12 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           running={starting}
         />
       ) : workspaceView === 'runs' ? (
-        <>
-          {navigation}
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(300px,0.7fr)_minmax(0,1.3fr)]">
-            <TaskList title={tr("运行中")} tasks={activeTasks.filter(task => task.status === 'running' || task.status === 'queued')}
-              empty={tr("当前没有运行中的任务")} theme={t} onCancel={cancelTask} onOpenTask={task => setSelectedTaskId(task.id)} />
-            <TaskList title={tr("运行历史")} tasks={historyFilter === 'all' ? history : history.filter(task => task.status === historyFilter)}
-              empty={history.length ? tr("没有符合条件的记录") : tr("暂无运行历史")} theme={t}
-              onCompare={history.length > 1 ? () => { setComparisonSelection({}); setComparisonOpen(true); } : null}
-              onClear={history.length ? clearHistory : null}
-              filter={(
-                <SelectMenu ariaLabel={tr('筛选运行结果')} value={historyFilter} onChange={setHistoryFilter} isDark={isDark} compact options={[
-                  { value: 'all', label: tr('全部结果') }, { value: 'failed', label: tr('失败') },
-                  { value: 'success', label: tr('成功') }, { value: 'cancelled', label: tr('已取消') }
-                ]} />
-              )}
-              onOpenTask={task => setSelectedTaskId(task.id)} />
-          </div>
-        </>
+        <TaskList navigation={navigation} history={history} isDark={isDark}
+          active={activeTasks.filter(task => task.status === 'running' || task.status === 'queued')}
+          onCancel={cancelTask} filter={historyFilter} setFilter={setHistoryFilter}
+          onCompare={history.length > 1 ? afterId => { setComparisonSelection({afterId}); setComparisonOpen(true); } : null}
+          onClear={history.length ? clearHistory : null}
+          onOpenTask={task => setSelectedTaskId(task.id)} />
       ) : workspaceView === 'recording' ? (
         <TaskCenterRecordingWorkspace
           theme={t}
@@ -1489,92 +1483,49 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           )}
         />
       ) : (
-        <div ref={editorRef} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" onClick={() => setWorkspaceView('home')} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${t.button.secondary}`}><ArrowLeft size={15} />{tr('返回任务库')}</button>
-            <div className="flex flex-wrap gap-2">
-              {draft.mode === 'stress' && <button type="button" onClick={exportStressScript} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${t.button.secondary}`}><Download size={15} />{tr('导出')}</button>}
-              {selectedScript && <button type="button" onClick={deleteScript} className="wb-btn wb-danger"><Trash2 size={15} />{tr('删除')}</button>}
-            </div>
-          </div>
-          <section className={`rounded-xl border p-4 sm:p-5 ${panelClass}`}>
-            <FieldLabel label={tr('任务名称')} isDark={isDark} />
-            <input aria-label={tr('任务名称')} value={draft.name} onChange={event => setDraft(prev => ({ ...prev, name: event.target.value }))} className="max-w-xl font-semibold wb-field w-full" />
-            <input aria-label={tr('任务描述')} value={draft.description} onChange={event => setDraft(prev => ({ ...prev, description: event.target.value }))} placeholder={tr('描述这个脚本的用途')} className="mt-2 block max-w-xl wb-field w-full" />
-            {!isSerialOnlyTask(draft) && <p className={`mt-3 text-xs ${muted}`}>{draft.targetPlatform === 'harmony' ? tr('任务平台：Harmony/OpenHarmony') : tr('任务平台：Android（旧脚本默认）')}</p>}
-          </section>
-          <section className={`space-y-4 rounded-xl border p-4 sm:p-5 ${panelClass}`}>
-            {isSerialOnlyTask(draft) ? <div>
-              <h3 data-task-config="targets" tabIndex={-1} className={`font-semibold ${text}`}>{tr('运行目标')}</h3>
-              <p className={`mt-1 text-xs ${muted}`}>{tr('此任务只使用串口，不需要选择 Android 或鸿蒙设备。')}</p>
+        <TaskWorkflowEditor key={draft.id} draft={draft} theme={t} scripts={scripts}
+          types={STEP_TYPES(draft.targetPlatform)} summary={getStepSummary} createStep={createStep}
+          readiness={draftReadiness} targetLabel={targetNames(selectedDeviceIds, devices)} targetCount={selectedDeviceIds.length}
+          loopProgress={activeTasks.find(task=>task.scriptId===draft.id)?.deviceRuns?.find(run=>run.loopProgress && !run.loopProgress.finished)?.loopProgress}
+          request={configurationFocus} advanced={editorMode==='advanced'}
+          onAdvanced={value=>setEditorMode(value?'advanced':'simple')}
+          onPatch={patch=>setDraft(prev=>prev.id===draft.id && (!patch.steps || prev.steps===draft.steps) ? {...prev,...patch} : prev)}
+          notify={showToast} dirty={draftDirty} saving={saving} starting={starting}
+          onBack={()=>setWorkspaceView('home')} onSave={saveScript} onRun={runScript}
+          onExport={draft.mode==='stress'?exportStressScript:null} onDelete={selectedScript?deleteScript:null}
+          onRecord={() => { setSupplementalRecording(true); setSelectedRecordingStepId(''); setConfigurationFocus(null); setWorkspaceView('recording'); }}
+          renderStep={(step,index,change,record)=><StepEditor step={step} isDark={isDark} theme={t}
+            capture={['tap','longPress','swipe'].includes(step.type) && <TaskGestureCapture key={step.id} step={step}
+              isDark={isDark} Recorder={StressRecorder} onRecord={record}
+              context={{devices:onlineDevices,selectedIds:selectedDeviceIds,activeId:activeDeviceId,
+                platform:draft.targetPlatform,aiTargetDeviceId:draft.aiTargetDeviceId}}/>}
+            platform={draft.targetPlatform} mode={draft.mode} onChange={change}
+            required={requiredFields.find(field=>field.index===index)}/>}
+          targets={<div className="wf-targets">
+            {isSerialOnlyTask(draft) ? <div data-task-config="targets" tabIndex={-1} className="space-y-2">
+              <h3 className="font-semibold">{tr('运行目标')}</h3>
+              <p className={`text-xs ${muted}`}>{draft.steps.some(step => step.type === 'ipControlQuery')
+                ? tr('仅使用已连接的 IP Control 对端，不自动连接或重发。')
+                : tr('此任务只使用串口，不需要选择 Android 或鸿蒙设备。')}</p>
             </div> : targetPicker}
             {!repairing && draft.steps.some(step => step.type === 'rs232Query') && <TaskSerialConnection theme={t} disabled={starting || Boolean(savedRun)} onOpenSerial={onOpenSerial} />}
-            {draft.steps.some(step => step.type === 'ipControlQuery') && <button type="button" className={`rounded-lg px-3 py-2 text-sm ${t.button.secondary}`}
+            {draft.steps.some(step => step.type === 'ipControlQuery') && <button type="button" className="wb-btn"
               onClick={() => onOpenSerial?.('ip-control')}>{tr('查看 IP Control 连接')}</button>}
-          {requiredFields.length > 0 && <div className={`border-t border-current/10 pt-4 ${text}`}>
-              <h3 className="text-sm font-semibold">{tr('必填参数')}</h3>
-              <div className="mt-3 grid gap-3 md:grid-cols-2">
-                {requiredFields.map(field => {
-                  const step = draft.steps[field.index];
-                  return <RequiredTaskField key={field.key} field={field} step={step} theme={t} harmony={draft.targetPlatform === 'harmony'} onChange={value => setDraft(current => {
-                    if (current.id !== draft.id || current.steps[field.index]?.id !== step.id) return current;
-                    return { ...current, steps: current.steps.map((item, index) => index === field.index ? { ...item, ...field.patch(value) } : item) };
-                  })} />;
-                })}
-              </div>
-            </div>}
-          </section>
-          <section className={`rounded-xl border p-4 sm:p-5 ${panelClass}`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div data-task-config="steps" tabIndex={-1} className="rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-500">
-                <h3 className={`font-semibold ${text}`}>{tr('操作步骤')}</h3>
-                <p className={`mt-1 text-xs ${muted}`}>{tr('{0} 个步骤，默认按顺序执行。', { 0: draft.steps.length })}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => { setSupplementalRecording(true); setSelectedRecordingStepId(''); setConfigurationFocus(null); setWorkspaceView('recording'); }} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${t.button.secondary}`}><Smartphone size={15} />{tr('录制补充步骤')}</button>
-                <SelectMenu ariaLabel={tr('添加步骤')} placeholder={tr('添加步骤')} value="" onChange={addStep} isDark={isDark} compact options={STEP_TYPES(draft.targetPlatform)} />
-              </div>
+          </div>}
+          settings={<div data-task-config="stress" tabIndex={-1} className="wf-settings">
+            <label><FieldLabel label={tr('任务描述')} isDark={isDark} />
+              <textarea aria-label={tr('任务描述')} value={draft.description||''} rows={2}
+                onChange={event=>setDraft(prev=>({...prev,description:event.target.value}))}
+                placeholder={tr('描述这个脚本的用途')} className="wb-field w-full"/>
+            </label>
+            {!isSerialOnlyTask(draft) && <p className={muted}>{draft.targetPlatform === 'harmony' ? tr('任务平台：Harmony/OpenHarmony') : tr('任务平台：Android（旧脚本默认）')}</p>}
+            <div className="flex flex-wrap gap-2">
+              <CheckOption label={tr("失败后继续执行")} checked={draft.continueOnError} onChange={checked => setDraft(prev => ({ ...prev, continueOnError: checked }))} isDark={isDark} />
+              <CheckOption label={tr("自动化压测")} checked={draft.mode === 'stress'} onChange={checked => setDraft(prev => ({ ...prev, mode: checked ? 'stress' : 'replay' }))} isDark={isDark} />
             </div>
-            <TaskCenterFlow key={draft.id} draft={draft} scripts={scripts} theme={t} summary={getStepSummary}
-              update={steps => setDraft(current => current.steps === draft.steps ? { ...current, steps } : current)}
-              edit={index => setConfigurationFocus({ key:'edit-step-'+index })}/>
-            {draft.steps.length ? <div className="mt-4 space-y-2">{draft.steps.map((step, index) => {
-              const summary = getStepSummary(step);
-              const Icon = summary.icon;
-              return <details key={step.id || index} className={`rounded-lg border ${softClass}`}>
-                <summary data-task-config={`edit-step-${index}`} className="flex cursor-pointer list-none items-center gap-3 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
-                  <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-500/10 text-emerald-500"><Icon size={14} /></span>
-                  <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{index + 1}. {summary.title}</span><span className={`block truncate text-xs ${muted}`}>{summary.detail}</span></span>
-                  {step.critical === true && <span className="shrink-0 rounded-md bg-emerald-500/10 px-2 py-1 text-xs text-emerald-500">{tr('验收点')}</span>}
-                  <ChevronDown size={14} className="shrink-0" />
-                </summary>
-                <div className="px-2 pb-2">
-                  <StepEditor step={step} index={index} theme={t} isDark={isDark} platform={draft.targetPlatform} mode={draft.mode}
-                    onChange={patch => updateStep(index, patch)} onRemove={() => removeStep(index)} onMoveUp={() => moveStep(index, -1)} onMoveDown={() => moveStep(index, 1)} />
-                </div>
-              </details>;
-            })}</div> : <p className={`py-7 text-center text-sm ${muted}`}>{tr('添加一个步骤开始编排复现流程')}</p>}
-          </section>
-          <details open={editorMode === 'advanced'} onToggle={event => setEditorMode(event.currentTarget.open ? 'advanced' : 'simple')} className={`rounded-xl border p-4 sm:p-5 ${panelClass}`}>
-            <summary data-task-config="stress" className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold [&::-webkit-details-marker]:hidden"><span className="flex items-center gap-2"><Settings2 size={16} />{tr('高级设置')}</span><ChevronDown size={15} /></summary>
-            <div className="mt-4 space-y-3">
-              <div className="flex flex-wrap gap-3">
-                <CheckOption label={tr("失败后继续执行")} checked={draft.continueOnError} onChange={checked => setDraft(prev => ({ ...prev, continueOnError: checked }))} isDark={isDark} />
-                <CheckOption label={tr("自动化压测")} checked={draft.mode === 'stress'} onChange={checked => setDraft(prev => ({ ...prev, mode: checked ? 'stress' : 'replay' }))} isDark={isDark} />
-              </div>
-              {draft.mode === 'stress' && <StressConfig script={draft} isDark={isDark} softClass={softClass} onChange={patch => setDraft(prev => ({ ...prev, ...patch }))} />}
-            </div>
-          </details>
-          <div className={`sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-sm ${panelClass}`}>
-            <p className={`text-xs ${draftReadiness.ready ? muted : 'text-amber-600 dark:text-amber-400'}`}>
-              {draftReadiness.ready ? (isSerialOnlyTask(draft) ? draft.steps.some(ip => ip.type === 'ipControlQuery') ? tr('运行前将核对协议连接与对端。') : tr('运行前将核对当前 RS232 串口。') : tr('已选择 {0} 台设备，默认串行运行。', { 0: selectedDeviceIds.length })) : (draftReadiness.issue.name ? tr('请填写：{0}', { 0: draftReadiness.issue.label }) : draftReadiness.issue.label)}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={saveScript} disabled={saving} className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50 ${t.button.secondary}`}><Save size={15} />{tr('保存')}</button>
-              <button type="button" onClick={runScript} disabled={starting} className={`flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${t.button.primary}`}>{draftReadiness.ready ? <Play size={15} /> : <Settings2 size={15} />}{draftReadiness.ready ? tr('检查并运行') : tr('定位缺项')}</button>
-            </div>
-          </div>
-        </div>
+            {draft.mode === 'stress' && <StressConfig script={draft} isDark={isDark} softClass={softClass} onChange={patch => setDraft(prev => ({ ...prev, ...patch }))} />}
+          </div>}
+        />
       )}
       {draftStorageError && <div role="status" className="rounded-xl border border-red-500/20 p-3 text-sm text-red-500">
         {draftStorageError}
@@ -1604,7 +1555,7 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
           initialError={onboardingLoadError}
         />
       )}
-      {selectedTask && <TaskCenterResultDrawer key={selectedTask.id} task={selectedTask} history={history} onProtocolDraft={openProtocolDraft} savedRun={history.some(item => item.id === selectedTask.id)} theme={t} onClose={() => setSelectedTaskId('')} onCancel={cancelTask} onOpenPath={openTaskPath}
+      {selectedTask && <TaskCenterResultDrawer key={selectedTask.id} task={selectedTask} history={history} onLocateLoop={locateLoopFailure} onProtocolDraft={openProtocolDraft} savedRun={history.some(item => item.id === selectedTask.id)} theme={t} onClose={() => setSelectedTaskId('')} onCancel={cancelTask} onOpenPath={openTaskPath}
         onOpenAnalysis={onOpenAnalysis}
         onCompareParent={task => { setComparisonSelection({ beforeId: task.parentTaskId, afterId: task.id }); setSelectedTaskId(''); setComparisonOpen(true); }}
         onRerun={task => { if (task) { setActiveTasks(items => [task, ...items.filter(item => item.id !== task.id)]); setSelectedTaskId(task.id); } }} />}
@@ -1663,18 +1614,17 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   );
 }
 
-function RequiredTaskField({ field, step, harmony, theme, onChange }) {
+function RequiredTaskField({ field, harmony, theme, onChange }) {
   const formats = field.name === 'baselinePath' ? ['png', 'jpg', 'jpeg'] : field.name === 'localPath' ? (harmony ? ['hap', 'hsp'] : ['apk']) : null;
   const chooseFile = formats && (async () => {
     const result = await window.electronAPI?.showOpenDialog?.({ title: field.label, properties: ['openFile'], filters: [{ name: field.label, extensions: formats }] });
     if (result?.filePaths?.[0]) onChange(result.filePaths[0]);
   });
-  const muted = theme.textMuted;
   return (
     <div className="space-y-1.5">
       <label className="block">
         <span className="block text-sm font-medium">{field.label}{field.missing && <span className="ml-1 text-amber-500" aria-hidden="true">*</span>}</span>
-        <span className={`mb-1.5 mt-0.5 block text-xs ${muted}`}>{field.index + 1}. {getStepSummary(step).title}</span>
+
         <input data-task-config={field.key} value={field.value} onChange={event => onChange(event.target.value)} aria-required="true"
           placeholder={field.name === 'packageName' ? 'com.example.app' : undefined} className={`w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${theme.input}`} />
       </label>
@@ -1906,7 +1856,7 @@ function CheckOption({ label, checked, onChange, isDark }) {
   );
 }
 
-function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode = false, focusedMode = false, tapOnly = false, allowControlPicker = true, selectedStep, onChange, onRefresh, onRefreshDevices, onRecord, onClearSteps }) {
+function StressRecorder({ recorder, surfaceOnly = false, onlineDevices, isDark, softClass, simpleMode = false, focusedMode = false, tapOnly = false, allowControlPicker = true, selectedStep, onChange, onRefresh, onRefreshDevices, onRecord, onClearSteps }) {
   const harmony = taskPlatformForDevice(recorder.deviceId) === 'harmony';
   const keyValue = harmony && /^\d+$/.test(String(recorder.keyCode || '')) ? '' : recorder.keyCode;
   useLocale();
@@ -2030,6 +1980,16 @@ function StressRecorder({ recorder, onlineDevices, isDark, softClass, simpleMode
     }
     onRecord(action, args);
   };
+
+  if (surfaceOnly) return <RecorderPreviewSurface
+    recorder={recorder} previewRef={previewRef} gesture={gesture} selectedStep={selectedStep}
+    busy={recorderBusy} busyLabel={recorderBusyLabel} isDark={isDark} showNodeOverlays={false}
+    className="wf-gesture-screen"
+    style={{'--gesture-aspect':recorder.screenshotWidth/recorder.screenshotHeight}}
+    onPointerDown={event=>handlePreviewPointerDown(event,previewRef.current)}
+    onPointerMove={event=>handlePreviewPointerMove(event,previewRef.current)}
+    onPointerUp={event=>handlePreviewPointerUp(event,previewRef.current)}
+    onPointerCancel={handlePreviewPointerCancel}/>;
 
   const detachedPreview = hasScreenshot && detachedOpen && typeof document !== 'undefined' ? createPortal(
     <div className="fixed inset-0 z-[150] bg-black/70 p-4">
@@ -2555,7 +2515,7 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
   ) : null;
 
   return (
-    <div ref={rootRef} className="relative w-44 max-w-full">
+    <div ref={rootRef} className="relative flex-1 min-w-0 max-w-full">
       <button
         type="button"
         onClick={() => setOpen(prev => !prev)}
@@ -2574,54 +2534,31 @@ function StepTypeDropdown({ value, isDark, onChange, platform = 'android' }) {
   );
 }
 
-function StepEditor({ step, index, theme, isDark, onChange, onRemove, onMoveUp, onMoveDown, platform = 'android', mode }) {
+function StepEditor({step, theme, isDark, onChange, capture, required, platform = 'android', mode}) {
   useLocale();
-  const t = theme;
-  const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
-  const selectedType = STEP_TYPES(platform).find(type => type.value === step.type) || STEP_TYPES(platform)[0];
-  const Icon = selectedType.icon;
   const unlimitedScriptTimeout = hasUnlimitedExternalScriptTimeout(step);
-
-  return (
-    <div className={`rounded-lg border p-4 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0">
-          <Icon size={16} />
-        </div>
-        <div className="min-w-0 flex-[1_1_15rem]">
-          <input
-            value={step.label}
-            onChange={(e) => onChange({ label: e.target.value })}
-            className="wb-field w-full font-medium"
-            placeholder={tr("步骤名称")}
-          />
-          <div className={`text-xs mt-0.5 ${muted}`}>{tr("步骤 {0}", { 0: index + 1 })}</div>
-        </div>
-        <StepTypeDropdown
-          platform={platform}
-          value={step.type}
-          isDark={isDark}
-          onChange={(value) => onChange({ ...createStep(value, platform), id: step.id, label: getTypeLabel(value, platform) })}
-        />
-        <button type="button" onClick={() => onChange({ critical: step.critical !== true })} aria-pressed={step.critical === true} className="wb-btn">{tr('验收点')}</button>
-        <button onClick={onMoveUp} className={`px-2 py-2 rounded-lg border text-xs ${t.button.secondary}`}>{tr("上移")}</button>
-        <button onClick={onMoveDown} className={`px-2 py-2 rounded-lg border text-xs ${t.button.secondary}`}>{tr("下移")}</button>
-        <button onClick={onRemove} className="wb-btn wb-icon-btn wb-danger" title={tr("删除步骤")}>
-          <Trash2 size={14} />
-        </button>
-      </div>
-
-      <div className="mt-4 grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))]">
-        {renderStepFields(step, onChange, isDark, platform, mode, theme)}
-        {unlimitedScriptTimeout ? (
-          <div>
-            <FieldLabel label={tr("执行超时")} isDark={isDark} />
-            <div className={`w-full rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-[#5F6368] bg-[#2D2F33] text-[#E8EAED]' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>{tr("不限制（可手动取消）")}</div>
-          </div>
-        ) : !['rs232Query','ipControlQuery'].includes(step.type) && <NumberField label={tr("超时(ms)")} value={step.timeoutMs} onChange={(value) => onChange({ timeoutMs: value })} isDark={isDark} />}
-      </div>
+  return <div className="wf-fields">
+    <label>
+      <FieldLabel label={tr("步骤名称")} isDark={isDark}/>
+      <input value={step.label || ''} onChange={event=>onChange({label:event.target.value})}
+        className="wb-field w-full" placeholder={getTypeLabel(step.type,platform)}/>
+    </label>
+    <div className="wf-line">
+      <StepTypeDropdown platform={platform} value={step.type} isDark={isDark} onChange={type=>{
+        if (type!==step.type) onChange(createStep(type, platform));
+      }}/>
+      <button type="button" onClick={() => onChange({ critical: step.critical !== true })} aria-pressed={step.critical === true} className="wb-btn">{tr('验收点')}</button>
     </div>
-  );
+    {capture}
+    {required && <RequiredTaskField field={required} theme={theme} harmony={platform==='harmony'}
+      onChange={value=>onChange(required.patch(value))}/>}
+    {renderStepFields(step,onChange,isDark,platform,mode,theme,Boolean(required))}
+    {unlimitedScriptTimeout ? <div>
+      <FieldLabel label={tr("执行超时")} isDark={isDark}/>
+      <span className="text-sm">{tr("不限制（可手动取消）")}</span>
+    </div> : !['rs232Query','ipControlQuery'].includes(step.type) &&
+      <NumberField label={tr("超时(ms)")} value={step.timeoutMs} onChange={value=>onChange({timeoutMs:value})} isDark={isDark}/>}
+  </div>;
 }
 
 function hasUnlimitedExternalScriptTimeout(step) {
@@ -2630,7 +2567,8 @@ function hasUnlimitedExternalScriptTimeout(step) {
   return extension === 'py' || extension === 'sh';
 }
 
-function renderStepFields(step, onChange, isDark, platform = 'android', mode, theme) {
+function renderStepFields(step, onChange, isDark, platform = 'android', mode, theme, inlineRequired = false) {
+  if (inlineRequired && ['installApk', 'launchApp'].includes(step.type)) return null;
   if (step.type === 'rs232Query') return <TaskRs232QueryFields step={step} onChange={onChange} isDark={isDark} mode={mode} theme={theme} />;
   if (step.type === 'ipControlQuery') return <TaskIpQueryFields step={step} onChange={onChange} isDark={isDark} theme={theme} />;
   const harmony = platform === 'harmony';
@@ -2666,7 +2604,7 @@ function renderStepFields(step, onChange, isDark, platform = 'android', mode, th
   if (step.type === 'imageCompare') {
     return (
       <>
-        <TextField label={tr("基准图路径")} value={step.baselinePath} onChange={(value) => onChange({ baselinePath: value })} placeholder="C:\\path\\baseline.png" isDark={isDark} />
+        {!inlineRequired && <TextField label={tr("基准图路径")} value={step.baselinePath} onChange={(value) => onChange({ baselinePath: value })} placeholder="C:\\path\\baseline.png" isDark={isDark} />}
         <NumberField label={tr("相似度阈值(%)")} value={step.threshold} onChange={(value) => onChange({ threshold: value })} isDark={isDark} />
       </>
     );
@@ -2780,66 +2718,106 @@ function renderStepFields(step, onChange, isDark, platform = 'android', mode, th
   );
 }
 
-function TaskList({ title, tasks, empty, theme, onCancel, onClear, onCompare, onOpenTask, filter }) {
-  useLocale();
-  const isDark = isDarkTheme(theme);
-  const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
-  const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
-  return (
-    <div className={`rounded-xl border shadow-sm overflow-hidden ${isDark ? 'bg-slate-800/80 border-[#3E4145]' : 'bg-white border-slate-200'}`}>
-      <div className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${isDark ? 'border-[#3E4145]' : 'border-slate-100'}`}>
-        <div className={`font-semibold ${text}`}>{title}</div>
-        <div className="flex flex-wrap items-center gap-3">
-          {filter}
-          {onCompare && <button type="button" onClick={onCompare} className="text-xs text-emerald-500 hover:underline">{tr("比较两次运行")}</button>}
-          {onClear && <button onClick={onClear} className="text-xs text-red-400 hover:underline">{tr("清空")}</button>}
-        </div>
-      </div>
-      <div className="max-h-[440px] overflow-y-auto p-3 space-y-3">
-        {tasks.length === 0 ? (
-          <div className={`py-10 text-center text-sm ${muted}`}>{empty}</div>
-        ) : tasks.map(task => (
-          <TaskCard key={task.id} task={task} theme={theme} onCancel={onCancel} onOpenTask={onOpenTask} />
-        ))}
+function TaskList({ navigation, history, active, onCancel, onCompare, onClear, onOpenTask, filter, setFilter, isDark }) {
+  const locale = useLocale();
+  const [query, setQuery] = useState('');
+  const search = query.trim().toLocaleLowerCase();
+  const rows = useMemo(() => {
+    void locale;
+    return history.map(task => ({
+      task, status:task.interrupted ? 'interrupted' : outcomeStatus(task),
+      time:formatTime(task.startedAt || task.createdAt),
+      targets:(task.deviceRuns || []).map(run=>run.deviceId).filter(Boolean).join(' · ')
+    }));
+  },[history,locale]);
+  const matches = rows.filter(({task,time,targets}) => !search ||
+    [task.scriptName,time,targets,task.error].some(value=>String(value||'').toLocaleLowerCase().includes(search)));
+  const visible = filter === 'all' ? matches : matches.filter(row=>row.status===filter);
+  const results = [['all',tr('全部结果')],['success',tr('成功')],['failed',tr('失败')],
+    ['cancelled',tr('已取消')],['unverified',tr('未验证')],['interrupted',tr('已中断')]];
+  return <section className="task-runs" data-task-runs="" data-dark={isDark}>
+    <div className="trun-head">
+      {navigation}
+      <div className="wb-actions">
+        {onCompare&&<button type="button" className="wb-btn" onClick={()=>onCompare(search||filter!=='all'?visible[0]?.task.id:undefined)}>
+          <ArrowLeftRight/>{tr('比较两次运行')}</button>}
+        {onClear&&<button type="button" className="wb-icon-btn wb-ghost" title={tr('清空全部运行历史')}
+          aria-label={tr('清空全部运行历史')} onClick={onClear}><Trash2/></button>}
       </div>
     </div>
-  );
+    {active.length>0 && <section className="trun-live" data-running-tasks="">
+      <h3><Loader2 size={15} className="animate-spin"/>{tr('运行中')} · {active.length}</h3>
+      {active.map(task=><ActiveTask key={task.id} {...{task,onCancel,onOpenTask}}/>)}
+    </section>}
+    <section className="trun-paper" aria-label={tr('运行历史')}>
+      {history.length>0 && <div className="trun-head trun-controls">
+        <div className="wb-input-group trun-search">
+          <Search size={16}/>
+          <input type="search" value={query} placeholder={tr('搜索任务、设备或错误')} aria-label={tr('搜索任务、设备或错误')}
+            onChange={event=>setQuery(event.target.value)}/>
+        </div>
+        <div className="trun-filters" role="group" aria-label={tr('筛选运行结果')}>
+          {results.map(([status,label])=>{
+            const count=status==='all'?matches.length:matches.filter(item=>item.status===status).length;
+            if (!count && filter!==status && ['unverified','interrupted'].includes(status)) return null;
+            return <button type="button" key={status} data-run-filter={status}
+              aria-pressed={status===filter} onClick={()=>setFilter(status)}>
+              {label}<span>{count}</span>
+            </button>;
+          })}
+        </div>
+      </div>}
+      {visible.length>0 ? <>
+        <div className="trun-row trun-labels" aria-hidden="true">
+          <span>{tr('任务')}</span><span>{tr('开始时间')}</span><span>{tr('执行结果')}</span><span>{tr('状态')}</span>
+        </div>
+        {visible.map(({task,time,targets,status})=>
+          <button type="button" className="trun-row" data-task-run-row={task.id} key={task.id}
+            onClick={()=>onOpenTask(task)} title={tr('查看设备、步骤与日志')}>
+            <span className="trun-name">
+              <span className="trun-icon">{task.mode==='stress'?<Gauge size={17}/>:<ClipboardList size={17}/>}</span>
+              <span><strong>{task.scriptName}</strong>
+                <small title={targets}>{task.mode==='stress'?tr('自动化压测'):tr('普通回放')}{targets&&' · '+targets}</small>
+              </span>
+            </span>
+            <span className="trun-time">{time}</span>
+            <span className="trun-outcome">
+              <span>{taskOutcomeLabel(task)}</span>
+              {task.error&&<small data-problem={status==='failed'} title={tr(task.error)}>{tr(task.error)}</small>}
+              {task.mode==='stress' && task.stressSummary && !task.stressDurationMs &&
+                <small>{tr('压测轮次 ')}{task.stressSummary.successRounds||0}/{task.stressSummary.totalRounds||0}{tr('，成功率 ')}{task.stressSummary.successRate||0}%</small>}
+              {task.mode==='stress' && task.stressDurationMs>0 && <TaskStressProgress task={task}/>}
+            </span>
+            <StatusPill status={status}/><ChevronRight size={15}/>
+          </button>)}
+      </> : <div className="trun-empty">
+        <History size={25}/>{history.length?tr('没有符合条件的记录'):tr('暂无运行历史')}
+        {history.length>0 && <button type="button" className="wb-btn wb-compact" onClick={()=>{setQuery('');setFilter('all');}}>{tr('重置筛选')}</button>}
+      </div>}
+    </section>
+  </section>;
 }
 
-function TaskCard({ task, theme, onCancel, onOpenTask }) {
+function ActiveTask({ task, onCancel, onOpenTask }) {
   useLocale();
-  const isDark = isDarkTheme(theme);
-  const muted = isDark ? 'text-[#9AA0A6]' : 'text-slate-500';
-  const text = isDark ? 'text-[#E8EAED]' : 'text-slate-800';
   const timed = task.mode === 'stress' && task.stressDurationMs > 0;
-  const timeOnly = task.mode === 'stress' && !task.totalSteps;
-  const progress = task.totalSteps ? Math.min(100, Math.round(((task.completedSteps + task.failedSteps + (task.unverifiedSteps || 0) + (task.cancelledSteps || 0)) / task.totalSteps) * 100)) : 0;
-  const running = task.status === 'running' || task.status === 'queued';
-  return (
-    <div className={`rounded-lg border p-3 ${isDark ? 'bg-[#202124] border-[#3E4145]' : 'bg-slate-50 border-slate-200'}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <button type="button" onClick={() => onOpenTask(task)} className={`max-w-full truncate text-left font-medium hover:text-emerald-500 ${text}`}>{task.scriptName}</button>
-          <div className={`text-xs mt-1 ${muted}`}>{formatTime(task.startedAt || task.createdAt)} · {task.deviceRuns?.length || 0}{tr(" 台设备")}</div>
-        </div>
-        <StatusPill status={task.interrupted ? 'interrupted' : outcomeStatus(task)} />
-      </div>
-      {timed && <TaskStressProgress task={task} />}
-      {running && !timed && !timeOnly && <progress className="wb-meter mt-3" aria-label={task.scriptName}
-        value={task.totalSteps ? progress : undefined} max={100}/>}
-      <div className={`mt-2 text-xs ${muted}`}>{taskOutcomeLabel(task)}{running && !timeOnly && <>{tr("，总计 ")}{task.totalSteps || 0}</>}</div>
-      {task.error && <p className="mt-2 text-xs text-red-500 break-words">{tr(task.error)}</p>}
-      <button type="button" onClick={() => onOpenTask?.(task)} className="mt-2 text-xs text-emerald-500 hover:underline">{tr("查看设备、步骤与日志")}</button>
-      {!timed && task.mode === 'stress' && task.stressSummary && (
-        <div className={`mt-2 text-xs ${task.stressSummary.passed ? 'text-emerald-400' : 'text-red-400'}`}>{tr("压测轮次 ")}{task.stressSummary.successRounds || 0}/{task.stressSummary.totalRounds || 0}{tr("，成功率 ")}{task.stressSummary.successRate || 0}%
-        </div>
-      )}
-      {running && onCancel && (
-        <button onClick={() => onCancel(task.id)} className="mt-3 w-full px-3 py-2 rounded-lg border border-red-500/30 text-red-400 hover:bg-red-500/10 flex items-center justify-center gap-2">
-          <Square size={13} />{tr("取消任务")}</button>
-      )}
+  const total = task.totalSteps;
+  const done = (task.completedSteps || 0) + (task.failedSteps || 0) + (task.unverifiedSteps || 0) + (task.cancelledSteps || 0);
+  return <article>
+    <div className="trun-head">
+      <button className="trun-live-name" type="button" onClick={()=>onOpenTask(task)}>{task.scriptName}<ChevronRight size={15}/></button>
+      <StatusPill status={task.status}/>
+      <button type="button" className="wb-btn wb-compact" onClick={()=>onCancel(task.id)}><Square/>{tr('取消任务')}</button>
     </div>
-  );
+    <div className="trun-head">
+      <span>{formatTime(task.startedAt||task.createdAt)} · {task.deviceRuns?.length||0}{tr(' 台设备')}</span>
+      <span>{taskOutcomeLabel(task)}{!!total && <>{tr('，总计 ')}{total}</>}</span>
+    </div>
+    <TaskLoopStatus task={task} compact/>
+    {timed ? <TaskStressProgress task={task}/> :
+      <progress className="wb-meter" aria-label={task.scriptName} value={total?Math.min(total,done):undefined} max={total||1}/>}
+    {task.error && <p className="text-red-500">{tr(task.error)}</p>}
+  </article>;
 }
 
 function StatusPill({ status, compact }) {
@@ -3028,7 +3006,8 @@ function createTemplateScript(templateId, platform = 'android') {
 
 function getStepSummary(step) {
   const target = getStepTargetText(step);
-  if (step.type === 'ipControlQuery') return {title:step.label || tr('IP Control 只读查询'), detail:step.ipCommandId || tr('请选择内置的 IP Control 只读查询。'), icon:Terminal};
+  if (step.type === 'rs232Query') return {title:step.label || tr('RS232 协议命令'), detail:taskCommandDisplayName(step,getLocale()) || tr('选择协议命令'), icon:Cable};
+  if (step.type === 'ipControlQuery') return {title:step.label || tr('IP Control 只读查询'), detail:step.ipCommandId || tr('请选择内置的 IP Control 只读查询。'), icon:Network};
   if (step.type === 'shell') return { title: step.label || tr("执行命令"), detail: step.command || tr("未填写命令"), icon: Terminal };
   if (step.type === 'installApk') return { title: step.label || tr("安装 APK"), detail: step.localPath || tr("未选择 APK"), icon: Package };
   if (step.type === 'pushFile') return { title: step.label || tr("推送文件"), detail: `${step.localPath || tr("本地文件")} -> ${step.remotePath || '/sdcard/'}`, icon: Upload };

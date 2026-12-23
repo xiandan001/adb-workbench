@@ -39,13 +39,18 @@ function register(ipcMain) {
   appModel = createAppModelSelection({
     directory, getProvider: id => store.getProvider(id, { fresh: true }), describeProvider: describeAppProvider, chatGpt,
   });
-  ipcMain.handle('ai-tools:request', (event, args) => {
+  function dispatch(event, args, droppedDirectory) {
     const owner = getMainWindow();
     if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== event.sender.mainFrame || migrationReserved) {
       return { success: false, error: { code:'AI_TOOLS_UNAVAILABLE', message: tr('AI 工具管理暂不可用，请稍后重试。') } };
     }
     controller ||= createController({ app, clipboard, dialog, shell, getMainWindow, getLogAnalyzerWindow, vip, directory, encryption, store, chatGpt, openChatGpt });
-    return controller.execute(event, args);
+    return controller.execute(event, args, droppedDirectory);
+  }
+  ipcMain.handle('ai-tools:request', (event,args) => dispatch(event,args));
+  ipcMain.handle('ai-tools:project-drop', (event,folder) => {
+    if (typeof folder !== 'string' || !path.isAbsolute(folder)) return {success:false,error:{message:tr('项目路径不是普通文件夹')}};
+    return dispatch(event, {command:'projects_pick',args:{}}, folder);
   });
 }
 
@@ -83,7 +88,8 @@ function createController({ app, clipboard, dialog, shell, getMainWindow, getLog
   const probeRequest = createAiToolsNetwork({ timeoutMs: 45000, maxBytes: 128 * 1024 }).requestJson;
   const localProbeRequest = createAiToolsNetwork({ transport: require('node:http').request, allowLoopback: true, timeoutMs: 45000, maxBytes: 128 * 1024 }).requestJson;
   const resources = createAiToolsResources({ directory, home: app.getPath('home'), backupDirectory: path.join(directory, 'resource-backups'), ...encryption });
-  return createAiToolsController({ store, appModel, localAccounts, codexAccount, chatGptCommands, config, quota: createAiToolsQuota(), models: createAiToolsModels({ request: requestJson, resolveLocal: router.localModels }), sessions: createAiToolsSessions({ home: app.getPath('home'), directory, ...encryption }),
+  const sessions = createAiToolsSessions({ home: app.getPath('home'), directory, ...encryption });
+  return createAiToolsController({ store, appModel, localAccounts, codexAccount, chatGptCommands, config, quota: createAiToolsQuota(), models: createAiToolsModels({ request: requestJson, resolveLocal: router.localModels }), sessions,
     openClaudeUsage: () => shell.openExternal('https://claude.ai/settings/usage'),
     probe: createAiToolsProbe({ request: probeRequest, requestLocal: localProbeRequest, resolveLocal: router.localProbe }),
     confirmProbe: async plan => {
@@ -93,7 +99,7 @@ function createController({ app, clipboard, dialog, shell, getMainWindow, getLog
       return answer.response === 0 ? 'inference' : answer.response === 1 ? 'read-only' : 'cancel';
     },
     skills: createAiToolsSkills({ directory: path.join(directory, 'skills'), home: app.getPath('home'), ...encryption }),
-    projects: createAiToolsProjects({ directory, home: app.getPath('home'), ...encryption, getProvider: store.getProvider, findExecutable, launchTerminal, openDirectory: async target => { const error = await shell.openPath(target); if (error) throw new Error(tr("打开项目文件夹失败")); } }),
+    projects: createAiToolsProjects({ resumeTarget:sessions.resumeTarget, directory, home: app.getPath('home'), ...encryption, getProvider: id => store.getProvider(id,{fresh:true}), findExecutable, launchTerminal, openDirectory: async target => { const error = await shell.openPath(target); if (error) throw new Error(tr("打开项目文件夹失败")); } }),
     pickDirectory: async title => { const result = await dialog.showOpenDialog(getMainWindow(), { title, properties: ['openDirectory'] }); return result.canceled ? null : result.filePaths[0] || null; },
     resources, portable: createAiToolsPortable({ directory: path.join(directory, 'portable-recovery'), providers: store, resources }),
     pickBackup: async saving => {

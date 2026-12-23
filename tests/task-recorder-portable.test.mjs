@@ -32,6 +32,62 @@ test('recorded replay uses a fresh target display and stops before a mutation on
   assert.equal(await resolveRecording(task,'demo',step,{runAdb:async()=>({ok:false})}),undefined);
   assert.equal(await resolveRecording({...task,cancelled:true},'demo',step,{runAdb}),undefined);
 });
+test('a landscape touchscreen viewport gives current input pixels, not physical panel or external display pixels',async()=>{
+  const screen={width:1920,height:1080};
+  const info='Physical size: 2160x3840\nSurfaceOrientation: 0\n'+
+    'Viewport EXTERNAL: displayId=20, orientation=0, logicalFrame=[0, 0, 640, 480]\n'+
+    'Viewport INTERNAL: displayId=0, orientation=1, logicalFrame=[0, 0, 1920, 1080], physicalFrame=[0, 0, 3840, 2160]';
+  assert.deepEqual(readDisplay(info),screen);
+  assert.deepEqual(readDisplay('DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=0, orientation=1, logicalFrame=Rect(0, 0 - 1920, 1080)}'),screen);
+  assert.equal(readDisplay('Viewport INTERNAL: displayId=1, logicalFrame=[0, 0, 1920, 1080]'),undefined);
+  assert.equal(readDisplay('Viewport INTERNAL: displayId=0, logicalFrame=[0, 50, 1920, 1080]'),undefined);
+  assert.equal(readDisplay('DisplayViewport{valid=false, displayId=0, logicalFrame=Rect(0, 0 - 1920, 1080)}'),undefined);
+  assert.equal(readDisplay(info+'\nViewport INTERNAL: displayId=0, logicalFrame=[0, 0, 1080, 1920]'),undefined);
+  assert.equal(readDisplay('displayId=1, logicalFrame=[0, 0, 720, 1280], displayId=0, logicalFrame=[0, 0, 1920, 1080]'),undefined);
+  const calls=[];
+  const value=await resolveRecording(task,'demo',landscape,{runAdb:async(_,args)=>{
+    calls.push(args.at(-1));
+    return {ok:true,stdout:info};
+  }});
+  assert.deepEqual(value.points,[{x:1919,y:1079},{x:960,y:0},{x:0,y:1079}]);
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/logicalFrame/);
+});
+
+const landscape={type:'swipe',gestureSource:{width:3840,height:2160},x:3839,y:2159,endX:0,endY:2159,
+  points:[{x:3839,y:2159},{x:1920,y:0},{x:0,y:2159}]};
+const windowInfo='Display: mDisplayId=2\n init=480x800 cur=480x800 app=480x736\n'+
+  'Display: mDisplayId=0 (organized)\n init=2160x3840 320dpi cur=3840x2160 app=3840x2064';
+test('missing SurfaceOrientation falls back to the default window display once and never to the app area',async()=>{
+  for (const ok of [false,true]) {
+    const calls=[];
+    const result=await resolveRecording(task,'demo',landscape,{runAdb:async(_,args)=>{
+      calls.push(args.at(-1));
+      return calls.length===1?{ok,stdout:'Physical size: 2160x3840'}:{ok:true,stdout:windowInfo};
+    }});
+    assert.deepEqual(result,landscape);
+    assert.equal(calls.length,2);
+    assert.match(calls[1],/^dumpsys window displays/);
+  }
+});
+
+test('ignore secondary screens, invalid metadata and stale frames; cancellation stops a second probe',async()=>{
+  const probe=stdout=>resolveRecording(task,'demo',landscape,{runAdb:async(_,args)=>({
+    ok:true,stdout:args.at(-1).startsWith('wm size')?'Physical size: 3840x2160':stdout,
+  })});
+  assert.equal(await probe('Display: mDisplayId=0\nDisplay: mDisplayId=10\n cur=3840x2160'),undefined);
+  assert.equal(await probe('Display: mDisplayId=0\n init=3840x2160 app=3840x2160'),undefined);
+  assert.equal(await probe('Display: mDisplayId=0\n cur=2160x3840'),null);
+  assert.equal(await probe('Display: mDisplayId=0\n cur=100000x56000'),undefined);
+  assert.deepEqual(await probe('mDisplayInfo=DisplayInfo{"panel", displayId 0, real 3840 x 2160, rotation 1}'),landscape);
+  const pending={...task};
+  let calls=0;
+  assert.equal(await resolveRecording(pending,'demo',landscape,{runAdb:async()=>{
+    calls++;pending.cancelled=true;return {ok:false};
+  }}),undefined);
+  assert.equal(calls,1);
+});
+
 test('sensitive or ambiguous fields reject recording and replay, preserving normal test inputs',async()=>{
   for(const field of [{password:true},{resourceId:'com.app:id/login_password'},{attrs:{class:'EditText',text:'123456'}},{contentDesc:'验证码'}]){
     assert.equal(privateNode(field),true);

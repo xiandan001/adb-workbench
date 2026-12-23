@@ -46,3 +46,13 @@ test('launch preview belongs to the saved project and remains read-only until a 
   assert.equal(projectPreviewFor(project, preview, 10), preview);
   for (const change of [{ projectId: 'other' }, { toolId: 'agy' }, { token: '' }, { executable: '' }, { cwd: '' }, { expiresAt: 1 }, { expiresAt: undefined }]) assert.throws(() => projectPreviewFor(project, { ...preview, ...change }, 10), /预览/);
 });
+
+test('the project draft preserves choice, not secrets, on edit and pinning',()=>{
+  const tools=[{id:'codex'}];
+  const provider={id:'p',protocol:'openai-responses',targetApps:['codex'],hasCredential:true,model:'demo'};
+  assert(projectLaunchProvider(provider,'codex'));
+  assert(!projectLaunchProvider(provider,'claude'));
+  const input=projectDraft({id:'project',name:'test',toolId:'codex',providerId:'p',model:'model-1',apiKey:'not-for-the-renderer'});
+  assert.deepEqual(projectInput({...input,pinned:true},tools),{id:'project',name:'test',toolId:'codex',providerId:'p',model:'model-1',pinned:true});
+  assert.equal(projectInput({...input,providerId:'',model:'model-2'},tools).model,'model-2');
+});

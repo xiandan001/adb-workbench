@@ -224,7 +224,7 @@ export default function AiChatGptAccountCard({ active, can, onRequest, onApply, 
         disabled={blocked || selected || !choice && (expanded || !can('chatgpt_models'))}
         title={!selected && !choice ? tr('选择要应用的模型') : undefined} onClick={applyModel}>
         {applying ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
-        {selected ? tr('已用于本应用') : tr('应用于本应用')}
+        {selected ? tr('已用于卓控台') : tr('用于卓控台')}
       </button>}
       {eligible && !pending && !reconnect && can('chatgpt_models') && <button type="button" className={button} disabled={blocked}
         aria-expanded={expanded} aria-controls={modelPanel} onClick={retryModels ? () => act('chatgpt_models', { profileId: profile.id }) : toggleModels}>

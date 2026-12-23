@@ -35,9 +35,21 @@
   display: none;
 }
 
+.serial-divider {display:none}
 @container serial-desk (min-width: 55rem) {
   .serial-desk-layout {
-    grid-template-columns: minmax(18rem, 0.95fr) minmax(0, 2fr);
+    gap:0;
+    grid-template-columns:clamp(18rem,var(--send-ratio,34%),calc(100% - 24rem)) 18px minmax(0,1fr);
+  }
+  .serial-divider {
+    display:grid;place-items:center;align-self:stretch;cursor:col-resize;
+    touch-action:none;user-select:none;outline:none;border-radius:6px;
+  }
+  .serial-divider span {
+    width:4px;height:48px;border-radius:99px;background:var(--control-border);
+  }
+  .serial-divider:is(:hover,:focus-visible,:active) span {
+    background:var(--control-accent);box-shadow:0 0 0 4px var(--control-tint);
   }
 
   .serial-connection-tip {
@@ -58,3 +70,74 @@
     display: inline-flex;
   }
 }
+
+[data-serial-workbench] {
+  --wire-line:color-mix(in srgb,var(--control-border) 73%,transparent);
+  --wire-surface:var(--control-bg);
+  --wire-gap:clamp(12px,1.2vw,18px);
+  --serial-view-height:clamp(310px,calc(100dvh - 556px),760px);
+  container:serial-page / inline-size;
+  color:var(--control-text);
+  max-width:1680px;
+  margin-inline:auto;
+}
+[data-serial-workbench][data-dark=true] {--wire-surface:#212223}
+.serial-head,.serial-session-tools,.serial-sessions,.serial-session,.serial-retry,.serial-terminal-toolbar {
+  display:flex;align-items:center;min-width:0;gap:8px;
+}
+.serial-head {justify-content:space-between;flex-wrap:wrap;margin-bottom:var(--wire-gap)}
+.serial-head > p {flex-basis:100%}
+.serial-probe[open] {order:4;flex-basis:100%}
+.serial-probe[open] > div {margin-top:10px}
+.serial-probe > summary {list-style:none}
+.serial-probe > summary:after {content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg);margin-bottom:3px}
+.serial-probe[open] > summary:after {transform:rotate(225deg);margin:3px 0 0}
+.serial-main {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--wire-gap)}
+.serial-main[hidden] {display:none}
+.serial-main > :is([data-serial-connection],.serial-connection-bar,.serial-terminal-desk) {
+  padding:14px 16px;border-radius:13px;background:var(--wire-surface);border:1px solid var(--wire-line);
+}
+.serial-port-line > div:first-child {max-width:36rem}
+.serial-port-line,.serial-ip-line {gap:10px}
+.serial-port-line label,.serial-ip-line label > span {color:var(--control-muted);display:block}
+.serial-ip-line label:first-child {max-width:26rem}
+.serial-ip-line label:not(:first-child) {max-width:10rem}
+.serial-retry {font-size:12px;color:var(--control-muted);min-height:36px;padding-inline:5px;cursor:pointer}
+.serial-retry:disabled {cursor:default}
+.serial-retry:before {
+  content:'';width:28px;height:16px;border-radius:18px;
+  background:radial-gradient(circle at 8px center,white 5px,transparent 6px),var(--control-border);
+}
+.serial-retry[aria-checked=true]:before {
+  background:radial-gradient(circle at 20px center,white 5px,transparent 6px),var(--control-solid);
+}
+.serial-session-tools {margin-left:auto;max-width:100%}
+.serial-sessions {overflow:auto;scrollbar-width:thin;padding:2px}
+.serial-session {flex:none;gap:0;border-radius:9px;color:var(--control-muted);border:1px solid transparent}
+.serial-session[data-current=true] {background:var(--control-tint);color:var(--control-accent);border-color:var(--wire-line)}
+.serial-session button {font-size:12px;cursor:pointer;white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis;padding:7px}
+.serial-session button:hover {background:var(--control-hover);border-radius:8px}
+.serial-session b {margin-right:6px;font-variant-numeric:tabular-nums}
+.serial-session-tools>.wb-btn {flex:none}
+.serial-surface[data-focused=true] {
+  position:fixed;inset:0;z-index:90;overflow:auto;padding:14px 20px;
+  background:var(--wb-page,#f7f9fc);
+}
+.serial-surface[data-focused=true]:has([data-dark=true]) {background:#181818}
+.serial-surface[data-focused=true] [data-serial-workbench] {max-width:none;--serial-view-height:clamp(320px,calc(100dvh - 405px),1200px)}
+.serial-desk-layout[data-maximized=true] {grid-template-columns:minmax(0,1fr);--serial-view-height:clamp(330px,60dvh,1200px)}
+.serial-desk-layout[data-maximized=true] > :is(:first-child,.serial-divider) {display:none}
+.serial-terminal-toolbar {flex-wrap:wrap}
+.serial-terminal-toolbar>p {margin-right:auto}
+.serial-console {position:relative;min-width:0;border-radius:10px;margin-top:12px;border:1px solid var(--wire-line);background:#f8fafc;padding:10px}
+[data-dark=true] .serial-console {background:#111827}
+.serial-console[data-style=classic] {background:#000}
+.serial-console-host {height:clamp(260px,calc(100dvh - 500px),1600px)}
+.serial-surface[data-focused=true] .serial-console-host {height:calc(100dvh - 345px);min-height:290px}
+.serial-find {position:absolute;top:8px;right:8px;max-width:calc(100% - 16px);z-index:9;box-shadow:var(--control-menu-shadow)}
+.serial-console-empty {position:absolute;inset:0;display:grid;place-items:center;align-content:center;gap:7px;pointer-events:none;color:var(--control-muted);font-size:13px}
+.serial-console[data-style=classic] .serial-console-empty {color:#a9aeb5}
+.serial-console-empty svg {margin-bottom:6px;color:var(--control-accent)}
+.serial-console-info {color:var(--control-muted);font-size:12px;margin-top:10px}
+.serial-console-info summary {cursor:pointer}
+.serial-console-info p {margin-top:5px}

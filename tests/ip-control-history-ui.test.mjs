@@ -77,6 +77,27 @@ test('history modal ignores stale reads, only current enabled row starts once; d
   assert.equal(clears,1);assert.match(text(ui.draw()),/暂无成功连接记录/);assert.deepEqual(starts,[item]);ui.dispose();
 });
 
+test('command chips read only IP favorites, refresh on edits, and fill only on deliberate clicks', () => {
+  const bytes = new Map();
+  const reads = [], fills = [];
+  const storage = { getItem:k=>{reads.push(k);return bytes.get(k)??null;},setItem:(k,v)=>bytes.set(k,v) };
+  commands.saveIpFavorite({name:'Screen',hex:'00 ff'},storage);
+  const network = { readIpFavorites:()=>commands.readIpFavorites(storage) };
+  reads.length=0;
+  const ui=mount('SerialFavorites',network,{network:true,active:true,onFill:item=>fills.push(item.hex)});
+  assert.ok(ui.button('Screen'));
+  assert(reads.every(key=>key.includes('ip-control.favorites')));
+  assert.deepEqual(fills,[]);
+  ui.button('Screen').props.onClick();
+  assert.deepEqual(fills,['00FF']);
+  const id=commands.readIpFavorites(storage)[0].id;
+  commands.saveIpFavorite({id,name:'Panel',hex:'00 ff'},storage);
+  ui.props({revision:2}); assert.ok(ui.button('Panel'));
+  ui.props({active:false}); assert.equal(ui.button('Panel'),undefined);
+  ui.props({network:false,items:[],active:true}); assert.equal(ui.button('Panel'),undefined);
+  assert.deepEqual(fills,['00FF']);
+});
+
 test('dedicated command library: add, rename without replacing bytes, fill only, delete, cancel and confirm history clear',async()=>{
   const raw=new Map([['adb-workbench.serial-preferences.v1','PRIVATE-COM-FAVORITES'],['adb-workbench.serial-history.v1','PRIVATE-COM-SEND']]);
   const storage={getItem:k=>raw.get(k)??null,setItem:(k,v)=>raw.set(k,v)}, fills=[];

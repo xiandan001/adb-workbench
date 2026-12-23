@@ -12,7 +12,7 @@ const button = (tree, name) => all(tree).find(node => node.type === 'button' && 
 
 function fixture(name, globals = {}) {
   const state = []; let cursor = 0, lazyCount = 0;
-  const symbols = ['AiContextButton', 'AlertTriangle', 'Cable', 'ChevronDown', 'Download', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'RotateCw', 'SelectMenu', 'ShieldCheck', 'SerialConnectionSettings', 'SerialDataView', 'SerialDriverCheck', 'SerialSchemeControls', 'SerialSelfCheck', 'SerialSelfCheckButton', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
+  const symbols = ['SerialDivider', 'AiContextButton', 'AlertTriangle', 'Cable', 'ChevronDown', 'Download', 'Loader2', 'Network', 'Plug', 'RefreshCw', 'RotateCw', 'SelectMenu', 'ShieldCheck', 'SerialConnectionSettings', 'SerialDataView', 'SerialDriverCheck', 'SerialSchemeControls', 'SerialSelfCheck', 'SerialSelfCheckButton', 'SerialSendPanel', 'SlidersHorizontal', 'Suspense', 'TerminalSquare', 'Unplug'];
   const runtime = {
     memo: component => component,
     ...Object.fromEntries(symbols.map(symbol => [symbol, symbol])), Fragment: 'fragment',
@@ -62,8 +62,7 @@ test('visible work modes only update the view and preserve the opened RS232, ter
     readSerialWorkspace: () => ({ mode: 'rs232', selectedPath: 'COM3', terminalSelectedPath: 'COM4', terminal: {} }),
     updateSerialWorkspace: props => changes.push(props.mode), readSerialTerminalStyle: () => 'classic',
     readSerialPreferences: defaultSerialPreferences, readSerialSchemeSelection: () => ({}), readSerialHistory: () => [],
-    window: { electronAPI: new Proxy({}, { get(_,key) {
-      if (key === 'protocolSimulation') return () => assert.fail('switching views must not start a simulation');
+    window: { electronAPI: new Proxy({}, { get() {
       assert.fail('changing tabs must not request a device action');
     } }) },
   });
@@ -108,5 +107,8 @@ test('connection bar keeps occupied ports disabled and sends only explicitly req
   assert.ok(all(tree).filter(node => node.type === 'SelectMenu').every(node => node.props.disabled));
   assert.ok(all(tree).some(node => node.children.includes(' · 有未保存记录')));
   button(tree, '断开串口').props.onClick();
-  assert.deepEqual(calls, [['advanced', true], 'connect', 'disconnect', 'disconnect']);
+  tree = render({ ...props, reconnect:{enabled:true, pending:true, attempt:2} });
+  assert.equal(button(tree, '自动重连').props.disabled, true);
+  button(tree, '停止重连').props.onClick();
+  assert.deepEqual(calls, [['advanced', true], 'connect', 'disconnect', 'disconnect', 'disconnect']);
 });
