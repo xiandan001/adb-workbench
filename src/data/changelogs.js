@@ -3,6 +3,16 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '6.1.1': {
+    title: 'v6.1.1',
+    date: '2026-12-23',
+    items: [
+      { type: 'feature', get text() { return tr('Android 投屏失败后，可在设备卡片上一键检查设备连接、文件传输和临时目录权限，按提示处理后直接重试。'); } },
+      { type: 'improve', get text() { return tr('投屏前自动检查 ADB 文件传输。遇到可恢复的传输中断时，仅对当前设备自动重试一次，并保留已知可用的无声模式。'); } },
+      { type: 'improve', get text() { return tr('更换 RK 或 MTK 固件后，首次点击“准备上电自动刷机”即可自动复核失效的文件信息。检测到固件被替换或依赖变化时仍会停止准备。'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '6.1.0': {
     title: 'v6.1.0',
     date: '2026-12-23',

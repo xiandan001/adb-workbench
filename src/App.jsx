@@ -1417,7 +1417,8 @@ function App() {
       }
     } catch (err) {
       const session = latestMirrors.current[deviceId];
-      const shownOnCard = session?.globalFallback && session.id !== request.previousId &&
+      const shownOnCard = session && session.id !== request.previousId &&
+        (!options?.binding || session.generation === options.binding.generation) &&
         (session.phase === 'failed' || session.phase === 'exited');
       if (!shownOnCard && stillCurrent()) {
         showToast(tr("投屏启动失败: {0}", { 0: err.message }));

@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
-  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview } = require('../electron/lib/firmware-direct-receipt.cjs');
+  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview, sameQuickSource } = require('../electron/lib/firmware-direct-receipt.cjs');
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-firmware-receipt-'));
@@ -105,6 +105,25 @@ test('MTK quick review and same-volume staging never stream a partition and keep
   await staged.release();
   await assert.rejects(fs.stat(alias), { code: 'ENOENT' });
   await fs.writeFile(f.image, 'now writable');
+});
+
+test('a new quick start can renew metadata but cannot switch files or reuse an old staging receipt', async t => {
+  const f = await fixture(t);
+  const before = await prepareMtkQuickReview(f.manifest);
+  const link = path.join(path.dirname(f.image), 'temp-link.img');
+  await fs.link(f.image, link);
+  await fs.unlink(link);
+  const after = await prepareMtkQuickReview(f.manifest);
+  assert.equal(sameQuickSource(before, after), true);
+  assert.equal(await revalidateDirectFirmware(after), true);
+  assert.equal(sameQuickSource(before, { ...after, path: 'different.xml' }), false);
+  assert.equal(sameQuickSource(before, { ...after, files: after.files.slice(1) }), false);
+  assert.equal(sameQuickSource(before, { ...after, project: 'different' }), false);
+  assert.equal(sameQuickSource(before, { ...after, chip: 'different' }), false);
+  await fs.writeFile(f.image, 'modified');
+  await fs.utimes(f.image, new Date(0), new Date(0));
+  assert.equal(await revalidateDirectFirmware(after), false);
+  assert.equal(sameQuickSource(after, await prepareMtkQuickReview(f.manifest)), false);
 });
 
 test('MTK stale selections fail before helper startup and a concurrent change fails under lease',async t=>{

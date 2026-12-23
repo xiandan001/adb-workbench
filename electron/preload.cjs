@@ -320,6 +320,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   firmwareStopBatch: (platform, jobId) => ipcRenderer.invoke('firmware:direct:stop-batch', platform, jobId),
   startScrcpy: (deviceId, settings, options) => ipcRenderer.invoke('scrcpy:start', { deviceId, settings, ...(options ? { options } : {}) }),
   mirrorGetState: () => ipcRenderer.invoke('mirror:state'),
+  mirrorDiagnose: ({ deviceId, sessionId }) => ipcRenderer.invoke('mirror:diagnose', { deviceId, sessionId }),
   mirrorConfirmProfile: args => ipcRenderer.invoke('mirror:confirm', args),
   mirrorForgetProfile: args => ipcRenderer.invoke('mirror:forget', args),
   onMirrorStateChanged: callback => {

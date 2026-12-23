@@ -137,6 +137,21 @@ async function prepareRkQuickReview(filePath, { signal } = {}) {
   return { path: file, chip: preflight.chip, files: before };
 }
 
+// Only for a new, not-yet-approved preparation. A metadata update can
+// invalidate ctime without changing the file ID, byte count or write time.
+function sameQuickSource(before, after) {
+  if (!after || before.path !== after.path || before.chip !== after.chip || before.project !== after.project ||
+      !Array.isArray(after.files) || before.files.length !== after.files.length) return false;
+  return before.files.every((original, index) => {
+    const fresh = after.files[index];
+    if (original.path !== fresh?.path || original.size !== fresh.size) return false;
+    if (original.identity === fresh.identity) return true;
+    const stamp = /^(-?\d+:\d+:\d+:-?\d+):-?\d+$/;
+    const key = stamp.exec(original.identity)?.[1];
+    return !!key && key === stamp.exec(fresh.identity)?.[1];
+  });
+}
+
 async function revalidateDirectFirmware(receipt) {
   if (!Array.isArray(receipt?.files) || !receipt.files.length) return false;
   try {
@@ -334,4 +349,4 @@ async function stageMtkQuickReview(receipt, {
 }
 
 module.exports = { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
-  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview };
+  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview, sameQuickSource };

@@ -474,7 +474,7 @@ test('a different device at the saved port and a missing format acknowledgement 
 });
 
 function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm, watchdog = true,
-  claimStation, toolsIdle = async () => true,
+  claimStation, quickSource, toolsIdle = async () => true,
   deferWatchReady = false, stagedDigest, checkedDigest, sessionReview = false, holdWriter = false,
   confirmChecked = checked, confirmResponse = 1, quick = false, quickStageError, quickLeaseActive = true } = {}) {
   const profiles = sessionReview ? sessionProfiles : legacyProfiles;
@@ -538,6 +538,7 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
       ...(quick ? {
         prepareMtkQuickReview: async file => {
           reads.push(file);
+          if (quickSource) return quickSource.snapshot(file, profile);
           return { chip: profile.chip, project: profile.project,
             path: reviewedPath, files: [{ path: reviewedPath, identity: 'fixture' }] };
         },
@@ -564,13 +565,14 @@ function coldMtkFixture({ mode = 'download-only', checked = true, duringConfirm,
           };
         },
       }),
-      revalidateDirectFirmware: async () => true,
+      revalidateDirectFirmware: quickSource?.validate || (async () => true),
       stageDirectFirmware: async (_platform, receipt) => ({ firmware: { ...receipt, path: 'C:/staged/flash.xml' } }),
     },
   });
-  const id = api.rememberFile('mtk', 'C:/input/flash.xml', frame);
+  let id = api.rememberFile('mtk', 'C:/input/flash.xml', frame);
   const controls = {
     api, call, confirmations, writes, reads, preloader,
+    select(file) { id = api.rememberFile('mtk', file, frame); },
     click: patch => call('arm',{firmwareId:id,coldStart:true,mode},
       {platform:'mtk',firmwareId:id,mode,board:profile.board,file:'flash.xml',...patch}),
     vendor: () => vendor,
@@ -692,6 +694,77 @@ test('MTK trusted local click authorizes this exact selection only, retaining US
   const rejected=coldMtkFixture({quick:true,sessionReview:true,watchdog:false});
   await rejected.validateFile();
   assert.equal((await rejected.arm({localStart:true})).code,'flash-invalid-request');
+});
+
+test('a newly selected MTK package with stale metadata reaches power-on waiting on the first click', async () => {
+  const file = 'C:/new/download_agent/flash.xml';
+  for (const mode of ['download-only', 'format-all-download']) {
+    let stamp = '1:7:404:10:20';
+    const quickSource = {
+      snapshot: (path, profile) => ({ path, chip: profile.chip, project: profile.project, files: [{ path, identity: stamp }] }),
+      validate: async receipt => receipt.files[0].identity === stamp,
+    };
+    const f = coldMtkFixture({ mode, quickSource, quick: true, sessionReview: true, watchdog: false, holdWriter: true });
+    await f.validateFile();
+    f.select(file);
+    await f.validateFile();
+    stamp = '1:7:404:10:21';
+    assert.equal((await f.click()).ok, true);
+    await flush();
+    assert.equal((await f.call('state')).job.phase, 'authorizing');
+    assert.deepEqual(f.reads, ['C:/input/flash.xml', file, file]);
+    assert.equal(f.confirmations.length, mode === 'format-all-download' ? 1 : 0);
+    assert.equal(f.quickStages(), 1);
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.writes[0].firmware.files[0].identity, stamp);
+    f.vendor().onReady({ timeoutMs: 8000 });
+    assert.equal((await f.call('state')).job.phase, 'armed');
+    f.vendor().settle({ transferCompleted: false, code: 'mtk-wait-expired' });
+    await flush();
+  }
+});
+
+test('the first click never approves a new dependency, a replaced image or another stale receipt', async () => {
+  for (const change of ['file', 'mtime', 'path', 'still-changing']) {
+    let stamp = '1:2:8192:100:101', dependency = 'boot.img';
+    const quickSource = {
+      snapshot: (path, profile) => ({ path, chip: profile.chip, project: profile.project,
+        files: [{ path, identity: '1:1:404:10:20' }, { path: dependency, identity: stamp }] }),
+      validate: async receipt => change !== 'still-changing' && receipt.files[1].identity === stamp,
+    };
+    const f = coldMtkFixture({ mode: 'format-all-download', quickSource, quick: true, sessionReview: true, watchdog: false });
+    await f.validateFile();
+    if (change === 'path') dependency = 'other.img';
+    stamp = change === 'file' ? '1:3:8192:100:102' : change === 'mtime' ? '1:2:8192:101:102' : '1:2:8192:100:102';
+    await f.click();
+    await flush();
+    assert.equal((await f.call('state')).job.code, 'flash-firmware-changed', change);
+    assert.equal(f.reads.length, 2);
+    assert.equal(f.confirmations.length + f.quickStages() + f.usbReads() + f.writes.length, 0);
+  }
+});
+
+test('an old MTK refresh cannot arm after cancellation or a same-path reselection', async () => {
+  for (const action of ['cancel', 'replace']) {
+    let resume, calls = 0;
+    const quickSource = {
+      snapshot: async (path, profile) => {
+        if (++calls === 2) await new Promise(resolve => { resume = resolve; });
+        return { path, chip: profile.chip, project: profile.project, files: [{ path, identity: '1:2:3:4:5' }] };
+      },
+      validate: async () => calls > 1,
+    };
+    const f = coldMtkFixture({ quickSource, quick: true, sessionReview: true, watchdog: false });
+    await f.validateFile();
+    const { job } = await f.click();
+    await flush();
+    assert.equal((await f.click()).code, 'flash-busy');
+    if (action === 'cancel') await f.call('cancel', job.id);
+    else f.select('C:/input/flash.xml');
+    resume();
+    await flush();
+    assert.equal(f.confirmations.length + f.quickStages() + f.usbReads() + f.writes.length, 0);
+  }
 });
 
 test('MTK pins eligible XML quickly and requires just one real job confirmation before protected dispatch', async () => {
@@ -1012,7 +1085,7 @@ test('cold MTK never writes an unconfirmed, ambiguous, reassigned or cross-platf
   }
 });
 
-function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = false, sessionReview = fastRk,
+function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = false, sessionReview = fastRk, validateSource,
   stagedDigest = 'c'.repeat(64), ask, beforeChip, beforeWrite, writeOk = false } = {}) {
   const profiles = sessionReview ? sessionProfiles : legacyProfiles;
   const def = profiles.find(row => row.platform === 'rk');
@@ -1067,7 +1140,7 @@ function coldRkFixture({ malformed = false, checkboxChecked = true, fastRk = fal
           contentSha256: fastRk ? 'd'.repeat(64) : def.contentSha256, files: [{ path: 'C:/sealed/update.img', identity: 'sealed' }] },
           release: () => calls.push('release') };
       },
-      revalidateDirectFirmware: async record => record.path === 'C:/sealed/update.img' ? sealCurrent : sourceCurrent,
+      revalidateDirectFirmware: async record => record.path === 'C:/sealed/update.img' ? sealCurrent : validateSource ? validateSource(record) : sourceCurrent,
     },
   });
   const call = (verb, payload) => handlers.get('firmware:direct:' + verb)({ senderFrame: frame }, 'rk', payload);
@@ -1124,6 +1197,18 @@ for (const platform of ['mtk', 'rk']) test(platform + ' production IPC cannot ar
   assert.equal(state.job, null);
   assert.deepEqual(platform === 'mtk' ? f.confirmations : f.prompts, []);
   assert.equal(platform === 'mtk' ? f.writes.length : f.calls.filter(v => v === 'write').length, 0);
+});
+
+test('RK quick source recovers one transient selection read before staging exactly once', async () => {
+  let reads = 0;
+  const f = coldRkFixture({ fastRk: true, validateSource: () => ++reads > 1 });
+  await f.validateFile();
+  await f.click();
+  await flush();
+  assert.equal((await f.call('state')).job.phase, 'waiting');
+  assert.equal(f.calls.filter(item => item === 'quick-source').length, 2);
+  assert.equal(f.calls.filter(item => item === 'one-pass-staging').length, 1);
+  assert.equal(f.calls.includes('write'), false);
 });
 
 test('RK trusted button skips both dialogs, retaining source integrity and post-arm single-board detection',async()=>{

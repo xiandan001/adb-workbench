@@ -1,4 +1,7 @@
 {
+  "Android 投屏失败后，可在设备卡片上一键检查设备连接、文件传输和临时目录权限，按提示处理后直接重试。": "If Android mirroring fails, check the device connection, file transfer and temporary folder permissions in one click on the device card. Follow the guidance and retry right there.",
+  "投屏前自动检查 ADB 文件传输。遇到可恢复的传输中断时，仅对当前设备自动重试一次，并保留已知可用的无声模式。": "ADB file transfer is checked before mirroring. Recoverable transfer failures are retried once for the current device only, keeping audio off if that mode worked before.",
+  "更换 RK 或 MTK 固件后，首次点击“准备上电自动刷机”即可自动复核失效的文件信息。检测到固件被替换或依赖变化时仍会停止准备。": "After switching RK or MTK firmware, the first click to prepare for automatic flashing at power-on now rechecks stale file information. Preparation still stops if the firmware was replaced or its dependencies changed.",
   "调整会话列表宽度": "Resize session list",
   "昨天": "Yesterday",
   "更早": "Earlier",

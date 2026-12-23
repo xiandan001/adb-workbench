@@ -13,7 +13,8 @@ const fail = code => Object.assign(new Error({
 let singleton;
 
 function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, activities, resolveRef = resolveDeviceRef, readIdentity = readMirrorIdentity,
-  identityTimeoutMs = 1500, textureStableMs = 1500 } = {}) {
+  inspectTransfer = options => require('./mirror-transfer.cjs').inspectMirrorTransfer(options),
+  retryDelayMs = 300, identityTimeoutMs = 1500, textureStableMs = 1500 } = {}) {
   const contexts = new Map(), ownerGenerations = new WeakMap();
   function authorize(event) {
     const owner = getOwner(), contents = owner?.webContents;
@@ -25,11 +26,14 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, acti
     const generation = ownerGenerations.get(contents);
     return () => { const current = getOwner(); if (current !== owner || owner.isDestroyed() || contents.isDestroyed() || contents !== current.webContents || generation !== ownerGenerations.get(contents)) throw fail('MIRROR_OWNER'); };
   }
-  function verify(context) {
-    if (context.cancelled || !state.active(context.ticket)) throw fail('MIRROR_SESSION');
-    const current = resolveRef(context.ticket.deviceId);
+  function connection(context) {
+    const current = resolveRef(context.ticket.deviceId, { deviceRef: context.ref });
     if (current.status !== 'device' || current.generation !== context.ref.generation || current.targetKey !== context.ref.targetKey || current.transport !== context.ref.transport) throw fail('MIRROR_DEVICE_CHANGED');
     return current;
+  }
+  function verify(context) {
+    if (context.cancelled || !state.active(context.ticket)) throw fail('MIRROR_SESSION');
+    return connection(context);
   }
   async function identity(context) {
     let timer;
@@ -136,7 +140,71 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, acti
     context.textureTimer = null;
     if (options.useGlobal) context.settings = { ...context.globalSettings };
   }
-  return { prepare, observe, snapshot: () => state.snapshot(),
+  function inspect(context, full, guard) {
+    guard();
+    return inspectTransfer({ deviceId: context.ticket.deviceId, deviceRef: context.ref, guard, full });
+  }
+  function checkActive(context) {
+    context.checkOwner();
+    verify(context);
+  }
+  function rejectTransfer(context, reason) {
+    state.fail(context.ticket, reason);
+    context.activity?.finish('failed');
+    throw Object.assign(new Error(tr('投屏文件传输未完成，请检查设备连接。')), { code: reason });
+  }
+  function recoverTransfer(ticket, reason) {
+    const context = contexts.get(ticket.id);
+    if (!context || context.ref.transport !== 'adb') throw fail('MIRROR_SESSION');
+    checkActive(context);
+    if (!['ADB_SYNC_CLOSED', 'ADB_PUSH_FAILED', 'ADB_TIMEOUT'].includes(reason)) rejectTransfer(context, reason);
+    if (state.current(ticket).attemptNumber === 0) state.update(ticket, { attemptNumber: 1, reason });
+    const useGlobal = Boolean(state.current(ticket).profileUsed);
+    beginFallback(ticket, 1, { transfer: true, withoutAudio: false, useGlobal });
+    context.stop = null;
+    // A fresh device-bound sync connection, never a server restart or USB reset.
+    return new Promise(resolve => setTimeout(resolve, retryDelayMs)).then(async () => {
+      const result = await inspect(context, true, () => checkActive(context));
+      checkActive(context);
+      if (result.reason !== 'ADB_TIMEOUT' && [result.connection, result.transfer, result.directory].includes('failed')) {
+        rejectTransfer(context, result.reason);
+      }
+    }).catch(error => {
+      // A late close can arrive after the startup IPC has already resolved.
+      const code = context.cancelled ? 'USER_STOP' : error.code === 'MIRROR_DEVICE_CHANGED' ? 'DEVICE_DISCONNECTED' : 'UNKNOWN';
+      if (state.fail(ticket, code)) context.activity?.finish('failed');
+      throw error;
+    });
+  }
+  async function checkTransfer(ticket) {
+    const context = contexts.get(ticket.id);
+    if (!context || context.ref.transport !== 'adb') throw fail('MIRROR_SESSION');
+    const result = await inspect(context, false, () => checkActive(context));
+    checkActive(context);
+    // A slow optional probe is inconclusive. Let scrcpy use its own startup budget.
+    if (result.reason === 'ADB_TIMEOUT' || (result.connection !== 'failed' && result.transfer !== 'failed')) return false;
+    await recoverTransfer(ticket, result.reason);
+    return true;
+  }
+  async function diagnose(event, args) {
+    const checkOwner = authorize(event), context = contexts.get(args?.sessionId);
+    if (!context || context.ticket.deviceId !== args?.deviceId || context.ref.transport !== 'adb') throw fail('MIRROR_SESSION');
+    const guard = () => {
+      checkOwner();
+      const current = state.current(context.ticket);
+      if (!current || !['failed', 'exited'].includes(current.phase) ||
+          ['CLEAN_EXIT', 'WINDOW_CLOSED', 'USER_STOP'].includes(current.reason)) throw fail('MIRROR_SESSION');
+      connection(context);
+    };
+    guard();
+    if (!context.diagnosis) {
+      context.diagnosis = inspect(context, true, guard).finally(() => { context.diagnosis = null; });
+    }
+    const report = await context.diagnosis;
+    guard();
+    return { ok: true, ...report };
+  }
+  return { prepare, observe, checkTransfer, recoverTransfer, diagnose, snapshot: () => state.snapshot(),
     bindStop(ticket, stop) {
       const context = contexts.get(ticket.id);
       if (context && state.active(ticket)) context.stop = stop;
@@ -147,8 +215,7 @@ function createMirrorWorkflow({ profiles, state = mirrorSessions, getOwner, acti
     fail(ticket, reason) {
       const context = contexts.get(ticket.id);
       clearTimeout(context?.textureTimer);
-      state.fail(ticket, reason);
-      context?.activity?.finish('failed');
+      if (state.fail(ticket, reason)) context?.activity?.finish('failed');
     },
     completeHdc(ticket, ordinal) {
       const context = contexts.get(ticket.id); if (!context || !Number.isSafeInteger(ordinal)) return;
@@ -173,6 +240,9 @@ function register(ipcMain, activities) {
   singleton = createMirrorWorkflow({ profiles, activities, getOwner: ctx.getMainWindow });
   mirrorSessions.setNotify(value => { const owner = ctx.getMainWindow(); if (owner && !owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send('mirror:changed', value); });
   ipcMain.handle('mirror:state', event => { singleton.authorize(event)(); return { ok: true, ...singleton.snapshot() }; });
+  ipcMain.handle('mirror:diagnose', async (event, args) => {
+    try { return await singleton.diagnose(event, args); } catch { return { ok: false }; }
+  });
   for (const method of ['confirm', 'forget']) ipcMain.handle('mirror:' + method, async (event, args) => {
     try { return await singleton[method](event, args); } catch { return { ok: false, error: tr('投屏会话或设备已变化，请核对当前设备后重试。') }; }
   });

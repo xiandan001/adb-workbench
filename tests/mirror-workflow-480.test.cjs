@@ -20,7 +20,7 @@ async function fixture(t, options = {}) {
   const identity = deviceComparisonIdentity(transport === 'hdc' ? { transport: 'hdc', harmonyUdid: 'aabbccdd11223344' } : { androidId: 'aabbccdd11223344' });
   const ref = deviceId => ({ id: deviceId, transport, targetKey: deviceId, status: 'device', generation });
   const workflow = createMirrorWorkflow({ profiles, state, getOwner: () => owner, resolveRef: ref,
-    textureStableMs: options.textureStableMs,
+    textureStableMs: options.textureStableMs, inspectTransfer: options.inspectTransfer,
     identityTimeoutMs: options.identityTimeoutMs || 1500, readIdentity: async () => { reads++; return options.readIdentity ? options.readIdentity(identity) : identity; } });
   return { workflow, state, profiles, event, filename, contents, ref, reads: () => reads, replace() { generation++; } };
 }
@@ -36,6 +36,31 @@ async function waitForProfile(h,deviceId) {
   }
   return (await h.profiles.list()).profiles[0];
 }
+
+test('a manual diagnosis is read-only, single-flight, and fenced to the failed session and owner', async t => {
+  let calls = 0, resolve;
+  const h = await fixture(t, { inspectTransfer: ({ deviceId, full, guard }) => {
+    assert.equal(deviceId, 'fixture'); assert.equal(full, true); guard(); calls++;
+    return new Promise(done => { resolve = done; });
+  }});
+  const {ticket} = await h.workflow.prepare(h.event, 'fixture');
+  const args = { sessionId:ticket.id, deviceId:'fixture' };
+  const inspect = () => h.workflow.diagnose(h.event, args);
+  await assert.rejects(inspect(), { code:'MIRROR_SESSION' });
+  h.workflow.fail(ticket,'ADB_SYNC_CLOSED');
+  await assert.rejects(h.workflow.diagnose({}, args), { code:'MIRROR_OWNER' });
+  await assert.rejects(h.workflow.diagnose(h.event, {...args, deviceId:'different'}), { code:'MIRROR_SESSION' });
+  const first = inspect(), second = inspect();
+  assert.equal(calls,1);
+  const result = { connection:'ok', transfer:'ok', directory:'ok', reason:'NONE' };
+  resolve(result);
+  for (const pending of [first, second]) assert.deepEqual(await pending, { ok:true, ...result });
+  assert.equal(h.state.get('fixture').reason, 'ADB_SYNC_CLOSED');
+  const stale = inspect();
+  h.replace();
+  resolve(result);
+  await assert.rejects(stale, { code:'MIRROR_DEVICE_CHANGED' });
+});
 
 test('stable Android output remembers safe options in the background without reporting a manual confirmation', async t=>{
   const h=await fixture(t,{textureStableMs:5});

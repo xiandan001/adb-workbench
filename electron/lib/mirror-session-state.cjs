@@ -33,14 +33,15 @@ function createMirrorSessionState({ now = Date.now, id = randomUUID, notify = ()
       ...(diagnostic.exitCode !== undefined ? { exitCode: diagnostic.exitCode } : {}) });
     change(row, patch); return true;
   }
-  function beginFallback(ticket, fromAttempt, { useGlobal = false, withoutAudio = true } = {}) {
+  function beginFallback(ticket, fromAttempt, { useGlobal = false, withoutAudio = true, transfer = false } = {}) {
     const row = current(ticket);
     if (!row || row.transport !== 'adb' || fromAttempt !== 1 || row.attemptNumber !== fromAttempt) return false;
     if (useGlobal && !row.profileUsed) return false;
     const textureOnly = row.phase === 'running' && row.readiness === 'texture' && !row.pictureConfirmed;
-    if (row.phase !== 'starting' && !textureOnly && !(useGlobal && row.phase === 'unconfirmed')) return false;
+    if (row.phase !== 'starting' && !textureOnly && !((useGlobal || transfer) && row.phase === 'unconfirmed')) return false;
     change(row, { attemptNumber: 2, phase: 'starting', readiness: 'none', pictureConfirmed: false,
       reason: withoutAudio ? 'AUDIO_CAPTURE' : 'NONE', audioMode: withoutAudio ? 'disabled' : 'default',
+      ...(transfer ? { transferRetry: true } : {}),
       ...(useGlobal ? { profileUsed: false, globalFallback: true } : {}) });
     return true;
   }

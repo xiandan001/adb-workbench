@@ -5,7 +5,7 @@ const { tr } = require('./localization.cjs');
 const { createFirmwareDirectFlow } = require('./firmware-direct-flow.cjs');
 const { createFirmwareBatch } = require('./firmware-direct-batch.cjs');
 const { prepareDirectFirmware, revalidateDirectFirmware, stageDirectFirmware, prepareStagedDirectFirmware,
-  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview } = require('./firmware-direct-receipt.cjs');
+  prepareMtkQuickReview, stageMtkQuickReview, prepareRkQuickReview, sameQuickSource } = require('./firmware-direct-receipt.cjs');
 const { preflightFirmware } = require('./firmware-preflight.cjs');
 const { acceptedFlashProfiles } = require('./firmware-direct-profiles.cjs');
 const { parseAdbDeviceRows } = require('./adb-device-parser.cjs');
@@ -250,6 +250,20 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
     try { return await firmware.revalidateDirectFirmware(review.receipt) === true; }
     catch { return false; }
   }
+  async function checkStartSource(platform, review, batch, signal) {
+    if (await unchangedReview(review)) return true;
+    if ((!review.quick && !review.rkDeferred) || batch?.sealed() || signal.aborted || !ownsSessionReview(platform, review)) return false;
+    // Refresh once before confirmation, never during staging, handoff or writing.
+    try {
+      const source = review.selection.filePath;
+      const fresh = review.quick ? await firmware.prepareMtkQuickReview(source, { signal })
+        : await firmware.prepareRkQuickReview(source, { signal });
+      if (!sameQuickSource(review.receipt, fresh) || !await firmware.revalidateDirectFirmware(fresh) ||
+          signal.aborted || !ownsSessionReview(platform, review)) return false;
+      review.receipt = fresh;
+      return true;
+    } catch { return false; }
+  }
   const unchangedRkSource = plan => !plan.sessionReview?.rkDeferred || unchangedReview(plan.sessionReview);
   function askFirmwareTrust(receipt, profile, mode, digest) {
     return ask({
@@ -454,8 +468,8 @@ function registerFirmwareDirectWorkspace(ipcMain, options) {
         const sessionReview = sessionReviewForArm(platform, firmwareId, mode, frame, owner);
         const quick = sessionReview?.quick === true;
         if (requiresSessionReview(platform, mode) && !sessionReview) return fail('flash-firmware-review-required');
-        if (sessionReview && !await unchangedReview(sessionReview)) {
-          if (ownsSessionReview(platform, sessionReview)) invalidateSessionReview(platform);
+        if (sessionReview && !await checkStartSource(platform, sessionReview, batch, signal)) {
+          if (!signal.aborted && ownsSessionReview(platform, sessionReview)) invalidateSessionReview(platform);
           return fail('flash-firmware-changed');
         }
         if (sessionReview && !ownsSessionReview(platform, sessionReview)) return fail('flash-firmware-review-required');

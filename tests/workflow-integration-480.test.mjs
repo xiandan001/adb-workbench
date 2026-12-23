@@ -75,6 +75,12 @@ test('mirror retry uses the selected target; success and an unconfirmed process 
   };
   await start('A');
   assert.equal(notices.length, 1, 'the global retry failure is already visible on the card');
+  globals.window.electronAPI.startScrcpy = async () => {
+    globals.latestMirrors.current.A = { id: 'transfer', deviceId: 'A', phase: 'failed', reason: 'ADB_SYNC_CLOSED', transferRetry: true };
+    throw Error('push failed');
+  };
+  await start('A');
+  assert.equal(notices.length, 1, 'a transfer failure belongs on the current card, not in a second toast');
 });
 
 test('a late start reply cannot report failure after a clean close or clear the next launch', async () => {

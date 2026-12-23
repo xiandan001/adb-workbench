@@ -1,0 +1,54 @@
+.mirror-recovery {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb,var(--control-danger) 18%,var(--control-border));
+  border-radius: 12px;
+  color: var(--control-text);
+  background: color-mix(in srgb,var(--control-danger) 4%,var(--control-field));
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.mirror-issue { display: flex; align-items: flex-start; gap: 10px; }
+.mirror-issue > span {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: color-mix(in srgb,var(--control-danger) 12%,transparent);
+  color: var(--control-danger);
+}
+.mirror-issue > div { flex: 1; min-width: 0; }
+.mirror-issue > button { margin: -5px -5px 0 0; }
+.mirror-issue strong { font-size: 14px; }
+.mirror-issue small { font-size: 12px; color: var(--control-muted); }
+.mirror-issue strong + small { margin-inline-start: 6px; }
+.mirror-recovery p { margin-top: 4px; color: var(--control-muted); }
+.mirror-recovery .wb-actions { margin-top: 10px; gap: 6px; }
+.mirror-recovery .mirror-report { margin-inline-start: auto; }
+.device-card-actions .mirror-recovery .wb-primary:enabled:hover { background: var(--control-solid-hover); }
+.mirror-check {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--control-border);
+}
+.mirror-check dl {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,96px),1fr));
+  margin: 8px 0;
+}
+.mirror-check dt { color: var(--control-muted); }
+.mirror-check dd { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-weight: 600; }
+.mirror-check dd > svg { flex: none; }
+.mirror-check dd[data-state="ok"] { color: var(--control-accent); }
+.mirror-check dd[data-state="failed"] { color: var(--control-danger); }
+@container (min-width: 500px) {
+  .mirror-recovery .wb-actions, .mirror-recovery [aria-live] { margin-inline-start: 40px; }
+}
+@container (max-width: 380px) {
+  .mirror-check dl { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .mirror-check dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+}

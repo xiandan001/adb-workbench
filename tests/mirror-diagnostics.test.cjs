@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createMirrorDiagnostics, normalizeMirrorLogEvent } = require('../electron/lib/mirror-diagnostics.cjs');
+const { createMirrorDiagnostics, normalizeMirrorLogEvent, classifyAdbTransferError } = require('../electron/lib/mirror-diagnostics.cjs');
 
 test('semantic diagnostics retain only fixed classifications and numeric/version/dimension metadata', () => {
   let now = 10; const rows = [], monitor = createMirrorDiagnostics({ transport: 'adb', mirrorNumber: 1, attemptNumber: 2, phase: 'launch', record: row => rows.push(row), now: () => now });
@@ -44,4 +44,79 @@ test('optional recording errors never change classification results or process b
 test('the legacy demux/audio cross-line fallback remains recognized without retaining full output', () => {
   const monitor = createMirrorDiagnostics({ transport: 'adb' }); monitor.output(Buffer.from('INFO: Audio capture enabled\n'));
   assert.equal(monitor.output(Buffer.from('ERROR: Demuxer error\n'), 'stderr').audioStartupFailure, true); assert.equal(monitor.bufferedBytes(), 0);
+});
+
+const pushFailure = 'ERROR: "adb push" returned with value 1\r\n';
+const genericFailure = 'ERROR: Server connection failed\n';
+
+test('RK3576: preserve sync closure across pipe splits, push exit and server failure without recording raw output', () => {
+  const output = Buffer.from('adb: error: connect failed: closed\r\n' + pushFailure + genericFailure);
+  for (let offset = 0; offset <= output.length; offset++) {
+    const rows = [], monitor = createMirrorDiagnostics({ transport: 'adb', record: row => rows.push(row) });
+    monitor.output(output.subarray(0, offset), 'stderr');
+    monitor.output('INFO: ADB device found: PRIVATE_DEVICE\n', 'stdout');
+    const flags = monitor.output(output.subarray(offset), 'stderr');
+    assert.equal(flags.failureReason, 'ADB_SYNC_CLOSED');
+    assert.equal(flags.deviceUnavailable, false);
+    monitor.finish('exit', { exitCode: 1, reason: 'EARLY_EXIT' });
+    assert.equal(rows.at(-1).reason, flags.failureReason);
+    assert.ok(rows.at(-1).diagnosticTail.includes(flags.failureReason));
+    assert.deepEqual(normalizeMirrorLogEvent(rows.at(-1)), rows.at(-1));
+    assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_DEVICE|connect failed|adb push/);
+    assert.equal(monitor.bufferedBytes(), 0);
+  }
+});
+
+test('probe and mirror agree on transfer failures; device loss and authorization stop recovery', () => {
+  for (const [text, expected] of [
+    ['adb: error: connect failed: closed', 'ADB_SYNC_CLOSED'],
+    ['adb.exe: error: failed to copy to /data/local/tmp: No space left on device', 'ADB_STORAGE_FULL'],
+    ["adb: error: failed to copy: remote couldn't create file: Permission denied", 'ADB_WRITE_DENIED'],
+    ['adb: error: Permission denied', 'ADB_WRITE_DENIED'],
+    ['adb shell: Permission denied', 'AUTHORIZATION'],
+    ['adb: error: failed to copy file: Read-only file system', 'ADB_WRITE_DENIED'],
+    ['adb: error: connect failed: Operation timed out', 'ADB_TIMEOUT'],
+    ['adb: error: device unauthorized.', 'AUTHORIZATION'],
+    ["adb.exe: device 'PRIVATE' not found", 'DEVICE_DISCONNECTED'],
+    ['adb: error: device offline', 'DEVICE_DISCONNECTED'],
+    [pushFailure, 'ADB_PUSH_FAILED'],
+  ]) {
+    assert.equal(classifyAdbTransferError(text), expected, text);
+    const monitor = createMirrorDiagnostics({ transport: 'adb' });
+    monitor.output(text + '\n', 'stderr');
+    const flags = monitor.output(pushFailure + genericFailure, 'stderr');
+    assert.equal(flags.failureReason, expected, text);
+    assert.equal(flags.deviceUnavailable, ['AUTHORIZATION', 'DEVICE_DISCONNECTED'].includes(expected));
+  }
+  assert.equal(classifyAdbTransferError(''), null);
+  assert.equal(classifyAdbTransferError('unknown cause'), null);
+});
+
+test('push evidence may arrive before the copy error, but cannot override a device loss or an explicit stop', () => {
+  const rows = [], monitor = createMirrorDiagnostics({ transport: 'adb', record: row => rows.push(row) });
+  assert.equal(monitor.output(pushFailure, 'stderr').failureReason, 'ADB_PUSH_FAILED');
+  assert.equal(monitor.output('adb: error: connect failed: closed\n', 'stdout').failureReason, 'ADB_SYNC_CLOSED');
+  assert.equal(monitor.output('ERROR: device offline\n', 'stderr').failureReason, 'DEVICE_DISCONNECTED');
+  assert.equal(monitor.output(genericFailure, 'stderr').failureReason, 'DEVICE_DISCONNECTED');
+  monitor.finish('stop', { reason: 'USER_STOP' });
+  assert.equal(rows.at(-1).reason, 'USER_STOP');
+});
+
+test('no inferred push from a generic connection issue, decoder failure, or HDC output', () => {
+  for (const [text, expected] of [
+    ['ERROR: Connection closed', undefined],
+    ['adb: error: connect failed: closed', undefined],
+    ['ERROR: timeout waiting for video', undefined],
+    ['ERROR: Video encoder failed', 'VIDEO_ENCODER'],
+    ['ERROR: MediaCodec decoder error', 'VIDEO_DECODER'],
+    ['ERROR: unauthorized', 'AUTHORIZATION'],
+    ['ERROR: device disconnected', 'DEVICE_DISCONNECTED'],
+  ]) {
+    const monitor = createMirrorDiagnostics({ transport: 'adb' });
+    const flags = monitor.output(text + '\n' + genericFailure, 'stderr');
+    assert.equal(flags.failureReason, expected, text);
+    if (!expected) assert.equal(Object.hasOwn(flags, 'failureReason'), false);
+  }
+  const hdc = createMirrorDiagnostics({ transport: 'hdc' });
+  assert.equal(hdc.output('adb: error: connect failed: closed\n' + pushFailure).failureReason, undefined);
 });

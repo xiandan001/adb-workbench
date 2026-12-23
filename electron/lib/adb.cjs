@@ -89,7 +89,7 @@ function stopScrcpyStartupProcess(proc) {
 
 function probeScrcpyAudio(deviceId, scrcpyPath, args, options = {}) {
   return new Promise((resolve) => {
-    let settled = false, timer = null, audioFailed = false;
+    let settled = false, timer = null, audioFailed = false, failureReason;
     const mirrorNumber = options.mirrorNumber || ++scrcpyMirrorSequence;
     const monitor = createMirrorDiagnostics({ transport: 'adb', mirrorNumber, attemptNumber: 0, phase: 'audio-probe', audioMode: 'required-probe', record: row => { applicationLog.record(row); options.onDiagnostic?.(row); } });
     monitor.event('probe');
@@ -111,9 +111,18 @@ function probeScrcpyAudio(deviceId, scrcpyPath, args, options = {}) {
       if (shouldStop) { monitor.event('stop', { phase: 'stopping', reason: audioFailed ? 'AUDIO_CAPTURE' : 'NONE' }); stopScrcpyStartupProcess(proc).then(() => resolve(result)); }
       else resolve(result);
     };
-    const handleOutput = (data, channel) => { if (!settled && monitor.output(data, channel).audioStartupFailure) { audioFailed = true; finish(false); } };
+    const handleOutput = (data, channel) => {
+      if (settled) return;
+      const status = monitor.output(data, channel);
+      failureReason = status.failureReason;
+      if (status.audioStartupFailure) { audioFailed = true; finish(false); }
+    };
     const handleStdout = data => handleOutput(data, 'stdout'), handleStderr = data => handleOutput(data, 'stderr');
-    const handleClose = (code, signal) => { monitor.finish('exit', { exitCode: code, signal, reason: audioFailed ? 'AUDIO_CAPTURE' : code === 0 ? 'CLEAN_EXIT' : 'EARLY_EXIT' }); detach(); finish(!audioFailed, false); };
+    const handleClose = (code, signal) => {
+      if (!settled && code !== 0 && failureReason?.startsWith('ADB_')) options.onTransferFailure?.(failureReason);
+      monitor.finish('exit', { exitCode: code, signal, reason: audioFailed ? 'AUDIO_CAPTURE' : code === 0 ? 'CLEAN_EXIT' : failureReason || 'EARLY_EXIT' });
+      detach(); finish(!audioFailed, false);
+    };
     const handleError = () => { monitor.finish('failure', { reason: 'SPAWN_FAILED' }); finish(true, false); };
     const handleSpawn = () => monitor.event('spawn');
     proc.stdout?.on('data', handleStdout); proc.stderr?.on('data', handleStderr);
@@ -142,17 +151,24 @@ function startScrcpyProcess(deviceId, scrcpyPath, args, options = {}) {
     };
     const settle = callback => { if (settled) return; settled = true; clearStartup(); if (proc) unref(); callback(); };
     // Reserve attempt 2 before the old process can publish a terminal state.
-    // Profile recovery and audio downgrade share the same single retry.
+    // Transfer recovery, profile fallback and audio downgrade share one retry.
     const retryStartup = audioFailed => {
       if (retrying || flags.deviceUnavailable || (settled && reportedReady)) return false;
-      if (!options.onGlobalFallback && !(audioFailed && retryWithoutAudio && !settled)) return false;
+      const transfer = !reportedReady && flags.failureReason?.startsWith('ADB_');
+      if (transfer) {
+        if (!options.onTransferRetry || !['ADB_SYNC_CLOSED', 'ADB_TIMEOUT', 'ADB_PUSH_FAILED'].includes(flags.failureReason)) return false;
+      } else if (!options.onGlobalFallback && !(audioFailed && retryWithoutAudio && !settled)) return false;
       retrying = true;
       settled = true;
       clearStartup();
-      let nextArgs;
+      let nextArgs, recovery;
       try {
         options.assertCurrent?.();
-        if (options.onGlobalFallback) nextArgs = options.onGlobalFallback(attemptNumber, audioFailed);
+        if (transfer) {
+          const retry = options.onTransferRetry(flags.failureReason);
+          recovery = retry.ready;
+          nextArgs = retry.args || args;
+        } else if (options.onGlobalFallback) nextArgs = options.onGlobalFallback(attemptNumber, audioFailed);
         else {
           options.onAudioFallback?.(attemptNumber);
           nextArgs = args;
@@ -162,7 +178,7 @@ function startScrcpyProcess(deviceId, scrcpyPath, args, options = {}) {
         scrcpyAudioModeCache.set(deviceId, 'no-audio');
         if (!nextArgs.includes('--no-audio')) nextArgs = nextArgs.concat('--no-audio');
       }
-      const stopped = ended || !proc ? Promise.resolve() : stopScrcpyStartupProcess(proc);
+      const stopped = recovery || (ended || !proc ? Promise.resolve() : stopScrcpyStartupProcess(proc));
       stopped.then(() => startScrcpyProcess(deviceId, scrcpyPath, nextArgs, {
         retryWithoutAudio: false, retriedWithoutAudio: audioFailed, mirrorNumber, attemptNumber: attemptNumber + 1,
         onDiagnostic: options.onDiagnostic, assertCurrent: options.assertCurrent, bindProcess: options.bindProcess
@@ -200,7 +216,8 @@ function startScrcpyProcess(deviceId, scrcpyPath, args, options = {}) {
       const clean = code === 0 && !signal && (settled || reportedReady);
       const early = !settled;
       if (!clean) retryStartup(flags.audioStartupFailure && retryWithoutAudio);
-      monitor.finish('exit', { exitCode: code, signal, ...(retrying && flags.audioStartupFailure ? { reason: 'AUDIO_CAPTURE' } : clean ? { reason: 'CLEAN_EXIT' } : early ? { reason: 'EARLY_EXIT' } : {}) });
+      const reason = clean ? 'CLEAN_EXIT' : flags.failureReason || (retrying && flags.audioStartupFailure ? 'AUDIO_CAPTURE' : early ? 'EARLY_EXIT' : undefined);
+      monitor.finish('exit', { exitCode: code, signal, reason });
       detach();
       if (settled) return;
       if (clean) { settle(() => resolve({ success: true, ready: true, closed: true })); return; }
@@ -450,24 +467,43 @@ function register(ipcMain, mirrorWorkflow = null) {
         throw new Error(tr("Scrcpy 未安装或未添加到 PATH。请安装 Scrcpy 并确保在命令行中可用。\n\n安装方法：\n1. Windows: winget install scrcpy 或从 https://github.com/Genymobile/scrcpy/releases 下载\n2. 确保 scrcpy.exe 所在目录已添加到系统 PATH"));
       }
 
-      const args = buildScrcpyArgs(deviceId, prepared.settings);
+      let transferRetry = mirrorWorkflow ? await mirrorWorkflow.checkTransfer(prepared.ticket) : false;
+      assertCurrent();
       const mirrorNumber = ++scrcpyMirrorSequence;
+      let args = buildScrcpyArgs(deviceId, transferRetry ? settings : prepared.settings);
       let audioMode = prepared.audioMode === 'disabled' ? 'no-audio' : prepared.audioMode === 'default' ? 'normal' : scrcpyAudioModeCache.get(deviceId);
-      if (!audioMode) {
-        const audioAvailable = await probeScrcpyAudio(deviceId, scrcpyPath, args, { mirrorNumber, onDiagnostic: observe, assertCurrent });
+      if (!audioMode && !transferRetry) {
+        let transferError;
+        const audioAvailable = await probeScrcpyAudio(deviceId, scrcpyPath, args, {
+          mirrorNumber, onDiagnostic: observe, assertCurrent, onTransferFailure: reason => { transferError = reason; }
+        });
         assertCurrent();
-        audioMode = audioAvailable ? 'normal' : 'no-audio';
-        scrcpyAudioModeCache.set(deviceId, audioMode);
+        if (transferError && mirrorWorkflow) {
+          await mirrorWorkflow.recoverTransfer(prepared.ticket, transferError);
+          assertCurrent();
+          transferRetry = true;
+          args = buildScrcpyArgs(deviceId, settings);
+        } else {
+          audioMode = audioAvailable ? 'normal' : 'no-audio';
+          scrcpyAudioModeCache.set(deviceId, audioMode);
+        }
       }
 
-      const onGlobalFallback = prepared.profileMode === 'remembered' ? (attempt, audioFailed) => {
+      const onGlobalFallback = !transferRetry && prepared.profileMode === 'remembered' ? (attempt, audioFailed) => {
         mirrorWorkflow.beginGlobalFallback(prepared.ticket, attempt, audioFailed);
         scrcpyAudioModeCache.delete(deviceId);
         return buildScrcpyArgs(deviceId, settings);
       } : undefined;
+      // A sync failure says nothing about audio support. Keep a known silent mode.
       const noAudio = audioMode === 'no-audio';
+      const onTransferRetry = reason => ({
+        args: buildScrcpyArgs(deviceId, settings, noAudio ? ['--no-audio'] : []),
+        ready: mirrorWorkflow.recoverTransfer(prepared.ticket, reason),
+      });
       return await startScrcpyProcess(deviceId, scrcpyPath, noAudio ? args.concat('--no-audio') : args, {
-        retryWithoutAudio: !noAudio, retriedWithoutAudio: noAudio, mirrorNumber,
+        retryWithoutAudio: !transferRetry && !noAudio, retriedWithoutAudio: noAudio, mirrorNumber,
+        attemptNumber: transferRetry ? 2 : 1,
+        onTransferRetry: !transferRetry && mirrorWorkflow ? onTransferRetry : undefined,
         onDiagnostic: observe, assertCurrent, onAudioFallback, onGlobalFallback, bindProcess
       });
     } catch (error) {

@@ -48,6 +48,8 @@ async function workflowFixture(options = {}) {
   const state = createMirrorSessionState(), contents = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
   const owner = { webContents: contents, isDestroyed: () => false }, event = { sender: contents, senderFrame: contents.mainFrame }; let generation = 1;
   const workflow = createMirrorWorkflow({ profiles: options.profiles || { list: async () => ({ profiles: [] }) }, state, activities:options.activities, getOwner: () => owner,
+    inspectTransfer: options.inspectTransfer || (async () => ({ connection: 'ok', transfer: 'ok' })),
+    retryDelayMs: options.retryDelayMs ?? 0,
     readIdentity: async () => options.identity || null, textureStableMs: options.textureStableMs,
     resolveRef: deviceId => ({ id: deviceId, transport: 'adb', targetKey: deviceId, status: 'device', generation }) });
   const h = fixture(options); let prepared, started;
@@ -70,6 +72,102 @@ async function rememberedFixture(options = {}) {
   h.state.setNotify(({ sessions }) => events.push(sessions[0]));
   return { ...h, saves, events };
 }
+
+const syncFailure = { connection: 'ok', transfer: 'failed', directory: 'unknown', reason: 'ADB_SYNC_CLOSED' };
+const syncOk = { connection: 'ok', transfer: 'ok', directory: 'ok', reason: 'NONE' };
+function pushClosed(proc) {
+  proc.stderr.emit('data', Buffer.from('adb: error: connect failed: closed\nERROR: "adb push" returned with value 1\nERROR: Server connection failed\n'));
+  proc.emit('close', 1, null);
+}
+
+test('RK3576: a real push failure reopens sync on the same device, silently and only once', async () => {
+  const scans = [];
+  const h = await workflowFixture({ viaIpc:true, inspectTransfer: async ({deviceId, full}) => {
+    scans.push([deviceId, full]); return syncOk;
+  }});
+  pushClosed(h.processes[0]);
+  assert.equal(h.state.get('PRIVATE-DEVICE').phase, 'starting');
+  await new Promise(resolve => setTimeout(resolve, 12));
+  assert.equal(h.processes.length, 2);
+  assert.deepEqual(scans, [['PRIVATE-DEVICE',false],['PRIVATE-DEVICE',true]]);
+  pushClosed(h.processes[1]);
+  await flush();
+  const row = h.state.get('PRIVATE-DEVICE');
+  assert.equal(row.reason, 'ADB_SYNC_CLOSED');
+  assert.equal(row.attemptNumber, 2);
+  assert.equal(row.transferRetry, true);
+  assert.equal(h.started.result.state, 'rejected');
+  assert.equal(h.processes.length, 2);
+});
+
+test('preflight recovery and remembered settings share attempt two, with no extra profile retry', async () => {
+  const h = await rememberedFixture({ inspectTransfer: async ({full}) => full ? syncOk : syncFailure });
+  await new Promise(resolve => setTimeout(resolve, 12));
+  assert.equal(h.processes.length, 1);
+  assert.ok(h.processes[0].args.includes('8M'));
+  pushClosed(h.processes[0]);
+  await flush();
+  assert.equal(h.started.result.state, 'rejected');
+  assert.equal(h.processes.length, 1);
+  assert.equal(h.state.get('PRIVATE-DEVICE').reason, 'ADB_SYNC_CLOSED');
+});
+
+test('RK3576: the sole recovery process can reach a picture without an intermediate failed session', async () => {
+  const h = await rememberedFixture();
+  pushClosed(h.processes[0]);
+  await new Promise(resolve => setTimeout(resolve, 12));
+  assert.equal(h.processes.length, 2);
+  const second = h.processes[1];
+  second.stdout.emit('data', Buffer.from('INFO: Texture: 1920x1080\n'));
+  await flush();
+  assert.equal(h.started.result.value.ready, true);
+  assert.equal(h.state.current(h.ticket).phase, 'running');
+  assert.equal(h.events.some(row => ['failed','exited'].includes(row.phase)), false);
+  second.emit('close', 0, null);
+});
+
+test('no launch after a blocked preflight or an owner change during a late transfer retry', async () => {
+  for (const reason of ['ADB_SYNC_CLOSED','ADB_STORAGE_FULL','ADB_WRITE_DENIED','AUTHORIZATION']) {
+    let calls = 0;
+    const h = await rememberedFixture({ inspectTransfer: async () => {
+      calls++;
+      return { ...syncFailure, reason };
+    }});
+    await new Promise(resolve => setTimeout(resolve, 12));
+    assert.equal(h.started.result.state, 'rejected');
+    assert.equal(h.state.current(h.ticket).reason, reason);
+    assert.equal(h.processes.length, 0);
+    assert.equal(calls, reason === 'ADB_SYNC_CLOSED' ? 2 : 1);
+  }
+  const late = await workflowFixture({ viaIpc:true });
+  late.fire(10000);
+  await flush();
+  assert.equal(late.started.result.value.ready, false);
+  pushClosed(late.processes[0]);
+  late.contents.emit('did-start-navigation', {}, '', false, true);
+  await new Promise(resolve => setTimeout(resolve, 12));
+  assert.equal(late.processes.length, 1);
+  assert.equal(late.state.current(late.ticket).phase, 'failed');
+});
+
+test('sync repair keeps a known silent mode, and a slow dry run cannot veto a real start', async () => {
+  for (const stage of ['slow', 'preflight', 'push']) {
+    const h = await rememberedFixture({ saved: { audioMode:'disabled' }, inspectTransfer: async ({full}) => {
+      if (full || stage === 'push') return syncOk;
+      return stage === 'slow' ? { ...syncFailure, reason:'ADB_TIMEOUT' } : syncFailure;
+    }});
+    if (stage === 'push') pushClosed(h.processes[0]);
+    await new Promise(resolve => setTimeout(resolve, 12));
+    const last = h.processes.at(-1);
+    assert.equal(h.state.current(h.ticket).attemptNumber, stage === 'slow' ? 1 : 2);
+    assert.ok(last.args.includes('--no-audio'), stage);
+    last.stdout.emit('data', Buffer.from('INFO: Texture: 1280x720\n'));
+    if (stage === 'slow') h.fire(800);
+    await flush();
+    assert.equal(h.started.result.value.ready, true);
+    last.emit('close', 0, null);
+  }
+});
 
 test('remembered startup failure retries silently on the same ticket and remembers only the stable global launch', async () => {
   const h = await rememberedFixture({ saved: { audioMode: 'disabled' } });
