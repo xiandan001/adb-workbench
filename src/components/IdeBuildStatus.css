@@ -1,0 +1,20 @@
+.ide-live-build,.ide-build-failure {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:9px;
+  min-width:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere;
+}
+.ide-live-build {color:var(--ink);padding:10px 0}
+.ide-build-row,.ide-build-row>span {display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.ide-build-row {column-gap:16px;font-variant-numeric:tabular-nums}
+.ide-build-row>span {font-size:12px;color:var(--muted)}
+.ide-build-row small {margin-inline-start:auto;color:var(--accent)}
+.ide-live-build .wb-meter {width:100%}
+.ide-live-build code,.ide-build-failure code {font-size:12px;user-select:text;white-space:pre-wrap}
+.ide-live-build [role=status] {color:light-dark(#935410,#ffc477)}
+.ide-build-failure {
+  background:color-mix(in srgb,var(--control-danger) 5%,var(--paper));
+  border:1px solid color-mix(in srgb,var(--control-danger) 20%,var(--line));
+  padding:14px 16px;border-radius:12px;user-select:text;
+}
+.ide-build-failure strong {color:var(--control-danger)}
+.ide-build-failure .ide-buttons {padding-top:3px;gap:8px}
+.ide-build-failure [role=status] {color:var(--accent)}

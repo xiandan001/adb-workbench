@@ -1,0 +1,43 @@
+.ide-body button.ide-svn-bulk {background:var(--tint);color:var(--accent);font-weight:600}
+.ide-body dialog.ide-svn.ide-svn-batch[open] {
+  width:min(790px,94vw);max-height:90vh;gap:14px;overflow:auto;container-type:inline-size;
+}
+.ide-svn-batch>:not(.ide-svn-batch-list) {flex-shrink:0}
+.ide-svn-batch .ide-section-head strong>svg,.ide-svn-batch-title strong {color:var(--accent)}
+.ide-svn-batch .ide-section-head>.ide-label {flex-wrap:wrap}
+.ide-svn-batch-list {
+  min-height:122px;max-height:min(44vh,430px);overflow:auto;overscroll-behavior:contain;
+  border-radius:12px;border:1px solid var(--line);scrollbar-gutter:stable;
+}
+.ide-svn-batch-apk {padding:13px 14px}
+.ide-svn-batch-apk+.ide-svn-batch-apk {border-top:1px solid var(--line)}
+.ide-svn-batch-apk[data-active=true] {background:var(--tint)}
+.ide-svn-batch-apk[data-enabled=false] .ide-svn-batch-title {opacity:.58}
+.ide-svn-batch-row {display:grid;grid-template-columns:18px minmax(0,1fr) auto auto;align-items:center;gap:12px}
+.ide-svn-batch-title {min-width:0;display:grid;gap:4px}
+.ide-svn-batch-title>div,.ide-svn-batch-title small {display:flex;gap:9px;align-items:center;min-width:0}
+.ide-svn-batch-title small {overflow-wrap:anywhere;line-height:1.5}
+.ide-svn-batch-title small svg {width:14px;height:14px}
+.ide-svn-batch-title strong,.ide-svn-batch-title span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.ide-svn-batch-title strong {padding:1px 8px;background:var(--tint);max-width:38%;flex:none;border-radius:6px}
+.ide-svn-batch-row>span {font-size:12px;color:var(--muted)}
+.ide-svn-batch-row button[aria-expanded=true] svg,.ide-svn-batch-common[open] summary>svg {transform:rotate(180deg)}
+.ide-body .ide-svn-batch small.ide-error {color:light-dark(#b42336,#ffa7a7)}
+.ide-body .ide-svn-batch-apk small.ide-error {display:block;margin:6px 0 0 30px}
+.ide-svn-batch-apk:has(small.ide-error) {background:color-mix(in srgb,#dc5361 6%,transparent)}
+.ide-svn-batch-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.ide-svn-batch-fields>label:last-child {grid-column:1/-1}
+.ide-svn-batch-edit,.ide-svn-batch-common>div {display:grid;gap:10px;min-width:0;padding:12px;background:var(--wash);border-radius:10px;margin-top:10px}
+.ide-svn-batch-edit code {overflow-wrap:anywhere}
+.ide-svn-batch .ide-svn-batch-common>summary {display:inline-flex;gap:6px;align-items:center}
+.ide-svn-batch-common>div>button {justify-self:end;border:1px solid var(--line)}
+.ide-svn-batch .ide-svn-batch-common textarea.wb-field {min-height:65px}
+.ide-svn-batch .ide-svn-actions small {margin-inline-end:auto}
+@container(max-width:520px) {
+  .ide-svn-batch-row {grid-template-columns:18px minmax(0,1fr) auto;gap:7px}
+  .ide-svn-batch-row>span {grid-row:2;grid-column:2}
+  .ide-svn-batch-row>button {grid-column:3;grid-row:1}
+  .ide-svn-batch-title>div {display:grid}
+  .ide-svn-batch-title strong {justify-self:start;max-width:100%}
+  .ide-svn-batch-fields {grid-template-columns:minmax(0,1fr)}
+}

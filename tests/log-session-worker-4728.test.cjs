@@ -107,6 +107,32 @@ test('IPC rejects another window or subframe and owner destruction fences a dela
   owner.emit('destroyed'); const destination = path.join(h.directory, 'owner-gone.log'); finish({ filePath: destination });
   assert.equal((await exporting).cancelled, true); assert.equal(fs.existsSync(destination), false);
 });
+test('conversation body search returns a turn number but no raw text',async t=>{
+  const h=harness(t);
+  const saved=await h.store.save({...fixture(),aiTurns:[{header:'alpha',content:'other'},{header:'question',content:'test Needle SECRET'}]});
+  const found=await h.invoke('list',{keyword:'needle'});
+  assert.equal(found.sessions[0].id,saved.id);
+  assert.equal(found.sessions[0].turnIndex,1);
+  assert.ok(!JSON.stringify(found).includes('SECRET'));
+  assert.equal((await h.invoke('list',{keyword:'missing'})).sessions.length,0);
+});
+test('Markdown and HTML reports redact secrets and preserve verifiable citations without executing markup', async t=>{
+  const h=harness(t),input=fixture();
+  input.entries[0].raw='<script>alert(1)</script> token=PRIVATE';
+  input.evidence=[{...input.entries[0],ref:'L1'}];
+  input.aiTurns=[{header:'question',content:'failure [L1]',evidenceRefs:['L1']}];
+  input.report={steps:'open whiteboard',result:'not tested'};
+  for(const format of ['md','html']){
+    const options={scope:'loaded',format,redact:true,includeAi:true};
+    const preview=await h.invoke('exportPreview',{...options,snapshot:input});
+    assert.equal(preview.ok,true,preview.error);
+    assert.match(preview.preview.report,/open whiteboard/);
+    const out=await runSessionJob('export',{input,options});
+    const text=Buffer.from(out.bytes).toString('utf8');
+    assert.match(text,/\[L1\]/);assert.doesNotMatch(text,/PRIVATE/);
+    if(format==='html') assert.doesNotMatch(text,/<script>/i);
+  }
+});
 test('sharing preview uses the real worker redaction and leaves original snapshot unchanged', async t => {
   const h = harness(t), original = fixture(), before = structuredClone(original);
   const result = await h.invoke('exportPreview', { requestId: randomUUID(), scope: 'issue', format: 'bundle', redact: true, includeAi: false, snapshot: original });
@@ -121,7 +147,9 @@ test('problem ZIP reuses the archive facility and contains declared redacted evi
   const quote = destination.replace(/'/g, "''");
   const command = `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead('${quote}'); try {$d=@{}; foreach($e in $z.Entries){$r=[IO.StreamReader]::new($e.Open()); try{$d[$e.FullName.Replace([char]92,[char]47)]=$r.ReadToEnd()}finally{$r.Dispose()}}; $d|ConvertTo-Json -Compress}finally{$z.Dispose()}`;
   const files = JSON.parse(require('node:child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true }));
-  assert.deepEqual(Object.keys(files).sort(), ['evidence/logs.log', 'evidence/manifest.json', 'evidence/markers.json', 'manifest.json']);
+  assert.deepEqual(Object.keys(files).sort(), ['evidence/logs.log', 'evidence/manifest.json', 'evidence/markers.json', 'evidence/report.html', 'manifest.json']);
+  assert.doesNotMatch(files['evidence/report.html'], /PRIVATE/);
+  assert.match(files['evidence/report.html'], /Content-Security-Policy/);
   assert.doesNotMatch(files['evidence/logs.log'], /PRIVATE/); assert.equal(JSON.parse(files['evidence/manifest.json']).redacted, true);
   assert.doesNotMatch(files['manifest.json'], /PRIVATE/);
   assert.deepEqual(fs.readFileSync(path.join(h.directory, 'sessions', saved.id + '.json')), original);

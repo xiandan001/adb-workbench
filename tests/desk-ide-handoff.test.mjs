@@ -65,7 +65,7 @@ function locate(file, component, props, window) {
     window, CustomEvent, useLocale() {}, tr: key => key, useState: value => [value, () => {}],
     useEffect() {}, useRef() {}, isDarkTheme() {}, trapAppMessageFocus() {}, logListPreview,
     logEntryTimestamp: () => ({ value: null }), logClockLabel() {}, logTimeText() {},
-    ...Object.fromEntries('Copy FileCode2 BookmarkPlus Sparkles X CheckCircle2 TriangleAlert AiWorkspaceUsage'.split(' ').map(key => [key, key])),
+    ...Object.fromEntries('ChevronRight Clock3 Copy FileCode2 FileText Filter Terminal WrapText BookmarkPlus Sparkles X CheckCircle2 TriangleAlert AiWorkspaceUsage'.split(' ').map(key => [key, key])),
     React: { createElement(type, attributes, ...children) {
       if (type === 'button' && children.includes('定位源码')) click = attributes.onClick;
     } },

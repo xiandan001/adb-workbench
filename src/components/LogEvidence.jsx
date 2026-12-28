@@ -13,7 +13,10 @@ export default function LogEvidence({ content, allowedRefs, evidence, isDark, on
   return (
     <div className="mt-3 flex flex-wrap gap-2">
       {references.map(({ ref, entry }) => entry ? (
-        <button key={ref} type="button" onClick={() => { setLocateMessage(''); setSelected(entry); }} className={`rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>{tr("查看依据 [{0}]", { 0: ref })}</button>
+          <button key={ref} data-log-target={ref} type="button" onClick={() => {
+            const located = onLocate?.(entry);
+            if (located !== true) { setLocateMessage(located || ''); setSelected(entry); }
+           }} className={`rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>{tr("查看依据 [{0}]", { 0: ref })}</button>
       ) : <span key={ref} className="text-xs text-amber-500">{tr("[{0}] 未匹配到提供的证据，不能核实", { 0: ref })}</span>)}
       {selected && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4">

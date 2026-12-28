@@ -3,6 +3,18 @@ import { tr } from '../shared/i18n.js';
 // 格式：{ title, date, items: [{ type: 'feature'|'fix'|'improve', text }] }
 // type 对应不同颜色标签：feature(绿色新增) fix(红色修复) improve(蓝色优化)
 const CHANGELOGS = {
+  '6.1.3': {
+    title: 'v6.1.3',
+    date: '2026-12-28',
+    items: [
+      { type: 'feature', get text() { return tr('AI 日志助手新增日志库和问题时间线，单击日志即可查看原文与上下文，支持按场景筛选和对比复测结果。'); } },
+      { type: 'feature', get text() { return tr('开发调试支持切换 Git 分支、手动拉取代码，并可在批量编译方案中设置构建前拉取一次。'); } },
+      { type: 'feature', get text() { return tr('产物中心支持批量上传 APK 到 SVN 并发布到 FSCP，可清理构建历史和本地产物。'); } },
+      { type: 'improve', get text() { return tr('构建时可查看当前任务和耗时，失败后可复制脱敏错误、定位源码并重试。'); } },
+      { type: 'improve', get text() { return tr('Wi-Fi ADB 支持在应用重启或连接中断后尝试恢复近期在线的设备，手动断开的设备不会自动重连。'); } },
+      { type: 'fix', get text() { return tr('修复部分错误'); } },
+    ],
+  },
   '6.1.2': {
     title: 'v6.1.2',
     date: '2026-12-23',

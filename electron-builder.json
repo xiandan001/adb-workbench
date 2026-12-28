@@ -9,8 +9,6 @@
   "files": [
     "dist/**/*",
     "electron/**/*",
-    "src/shared/studioApk.js",
-    "src/shared/apkIntegrity.js",
     "!electron/api-keys.cjs",
     "!electron/api-keys.template.cjs",
     "!native/builtin-ai/**/*",
@@ -20,7 +18,7 @@
     "!**/*.{obj,pdb,rsp}",
     "icon.png"
   ],
-  "beforePack": "./scripts/prepare-trace-processor.cjs",
+  "beforePack": "./scripts/prepare-desktop.cjs",
   "afterPack": "./scripts/build-builtin-ai.cjs",
   "extraFiles": [
     {
@@ -37,6 +35,7 @@
     }
   ],
   "extraResources": [
+    { "from": "build/generated/desk-ide/desk-ide-shared.cjs", "to": "desk-ide-shared.cjs" },
     { "from": "electron/assets/NOTICE-Perfetto.txt", "to": "perfetto/NOTICE.txt" },
     { "from": "build/perfetto/trace_processor_shell.exe", "to": "perfetto/trace_processor_shell.exe" },
     { "from": "build/generated/installer-ui/VeyloInstallWait.exe", "to": "installer-wait.exe" },
@@ -70,7 +69,7 @@
   },
   "electronDist": "node_modules/electron/dist",
   "npmRebuild": false,
-  "asar": true,
+  "asar": { "smartUnpack": false },
   "asarUnpack": [
     "electron/lib/trace-processor*.cjs",
     "electron/lib/trace-insights*.cjs",
@@ -137,9 +136,8 @@
     "electron/lib/ai-message-search.mjs",
     "electron/lib/desk-ide-index.cjs",
     "electron/lib/desk-ide-library-worker.cjs",
-    "src/shared/studioApk.js",
-    "src/shared/apkIntegrity.js",
-    "node_modules/fflate/**/*",
+    "electron/lib/desk-ide-shared.cjs",
+    "node_modules/ssh2/util/pagent.exe",
     "electron/lib/ai-workspace-checkpoints.cjs",
     "electron/lib/ai-analysis-scope.cjs",
     "electron/lib/ai-material-worker.cjs",
@@ -175,8 +173,9 @@
     "electron/lib/ai-tools-session-archives.cjs",
     "electron/lib/ai-tools-migration-common.cjs",
     "electron/lib/ai-tools-router-worker.cjs",
-    "electron/lib/log-file-worker.cjs",
-    "electron/lib/log-file-reader.cjs",
+    "electron/lib/log-file-*.cjs",
+    "electron/lib/log-sources-*.cjs",
+    "electron/lib/log-formats.cjs",
     "electron/lib/log-line-parser.cjs",
     "electron/lib/log-bounded-lines.cjs",
     "electron/lib/log-capture-buffer.cjs",
@@ -188,6 +187,7 @@
     "electron/lib/log-sessions.cjs",
     "electron/lib/log-session-jobs.cjs",
     "electron/lib/log-session-operations.cjs",
+    "electron/lib/log-incident-report.cjs",
     "electron/lib/artifact-export.cjs",
     "electron/lib/workbench-resources.cjs",
     "electron/lib/reproduction-insights.cjs",

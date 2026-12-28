@@ -147,6 +147,6 @@ function createTraceIpc({ctx,app,runAdb,resolveDeviceRef,workerPath}) {
     shutdown=Promise.all([service?.cleanup(),processor?.close(),parser?.result.catch(()=>{})]);
     return shutdown;
   }
-  return {handle,aiContext:(reference,options)=>get().aiContext(reference,options),summary:id=>get().summary(id),cleanup};
+  return {handle,aiContext:(reference,options)=>get().aiContext(reference,options),summary:id=>get().summary(id),list:()=>get().list(),cleanup};
 }
 module.exports={createTraceIpc,parseInWorker};

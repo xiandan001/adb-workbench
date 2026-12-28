@@ -46,7 +46,7 @@ async function planConsent(store,root,module,items,id,revision,signal,retry=fals
     return [item.variant,item.packageName,item.flavorNames,item.buildType,item.signingConfig,
       key&&[key.file,key.identity,key.storeType,key.alias,key.fingerprint]];
   });
-  const digest=createHash('sha256').update(JSON.stringify(['batch-v1',identity,targets,scripts])).digest('hex');
+  const digest=createHash('sha256').update(JSON.stringify([saved.autoPull?'batch-v1-pull':'batch-v1',identity,targets,scripts])).digest('hex');
   return {
     name:retry?undefined:saved.name,
     approved:saved.approval===digest,

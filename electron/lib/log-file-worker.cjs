@@ -2,7 +2,9 @@ const { parentPort, workerData } = require('node:worker_threads');
 const { readLogFile } = require('./log-file-reader.cjs');
 
 async function run() {
-  const result = await readLogFile(workerData.filePath, { requestId: workerData.requestId,
+  const input = workerData.filePath;
+  const verified = Array.isArray(input) ? await require('./log-file-sources.cjs').collectFiles(input) : input;
+  const result = await readLogFile(verified, { requestId: workerData.requestId,
     onProgress: stats => parentPort.postMessage({ type: 'progress', stats }) });
   let sequence = 0;
   for (let offset = 0; offset < result.entries.length;) {
@@ -20,6 +22,6 @@ async function run() {
     });
     offset = end;
   }
-  parentPort.postMessage({ type: 'done', stats: result.stats }); parentPort.close();
+  parentPort.postMessage({ type: 'done', stats: result.stats, sources:result.sources }); parentPort.close();
 }
 run().catch(error => { parentPort.postMessage({ type: 'error', error: error.message }); parentPort.close(); });

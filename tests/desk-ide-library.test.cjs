@@ -117,7 +117,12 @@ test('rejects forged, missing, same-size replaced, hardlinked and escaping APK p
   result.apk='../beta/build.apk';
   await assert.rejects(run('compare',{ids}),{code:'APK_CHANGED'});
   result.apk='missing.apk';
-  assert.equal((await run('artifacts')).items[1].issue,'APK_MISSING');
+  const visible=await run('artifacts',{offset:30});
+  assert.equal(visible.missing,1);
+  assert.equal(visible.offset,0);
+  assert.equal(visible.count,1);
+  assert.equal(visible.items.length,1);
+  assert.equal(visible.bytes,visible.items[0].size);
   await assert.rejects(run('compare',{ids}),{code:'APK_MISSING'});
   assert.deepEqual(shown,[]);
 });
@@ -179,4 +184,20 @@ test('temporary JKS: inspector-only import, validity, fresh root-bound selection
   await assert.rejects(run('use',{id:row.id,root:roots[1]}),{code:'EXTERNAL_CHANGED'});
   await run('unpin',{id:row.id});
   assert.equal((await run('signatures')).items.some(entry=>entry.alias),false);
+});
+
+test('reveal rechecks identity, refuses stale items and awaits folder launch failures',async t=>{
+  const {run,shown,roots,options,context}=await fixture(t);
+  const [row]=(await run('artifacts')).items;
+  const ids=[row.id],file=path.join(row.root,row.apk);
+  await fs.rename(file,file+'.moved');
+  await assert.rejects(run('reveal',{ids}),{code:'APK_MISSING'});
+  assert.deepEqual(shown,[]);
+  assert.equal((await run('artifacts')).count,1);
+  await fs.rename(file+'.moved',file);
+  assert.equal((await run('artifacts')).count,roots.length);
+  const refused=createLibrary({...options,reveal:async()=>{throw Object.assign(Error('unavailable'),{code:'EACCES'});}});
+  await assert.rejects(refused({op:'reveal',ids},context),{code:'EACCES'});
+  await run('reveal',{ids});
+  assert.deepEqual(shown,[file]);
 });

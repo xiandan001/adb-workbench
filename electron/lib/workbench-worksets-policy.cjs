@@ -4,7 +4,7 @@ const MAX_BYTES = 256 * 1024, MAX_ITEMS = 20;
 const UI_WORKSPACE_KEY = 'adb-workbench.ui-workspace.v1';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const PAGES = ['home', 'devices', 'serial', 'ssh', 'troubleshoot', 'quality', 'tasks', 'performance', 'perfetto', 'ai-workspace'];
-const FILTER_KEYS = ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'domain', 'minLevel', 'pid'];
+const FILTER_KEYS = ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'domain', 'minLevel', 'level', 'pid'];
 const BUFFERS = ['main', 'system', 'radio', 'events', 'crash', 'kernel', 'app', 'core', 'init', 'kmsg'];
 const fail = () => { throw new Error(tr('工作集数据无效，原文件已保留。')); };
 function shape(value, required, optional = []) {
@@ -20,6 +20,7 @@ function packageName(value) { text(value, 256); if (!/^[A-Za-z0-9_.-]*$/.test(va
 function normalizeLogs(value) {
   shape(value, ['deviceId', 'filter', 'buffers']); device(value.deviceId);
   shape(value.filter, [], FILTER_KEYS);
+  if (value.filter.level !== undefined && !['V', 'D', 'I', 'W', 'E', 'F', 'A'].includes(value.filter.level)) fail();
   const filter = {};
   for (const [key, item] of Object.entries(value.filter)) {
     if (key === 'pid') { if (!Number.isSafeInteger(item) || item < 0 || item > 2147483647) fail(); filter.pid = item; }

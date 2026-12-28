@@ -89,6 +89,11 @@ function normalizeFilter(value) {
   for (const key of ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'minLevel']) {
     if (value[key] !== undefined) next[key] = text(value[key], 10000, tr("过滤 {0}", { 0: key }));
   }
+  if (value.level !== undefined) {
+    if (!['V', 'D', 'I', 'W', 'E', 'F', 'A'].includes(value.level)) invalid(tr("日志过滤"));
+    next.level = value.level;
+    delete next.minLevel;
+  }
   if (value.pid !== undefined) {
     if (!Number.isInteger(value.pid) || value.pid < 0) invalid(tr("日志 PID"));
     next.pid = value.pid;

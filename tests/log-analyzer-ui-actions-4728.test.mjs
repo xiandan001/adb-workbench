@@ -93,7 +93,8 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = asyn
   const prefix = text.slice(0, cut).replace(/^import .+;\r?\n/gm, '').replace('export default function LogAnalyzer', 'function LogAnalyzer');
   const statusHook = fs.readFileSync(new URL('../src/shared/useMembershipStatus.js', import.meta.url), 'utf8')
     .replace(/^import .+;\r?\n/gm, '').replace('export default function useMembershipStatus', 'function useMembershipStatus');
-  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, canUseLogAi, onToggleMcp, aiCustomPrompt, setAiCustomPrompt, setSmartSearchQuery, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, syncLogViewport, colWidths, showDetail, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
+  const component = vm.runInNewContext(statusHook + '\n' + prefix + '\nreturn { showVipBlock, returnFromMembership, activateMembership, membershipOrigin, canUseLogAi, onToggleMcp, aiCustomPrompt, setAiCustomPrompt, setSmartSearchQuery, onStart, onStop, stopCaptureAndImport, onOpenFile, cancelImport, onClear, onCopyAll, togglePause, onAiAnalyze, submitFollowup, onAiStop, onAiClear, onSmartSearch, onSmartSearchStop, restoreSession, getSnapshot, sessionSaved, configureDevice, toggleBuffer, applyContext, changeText, changeScene, applyFilterPreset, resetFilters, filterCount, updateTools, tools, setTimeRange, filterTextInput, setFilter, removeField, filter, buffers, scopeBuffers, captureDeviceId, deviceId, entries, filtered, aiTurns, aiHistoryReadOnly, hasUnsaved, documentId, sourceIdentity, importState, source, note, logTheme, locateEvidence, evidence, aiFullscreen, setAiFullscreen, logScrollRef, virtualLogRows, syncLogViewport, colWidths, showDetail, autoScrollRef, locatedEvidence, paused, timeRange, detailEntry, setDetailEntry }; }\nLogAnalyzer', {
+    useLogIncidents: () => ({events:[]}), SelectMenu: 'select-menu',
     ...snapshots, ...workspace, ...markers, ...stream, ...model, ...analysisHelpers, prepareInlineLogAnalysis, canUseMembershipFeature,
     crypto: { randomUUID }, window: { electronAPI: api, innerHeight: 900, addEventListener(name, callback) { const set = windowListeners.get(name) || new Set(); set.add(callback); windowListeners.set(name, set); }, removeEventListener(name, callback) { windowListeners.get(name)?.delete(callback); } },
     document: { addEventListener() {}, removeEventListener() {}, body: { style: {} } }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, performance,
@@ -116,6 +117,43 @@ function uiHarness(overrides = {}, visibleWindow, { engineError = '', ask = asyn
   return { calls, prompts, clipboard, profiles, emit, focus() { for (const callback of windowListeners.get('focus') || []) callback(); }, render, drain, async mount() { return drain(); }, ui: () => rendered, setState(value) { state = value; }, setProps(value) { props = { ...props, ...value }; }, closeProps: () => closeProps,
     dispose() { for (const slot of slots) slot?.cleanup?.(); for (const timer of timers) clearTimeout(timer); } };
 }
+test('scene switches restore the original pending search; preset and manual edits replace stale scene state', async t => {
+  const h = uiHarness(); t.after(h.dispose);
+  await h.mount();
+  h.ui().changeText('handwritten', 'typing'); await h.drain();
+  h.ui().changeScene('crash', 'Crash'); await h.drain();
+  h.ui().changeScene('jank', 'Jank'); await h.drain();
+  assert.equal(h.ui().filter.text, 'jank');
+  h.ui().removeField('text'); await h.drain();
+  assert.equal(h.ui().filter.text, 'handwritten');
+  h.ui().changeScene('crash', 'Crash'); await h.drain();
+  h.ui().changeText('new', 'commit'); await h.drain();
+  h.ui().changeScene('crash', 'Crash'); await h.drain();
+  h.ui().changeScene('crash', 'Crash'); await h.drain();
+  assert.equal(h.ui().filter.text, 'new');
+  h.ui().applyFilterPreset({ filter: {text:'jank', level:'E'}, buffers:['main'] }); await h.drain();
+  h.ui().changeScene('jank', 'Jank'); await h.drain();
+  assert.equal(h.ui().filter.text, undefined);
+  assert.equal(h.ui().filter.level, 'E');
+});
+
+test('header count and reset clear advanced conditions, visual controls, foreground and the scene backup', async t => {
+  const h = uiHarness(); t.after(h.dispose);
+  await h.mount();
+  h.ui().changeText('old', 'commit'); await h.drain();
+  h.ui().changeScene('crash','Crash'); await h.drain();
+  h.ui().updateTools({ highlight: 'ab', hideRepeats: true, foreground: { pkg:'com.test', pids:[12] } });
+  h.ui().setFilter(previous => ({ ...previous, pkg:'com.test', level:'W', pid:0, regex:'match', regexFlags:'i' }));
+  h.ui().setTimeRange({kind:'recent',durationMs:30000});
+  await h.drain();
+  assert.equal(h.ui().filterCount, 8);
+  h.ui().resetFilters(); await h.drain();
+  assert.equal(h.ui().filterCount, 0);
+  assert.equal(h.ui().timeRange.kind, 'all');
+  assert.equal(h.ui().filterTextInput, '');
+  assert.equal(Object.keys(h.ui().tools).length, 0);
+});
+
 
 test('log scroll reuses columns and overscan; matching IDs alone cannot supply detail context', async t => {
   const h = uiHarness(); t.after(h.dispose);
@@ -400,6 +438,34 @@ test('actual hydrate, ingress and reset callbacks keep the loaded snapshot withi
   await h.drain(); assert.equal(h.ui().entries.length, 100); assert.equal(h.ui().entries.at(-1).id, 'reset-31'); assert.equal(h.ui().getSnapshot('loaded').truncated, true);
 });
 
+
+test('a failed or empty smart search can be edited and run against the original selection', async t => {
+  let n = 0;
+  const h = uiHarness({smartSearch: async () => ({ok: ++n > 1})});
+  t.after(h.dispose); await h.mount();
+  for (const q of ['one','two','three']) {
+    h.ui().setSmartSearchQuery(q); await h.drain();
+    await h.ui().onSmartSearch(); await h.drain();
+    if (q === 'two') {
+      h.emit('onSmartSearchStart',{requestId:'s2'});
+      h.emit('onSmartSearchComplete',{requestId:'s2',ok:true,matchedEntries:[]}); await h.drain();
+    }
+  }
+  assert.deepEqual(h.calls.filter(c=>c.method==='smartSearch').map(c=>c.args[0].entryIds),[['old'],['old'],['old']]);
+});
+
+test('a follow-up keeps evidence even when the live filter is empty', async t => {
+  const h = uiHarness({aiAnalyzeLog:async()=>({ok:true})}); t.after(h.dispose); await h.mount();
+  await h.ui().onAiAnalyze('first',[h.ui().entries[0]]); await h.drain();
+  h.emit('onAiStreamStart',{requestId:'r1'});
+  h.emit('onAiStreamChunk',{requestId:'r1',text:'answer',type:'content'});
+  h.emit('onAiStreamEnd',{requestId:'r1'}); await h.drain();
+  h.ui().changeText('not present','commit'); await h.drain();
+  assert.equal(h.ui().filtered.length,0);
+  await h.ui().submitFollowup(); await h.drain();
+  const sent=h.calls.filter(c=>c.method==='aiAnalyzeLog');
+  assert.deepEqual(sent.map(c=>c.args[0].lines),[['[L1] old raw'],['[L1] old raw']]);
+});
 
 test('nonmembers with a selected external model enter the normal guarded analysis and search routes', async t => {
   const free = async () => ({ activated: false, scope: 'free' });

@@ -3,6 +3,7 @@ import { formatNumber, tr, useLocale } from '../shared/i18n.js';
 import ChoiceMenu from './ChoiceMenu.jsx';
 import IdeExternalSigning from './IdeExternalSigning.jsx';
 import IdeVariantSelect from './IdeVariantSelect.jsx';
+import { BuildProgress, BuildFailure } from './IdeBuildStatus.jsx';
 import { BuildSteps } from './IdeHistory.jsx';
 import IdeBatch from './IdeBatch.jsx';
 import IdeBatchResult from './IdeBatchResult.jsx';
@@ -13,7 +14,7 @@ function buildStage(stage) {
     completed:tr('已完成'),failed:tr('执行失败'),cancelled:tr('已取消')})[stage];
 }
 
-export function IdeBuild({root,project,refreshProject,module,variant,pick,job,deviceId,locked,apply,errorMessage,inspectError,isDark,
+export function IdeBuild({root,git,project,refreshProject,module,variant,pick,job,deviceId,locked,apply,errorMessage,diagnose,isDark,
   signing,setSigning,external,setExternal,storeInput,keyInput,batch,switchBatch,submitBatch,initialPlan,setPlan,hidden,onPending,onReset}){
   useLocale();
   const active=job&&!job.ended;
@@ -36,8 +37,8 @@ export function IdeBuild({root,project,refreshProject,module,variant,pick,job,de
         {project.modules.map(row=><option value={row.path} key={row.path}>{row.path}</option>)}
       </ChoiceMenu>}
       {!project.wrapper&&<small>{errorMessage('WRAPPER')}</small>}
-      {job?.items?<IdeBatchResult key={job.id} {...{job,apply,locked,errorMessage,onReset}}/>:
-        <IdeBatch key={root+'|'+module.path+'|'+(initialPlan?.id||'')+'|'+(initialPlan?.revision||0)} initialPlan={initialPlan} setPlan={setPlan} {...{root,module,refreshProject,locked,onPending,errorMessage}} canBuild={project.wrapper} submit={submitBatch}/>}
+      {job?.items?<IdeBatchResult key={job.id} {...{job,apply,locked,errorMessage,onReset,diagnose,hidden}}/>:
+        <IdeBatch git={git} key={root+'|'+module.path+'|'+(initialPlan?.id||'')+'|'+(initialPlan?.revision||0)} initialPlan={initialPlan} setPlan={setPlan} {...{root,module,refreshProject,locked,onPending,errorMessage}} canBuild={project.wrapper} submit={submitBatch}/>}
     </>:<>
     {module?<div className="ide-selects" data-signing="true">
       <label>{tr('应用模块')}
@@ -75,20 +76,21 @@ export function IdeBuild({root,project,refreshProject,module,variant,pick,job,de
       </div>
       <BuildSteps row={job}/>
       {job.result?.noLauncher&&<small className="ide-ok">{tr('已安装，应用没有桌面启动入口。')}</small>}
+      <BuildProgress key={job.id} job={job} active={!hidden}/>
+      {job.stage==='failed' ? <BuildFailure key={job.id+'-error'} row={job} {...{job,locked,errorMessage}}
+        retry={()=>apply('retry',job)} locate={()=>diagnose(job,false,job)}/> : job.code&&<p className="ide-error">{errorMessage(job.code)}</p>}
       <button className="ide-link" onClick={()=>apply('history',job.id)}>{tr('构建详情')}</button>
-      {active&&<progress className="wb-meter" aria-label={buildStage(job.stage)} max={100} value={job.progress}/>}
-      {job.code&&<p className="ide-error">{errorMessage(job.code)}</p>}
       {(job.signingConfig||job.externalAlias)&&<small>{job.externalAlias?tr('外部签名 · {0}',{0:job.externalAlias}):tr('本次签名：{0}',{0:job.signingConfig})}
         {job.result?.signerSha256&&<code>{' · SHA-256 '+job.result.signerSha256}</code>}</small>}
       {job.result?.apk&&<button className="ide-link" title={job.result.apk} disabled={locked} onClick={()=>apply('reveal')}>
         <FileCode2/>{tr('定位 APK')}<span className="ide-truncate">{job.result.apk}</span>
       </button>}
       {job.result&&<small>{[job.result.packageName,job.result.version,formatNumber(Math.ceil(job.result.size/1024))+' KiB',job.result.activity].filter(Boolean).join(' · ')}</small>}
-      {active&&<code className="ide-truncate">{job.lines.at(-1)}</code>}
+      {active&&!job.task&&<code className="ide-truncate">{job.lines.at(-1)}</code>}
       {job.lines.length>0&&<details>
         <summary>{tr('构建日志')}</summary><pre>{job.lines.join('\n')}</pre>
       </details>}
-      {job.code&&job.lines.length>0&&<button className="ide-link" onClick={()=>inspectError(job.lines.join('\n'))}><FileCode2/>{tr('定位源码')}</button>}
+      {job.code&&!job.problem&&job.lines.length>0&&<button className="ide-link" onClick={()=>diagnose(job,false,job)}><FileCode2/>{tr('定位源码')}</button>}
     </div>}
     </>}
   </section>;

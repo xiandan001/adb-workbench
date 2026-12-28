@@ -218,7 +218,10 @@ test('short AI panes can shrink the usage slot without scroll-area padding pushi
   const start = source.indexOf('{/* AI Content Area */}'), end = source.indexOf('{/* AI Input Bar */}', start);
   assert.ok(start > 0 && end > start);
   const content = source.slice(start, end);
-  assert.match(content, /<div className="min-h-0 flex-1 overflow-y-auto">\s*<div className="px-4 py-3">/);
+  const thread = fs.readFileSync(new URL('../src/components/LogThread.jsx', import.meta.url), 'utf8');
+  assert.match(content, /<LogThread[^>]*>\s*<div className="px-4 py-3">/);
+  assert.match(thread, /ref=\{box\} className="min-h-0 flex-1 overflow-y-auto"/);
+  assert.match(thread, /<div ref=\{body\}>\{children\}<\/div>/);
   const slot = source.match(/ref=\{setUsageTarget\} className="([^"]+)"/)[1];
   assert.match(slot, /min-h-0/); assert.match(slot, /max-h-\[40%\]/); assert.doesNotMatch(slot, /shrink-0/);
 });

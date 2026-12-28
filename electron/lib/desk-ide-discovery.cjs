@@ -7,10 +7,10 @@ const local = file => typeof file === 'string' && path.isAbsolute(file) && !/^[\
 const maxModules = 64, maxVariants = 1024;
 
 // Query fixed keys only. reg.exe can return the current Windows code page.
-function registryValues(run, reg, hive, key, value) {
+function registryValues(run, reg, hive, key, value, timeout = 1500) {
   const args = ['query', hive + '\\Software\\' + key, ...(value ? ['/v',value] : ['/ve'])];
   return new Promise(resolve => {
-    run(reg, args, {windowsHide:true, shell:false, timeout:1500, maxBuffer:8192, encoding:'buffer'}, (error,output) => {
+    run(reg, args, {windowsHide:true, shell:false, timeout, maxBuffer:8192, encoding:'buffer'}, (error,output) => {
       if (error) return resolve([]);
       for (const encoding of ['utf-8','gb18030','big5','shift_jis','euc-kr','windows-1252']) {
         try {
@@ -22,6 +22,14 @@ function registryValues(run, reg, hive, key, value) {
       resolve([]);
     });
   });
+}
+
+// Query only the registered Git for Windows locations if the desktop app
+// inherited an older PATH. A location is not an authorization to execute.
+async function gitInstallations(reg, run=execFile) {
+  const installs=await Promise.all(['HKCU','HKLM'].map(hive=>
+    registryValues(run,reg,hive,'GitForWindows','InstallPath',5000)));
+  return installs.flat();
 }
 
 async function discoverEditors({env=process.env, run=execFile}={}) {
@@ -184,6 +192,15 @@ async function projectRows(root,dir,signal){
   }
   await append(await gradle(dir,'build'));
   return rows;
+}
+
+// Some builds select platform dependencies from the first requested task.
+// Inspect the same local scripts as variant discovery, including apply-from.
+async function usesTaskSelection(root,dir,signal){
+  const rows=await projectRows(root,dir,signal);
+  const readsTasks=row=>row.words.some(word=>['getTaskRequests','getTaskNames','taskRequests','taskNames'].includes(word))
+    ||row.children?.some(readsTasks);
+  return rows.some(readsTasks);
 }
 
 // Resolve only direct references. Conditional overrides remain Gradle's decision.
@@ -363,4 +380,4 @@ async function inspectProject(root,signal,{variantDetails=false}={}) {
   return {name:name?.trim().slice(0,128) || path.basename(root),wrapper,modules:apps};
 }
 
-module.exports = { discoverEditors,inspectProject,statements,appliedFile,validPath };
+module.exports = { gitInstallations,discoverEditors,inspectProject,projectSettings,statements,appliedFile,validPath,usesTaskSelection };

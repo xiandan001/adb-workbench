@@ -110,9 +110,11 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
   useEffect(()=>{
     const id = panel.openTrace, dropToken=panel.dropToken;
     if ((!id&&!dropToken) || job === undefined || active || pending || fileTask) return;
-    setPanel(value=>({ ...value, openTrace: null,dropToken:null }));
-    setFileTask(beginFileTask(request,dropToken?'import':'detail',dropToken?{scene,dropToken}:{id},report,selection,history));
-  },[panel.openTrace,panel.dropToken,job,active,pending,fileTask,request,report,selection,history,setPanel,scene]);
+    setPanel(value=>({ ...value, openTrace: null,dropToken:null,logOffsetMs:null }));
+    const task=beginFileTask(request,dropToken?'import':'detail',dropToken?{scene,dropToken}:{id},report,selection,history);
+    if(dropToken && task.args.dropToken===dropToken && Number.isFinite(panel.logOffsetMs))task.logOffsetMs=panel.logOffsetMs;
+    setFileTask(task);
+  },[panel.openTrace,panel.dropToken,panel.logOffsetMs,job,active,pending,fileTask,request,report,selection,history,setPanel,scene]);
   useEffect(()=>{
     if(!fileTask)return;
     let live=true;
@@ -126,6 +128,9 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
         setReport(data);setSelection(null);
         setNotice(action==='import'?tr('导入成功'):tr('解析完成'));
         if(action==='import')setHistory(items=>[data,...items.filter(item=>item.id!==data.id)]);
+        if(action==='import' && Number.isFinite(fileTask.logOffsetMs)) {
+          setPanel(previous=>({...previous,focus:{id:data.id,startMs:fileTask.logOffsetMs,source:'log'}}));
+        }
       }
       if(action==='detail'){
         if(args.event==null&&args.anomalyIndex==null){setReport(data);setSelection(null);}
@@ -138,7 +143,7 @@ export default function PerformanceTrace({deviceId,deviceSelector,connection,onl
       }
     });
     return ()=>{live=false;};
-  },[fileTask]);
+  },[fileTask,setPanel]);
   useEffect(()=>{
     let live=true,timer;
     async function refresh(){

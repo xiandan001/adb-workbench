@@ -10,6 +10,10 @@ export function normalizeLogFilter(value = {}) {
   for (const key of FILTER_TEXT_KEYS) {
     if (typeof value[key] === 'string' && value[key]) filter[key] = value[key];
   }
+  if (['V', 'D', 'I', 'W', 'E', 'F', 'A'].includes(value.level)) {
+    filter.level = value.level;
+    delete filter.minLevel;
+  }
   if (Number.isFinite(value.pid)) filter.pid = value.pid;
   return filter;
 }

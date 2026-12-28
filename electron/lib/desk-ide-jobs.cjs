@@ -2,7 +2,7 @@
 const {randomUUID}=require('node:crypto');
 const {tr}=require('./localization.cjs');
 const {planBatch,describe,runBatch,snapshot}=require('./desk-ide-batch.cjs');
-const {createHistory,diagnostic,errorCode}=require('./desk-ide-history.cjs');
+const {createHistory,diagnostic,errorCode,updateDetails}=require('./desk-ide-history.cjs');
 
 function itemInfo(item){
   return {...describe(item),packageName:item.packageName,flavor:item.flavor,
@@ -20,6 +20,7 @@ function advance(row,stage){
 }
 
 function settle(row){
+  delete row.sourceWarning;
   const {steps,stage}=row;
   if(stage==='failed'&&steps.sign==='queued'&&/^(?:SIGNING|EXTERNAL_)/.test(row.code)){
     steps.sign='failed';
@@ -39,6 +40,7 @@ function settle(row){
 function appendLog(row,line,key,limit){
   const text=diagnostic(line,key);
   if(!text)return;
+  if(row.lines.at(-1)===text)return;
   row.lines.push(text);
   // Keep the first useful cause even after a long Gradle help / task tail.
   if(row.lines.length>limit){
@@ -56,11 +58,40 @@ function stageLabel(stage){
 
 // The activity remains owned by the main process even when the workspace closes.
 // Only bounded, scrubbed log tails are read back, never a stream of IPC per line.
-function createBuildJobs({activity=require('./workbench-activity.cjs'),build,buildGroup,approveBuild,resolve,adb,settings,onFinish}){
+function createBuildJobs({activity=require('./workbench-activity.cjs'),build,buildGroup,approveBuild,resolve,adb,settings,onFinish,trash}){
   let running,trusted,approving=false,closed=false;
   const history=createHistory(settings);
+  const maintenance=require('./desk-ide-cleanup.cjs').createCleanup({history,trash});
+  let pruning,manual;
+  const due=new Set();
+  async function manage(request,context){
+    if(closed||running||approving||manual)throw Object.assign(Error('BUSY'),{code:'BUSY'});
+    manual=(async()=>{
+      await history.load();
+      await pruning?.done;
+      context.guard();
+      return maintenance.run(request,context);
+    })();
+    try{return await manual;}finally{manual=null;}
+  }
+  function prune(){
+    if(closed||running||pruning||approving||manual||!due.size)return;
+    const control=new AbortController();
+    const {signal}=control;
+    const guard=()=>signal.throwIfAborted();
+    const done=(async()=>{
+      await history.flush();
+      for(const root of due){
+        guard();
+        due.delete(root);
+        await maintenance.prune(root,{signal,guard});
+      }
+    })().catch(()=>{ /* A failed recycle never fails the build or falls back to unlink. */ })
+      .finally(()=>{pruning=null;});
+    pruning={control,done};
+  }
   const queue=[];
-  const canQueue=()=>!closed&&!approving&&queue.length<8;
+  const canQueue=()=>!closed&&!approving&&!manual&&queue.length<8;
   function positions(){
     queue.forEach(({job},index)=>{
       if(job.position===index+1)return;
@@ -80,6 +111,7 @@ function createBuildJobs({activity=require('./workbench-activity.cjs'),build,bui
       activity.update(job.id,{stage:stageLabel('build'),detail:job.planName});
       positions();
     }
+    job.startedAt=Date.now();
     running.done=running.execute();
   }
   function cancel(id){
@@ -100,14 +132,17 @@ function createBuildJobs({activity=require('./workbench-activity.cjs'),build,bui
       throw Object.assign(Error('BUSY'),{code:'BUSY'});
     approving=true;
     try{
+      pruning?.control.abort();
+      await pruning?.done;
+      maintenance.invalidate();
       await history.load();
       if(closed)throw Object.assign(Error('STALE'),{code:'STALE'});
       if(batch){
-        const {root,studio,module,moduleDir,planId,planRevision,planName}=target;
-        target={root,studio,module,moduleDir,planId,planRevision,planName,items:planBatch(target.items),deploy:false,deviceId:''};
+        const {root,studio,module,moduleDir,planId,planRevision,planName,autoPull}=target;
+        target={root,studio,module,moduleDir,planId,planRevision,planName,autoPull,items:planBatch(target.items),deploy:false,deviceId:''};
       }
       return await authorize(target,current,verifyFiles,batch,consent);
-    }finally{approving=false;}
+    }finally{approving=false;prune();}
   }
   async function authorize(target,current,verifyFiles,batch,consent){
     const {root,module,variant,packageName,deviceId,deploy,signingConfig}=target;
@@ -136,6 +171,7 @@ function createBuildJobs({activity=require('./workbench-activity.cjs'),build,bui
     if(batch){
       const {planId,planRevision,planName}=target;
       if(planId)Object.assign(job,{planId,planRevision,planName:consent?.name||planName});
+      if(target.autoPull)job.autoPull=true;
       job.index=0;
       job.items=target.items.map(item=>({...itemInfo(item),stage:'queued',progress:0}));
       Object.assign(job,itemInfo(target.items[0]),{steps:job.items[0].steps});
@@ -149,14 +185,21 @@ function createBuildJobs({activity=require('./workbench-activity.cjs'),build,bui
     history.add(job);
     const limit=batch?Math.min(100,Math.max(3,Math.floor(2000/job.items.length))):100;
     let published=0,checkpoint=0;
-    const progress=({stage,line,percent,installed})=>{
+    const progress=event=>{
+      const {stage,line,percent,installed,task,phase,problem,toolchain}=event;
       if(control.signal.aborted||job.ended)return;
       if(!batch)advance(job,stage);
       if(installed&&job.result)job.result.installed=true;
-      if(line)appendLog(job,line,batch?target.items[job.index].externalSigning:target.externalSigning,limit);
+      const key=batch?target.items[job.index].externalSigning:target.externalSigning;
+      const row=batch?job.items[job.index]:job;
+      updateDetails(row,event,key);
+      if(phase==='wrapper'&&event.sourceWarning===true)row.sourceWarning=true;
+      else if(phase==='environment'||phase==='inspect'||stage!=='build'||problem)delete row.sourceWarning;
+      if(line||task||phase||problem||toolchain||event.activityOnly)row.lastActivityAt=Date.now();
+      if(line)appendLog(job,line,key,limit);
       const previous=job.progress;
       if(Number.isFinite(percent))job.progress=Math.min(99,Math.max(job.progress,percent));
-      if(line||previous!==job.progress||stage!==job.stage)job.revision++;
+      if(line||phase||task||problem||toolchain||event.activityOnly||previous!==job.progress||stage!==job.stage)job.revision++;
       if(job.stage===stage&&Date.now()-published<400)return;
       if(job.stage!==stage||Date.now()-checkpoint>=2000){checkpoint=Date.now();void history.save();}
       job.stage=stage;published=Date.now();
@@ -177,7 +220,9 @@ function createBuildJobs({activity=require('./workbench-activity.cjs'),build,bui
       const summary=batch?job.items.filter(row=>row.stage==='completed').length+'/'+job.items.length:variant;
       activity.finish(id,{status:stage,stage:stageLabel(stage),detail:[module,summary,code].filter(Boolean).join(' · ')});
       void history.save();
+      if(stage==='completed'&&history.retention(job.root)&&(job.items||[job]).some(row=>row.result?.apk))due.add(job.root);
       pump();
+      prune();
       if(onFinish)void Promise.resolve().then(()=>onFinish(job)).catch(()=>{ /* Optional desktop notification. */ });
     };
     const context={signal:control.signal,verifyFiles,progress};
@@ -210,11 +255,14 @@ function createBuildJobs({activity=require('./workbench-activity.cjs'),build,bui
   }
   return {begin:(target,current,verifyFiles)=>start(target,current,verifyFiles,false),
     beginBatch:(target,current,verifyFiles,consent)=>start(target,current,verifyFiles,true,consent),
+    manage,detached:history.detached,retention:history.retention,
     get:history.get,list:history.list,load:history.load,cancel,busy:()=>!!running||approving,
-    canQueue,
+    canQueue,maintaining:()=>!!pruning||!!manual,
     forget:()=>{trusted=null;},
     async close(){
       closed=true;
+      pruning?.control.abort();
+      await Promise.allSettled([manual,pruning?.done]);
       for(const entry of queue.splice(0))entry.finish('cancelled','');
       running?.control.abort();
       await running?.done;

@@ -1,5 +1,10 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const supportedLanguages = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'];
+let pendingLogSourceClick = false;
+if (typeof document !== 'undefined') document.addEventListener?.('click', event => {
+  pendingLogSourceClick = Boolean(event.isTrusted && event.target?.closest?.('button[data-log-source]:enabled'));
+  if (pendingLogSourceClick) setTimeout(() => { pendingLogSourceClick = false; }, 0);
+}, true);
 
 // Keep click provenance in the isolated preload world. The renderer cannot
 // set a flag on an IPC payload to approve writes. A fast check may be awaited
@@ -444,7 +449,47 @@ contextBridge.exposeInMainWorld('electronAPI', {
   adbListDevices: () => ipcRenderer.invoke('adb:listDevices'),
   adbStartLog: (args) => ipcRenderer.invoke('adb:startLog', args),
   adbStopLog: args => ipcRenderer.invoke('adb:stopLog', args),
-  logOpenFile: () => ipcRenderer.invoke('log:openFile'),
+  logOpenFile: input => {
+    const kind = input?.kind;
+    if (kind === 'drop') {
+      const files = Array.from(input.files || []);
+      if (!files.length || files.length > 64) return Promise.resolve({ok:false});
+      return ipcRenderer.invoke('log:openFile', { kind, files: files.map(file => webUtils.getPathForFile(file)) });
+    }
+    return ipcRenderer.invoke('log:openFile', kind === 'directory' ? {kind} : undefined);
+  },
+  logIncidentForeground: args => ipcRenderer.invoke('logIncident:context', args),
+  logIncidentOpenTrace: args => ipcRenderer.invoke('logIncident:open-trace', args),
+  onLogIncidentTrace: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('logIncident:trace', listener);
+    return () => ipcRenderer.off('logIncident:trace', listener);
+  },
+  logSourceQuery: args => ipcRenderer.invoke('logSources:query', args),
+  logSourceCancel: () => ipcRenderer.invoke('logSources:cancel'),
+  logSourcesMedia: args => ipcRenderer.invoke('logSources:media', args),
+  onLogSourceTrace: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('logSources:trace', listener);
+    return () => ipcRenderer.off('logSources:trace', listener);
+  },
+  onLogSourceStatus: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('logSources:status', listener);
+    return () => ipcRenderer.off('logSources:status', listener);
+  },
+  logBridge: input => {
+    if (input?.action === 'source') {
+      if (!pendingLogSourceClick) return Promise.resolve({ ok: false });
+      pendingLogSourceClick = false;
+    }
+    return ipcRenderer.invoke('logBridge:request', input);
+  },
+  onLogBridge: callback => {
+    const listener = safeListener(callback);
+    ipcRenderer.on('logBridge:open', listener);
+    return () => ipcRenderer.off('logBridge:open', listener);
+  },
   logCancelImport: args => ipcRenderer.invoke('log:cancelImport', args),
   logClearBoth: args => ipcRenderer.invoke('log:clearBoth', args),
   logOpenArchiveDirectory: () => ipcRenderer.invoke('log:openArchiveDirectory'),

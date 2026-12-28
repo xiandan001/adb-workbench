@@ -17,6 +17,9 @@
   display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:14px;
   border-bottom:1px solid var(--line);padding:12px 8px;line-height:1.55;font-size:13px;
 }
+.ide-library-list label span.ide-apk-name {display:flex;align-items:baseline;gap:7px;min-width:0}
+.ide-apk-name b {color:var(--accent);border:1px solid currentColor;border-radius:5px;font-size:11px;line-height:16px;text-align:center;min-width:18px}
+.ide-apk-name strong {min-width:0;user-select:text}
 .ide-library-list article:has(input:checked) {background:var(--tint);border-color:transparent;border-radius:9px}
 .ide-library .ide-library-list label {grid-template-columns:16px minmax(0,1fr);gap:12px;align-items:center;font-weight:400}
 .ide-library-list label:not(:has(input:disabled)) {cursor:pointer}

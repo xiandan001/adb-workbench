@@ -17,7 +17,7 @@ function render(overrides = {}) {
   const calls = [], record = name => () => calls.push(name);
   const context = { jsx: element, Fragment: 'fragment', useLocale() {}, useEffect() {}, useRef: initial => ({ current: initial }), useId: () => 'uid', tr: value => value,
     useState: initial => [initial, () => {}],
-    ...Object.fromEntries('Archive ApplicationPicker ChevronDown Copy Download Filter FolderOpen History ListFilter Loader2 LogBufferPicker Pause Play RefreshCw ResultActionsMenu Search SelectMenu Settings Sparkles Square Terminal Trash2 X'.split(' ').map(name => [name, name])) };
+    ...Object.fromEntries('Archive ApplicationPicker ChevronDown Copy Download Filter FolderOpen History ListFilter Loader2 PanelRight LogBufferPicker Pause Play RefreshCw ResultActionsMenu Search SelectMenu Settings Sparkles Square Terminal Trash2 X'.split(' ').map(name => [name, name])) };
   const component = vm.runInNewContext(code + '\nLogWorkbenchToolbar', context);
   const expanded = node => typeof node.type === 'function' ? expanded(node.type({ ...node.props, children: node.props.children.flat() }))
     : { ...node, props: { ...node.props, children: node.props.children.flat().map(child => child && typeof child === 'object' ? expanded(child) : child) } };
@@ -44,7 +44,7 @@ test('two visible rows keep capture, offline open, search, filters, problems and
   const { tree, calls } = render();
   const rows = nodes(tree, true).filter(node => node.props['data-log-toolbar-row']);
   assert.deepEqual(rows.map(node => node.props['data-log-toolbar-row']), ['capture', 'find']);
-  assert.match(label(rows[0]), /开始抓取.*打开文件.*会话.*设置/);
+  assert.match(label(rows[0]), /开始抓取.*打开文件.*更多操作.*设置/);
   assert.match(label(rows[1]), /过滤.*问题列表.*分析当前筛选.*查看分析/);
   assert.equal(nodes(tree, true).filter(node => node.type === 'input').length, 1);
   assert.ok(!nodes(tree).some(node => node.type === 'ApplicationPicker'));
@@ -54,6 +54,25 @@ test('two visible rows keep capture, offline open, search, filters, problems and
   const offline = render({ devices: [], deviceId: '' }).tree;
   assert.equal(button(offline, '开始抓取').props.disabled, true);
   assert.ok(!button(offline, '打开文件').props.disabled);
+});
+
+test('idle and active capture only show relevant controls; analysis and mode selection stay independent', () => {
+  const sourceControls = element('button', {}, '日志库');
+  const home = render({ idle: true, sourceControls }).tree;
+  assert.deepEqual(nodes(home, true).map(node => node.props['data-log-toolbar-row']).filter(Boolean), ['capture']);
+  assert.ok(nodes(home, true).includes(button(home, '日志库')));
+  assert.equal(button(home, '打开文件'), undefined);
+  const { tree, calls } = render({ running: true, sourceControls, modeName: '精准分析',
+    modeSelector: element('button', {}, '分析模式') });
+  const visible = nodes(tree, true);
+  assert.ok(visible.includes(button(tree, '停止抓取')));
+  assert.ok(visible.includes(button(tree, '分析模式')));
+  assert.ok(!visible.some(node => node.props['aria-label'] === '刷新设备列表'));
+  assert.equal(button(tree, '打开文件'), undefined);
+  assert.ok(button(tree, '日志库') && !visible.includes(button(tree, '日志库')));
+  assert.ok(visible.includes(button(tree, '更多操作')));
+  button(tree, '精准分析').props.onClick();
+  assert.deepEqual(calls, ['analyze']);
 });
 
 test('session actions stay mounted but hidden, and bounded settings do not expand the toolbar', () => {
@@ -67,13 +86,28 @@ test('session actions stay mounted but hidden, and bounded settings do not expan
   }
   const dialog = nodes(tree).find(node => node.type === 'dialog');
   assert.ok(nodes(dialog).some(node => node.type === 'LogBufferPicker'));
-  assert.match(dialog.props.className, /overflow-y-auto/);
-  assert.match(dialog.props.className, /max-h-none/);
+  assert.match(dialog.props.className, /log-vault/);
+  assert.ok(nodes(dialog).some(node => node.props.className === 'log-settings-main'));
 });
 
-test('one visible clear button replaces both separate log actions and honors unavailable/busy state', () => {
+test('settings respect active archive state and lock capture parameters until capture stops', () => {
+  const saved = [];
+  const options = { archive: { enabled: false, maxBytes: 268435456 }, onArchiveChange: next => saved.push(next) };
+  const settings = props => nodes(render({ ...options, ...props }).tree);
+  const controls = settings({ running:true, archiveState:{enabled:true} });
+  const archive = controls.find(node => node.props.role === 'switch');
+  assert.equal(archive.props['aria-checked'], true);
+  assert.equal(archive.props.disabled, true);
+  assert.equal(controls.find(node => node.type === 'LogBufferPicker').props.disabled, true);
+  assert.equal(controls.find(node => node.props.ariaLabel === '本机归档总配额').props.disabled, true);
+  settings({}).find(node => node.props.role === 'switch').props.onClick();
+  assert.deepEqual({ ...saved[0] }, { ...options.archive, enabled:true });
+});
+
+test('clear remains accessible under more without occupying or crowding the main bar', () => {
   const { tree, calls } = render({ clearDisabled: false });
-  const controls = nodes(tree, true).filter(node => node.type === 'button' && label(node) === '清理日志');
+  const controls = nodes(tree).filter(node => node.type === 'button' && label(node) === '清理日志');
+  assert.equal(nodes(tree,true).some(node=>node.type==='button' && label(node)==='清理日志'),false);
   assert.equal(controls.length, 1);
   assert.ok(!nodes(tree).some(node => node.type === 'ResultActionsMenu'));
   assert.ok(!button(tree, '清空本机显示') && !button(tree, '清理设备日志缓存'));

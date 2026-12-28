@@ -2,7 +2,7 @@ const MAX_LOG_LINE_BYTES = 1024 * 1024;
 
 function createBoundedLines(onLine, maxLineBytes = MAX_LOG_LINE_BYTES) {
   const pieces = [];
-  let bytes = 0, oversized = false;
+  let bytes = 0, oversized = false, consumed = 0;
   const stats = { lineCount: 0, omittedLines: 0, omittedBytes: 0, maxPendingBytes: 0 };
   function finish(chunk, start = 0, end) {
     stats.lineCount++;
@@ -10,8 +10,9 @@ function createBoundedLines(onLine, maxLineBytes = MAX_LOG_LINE_BYTES) {
     else {
       const raw = chunk ?? (pieces.length === 1 ? pieces[0] : Buffer.concat(pieces, bytes));
       const stop = end ?? raw.length;
-      onLine(raw.toString('utf8', start, stop > start && raw[stop - 1] === 13 ? stop - 1 : stop), stats.lineCount);
+      onLine(raw.toString('utf8', start, stop > start && raw[stop - 1] === 13 ? stop - 1 : stop), stats.lineCount, consumed);
     }
+    consumed += bytes + 1;
     pieces.length = 0; bytes = 0; oversized = false;
   }
   return {

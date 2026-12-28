@@ -24,6 +24,7 @@ const { createLogArchive, normalizeArchiveOptions, emptyArchiveState, ownedArchi
 const { isHarmonyDevice, devicePlatform } = require('./device-platform.cjs');
 const { buildHiLogArgs, spawnHiLog, clearHiLog } = require('./harmony-log.cjs');
 const { isDev } = ctx;
+require('./log-sources-media.cjs').registerMediaScheme(require('electron'));
 
 let logcatProc = null;
 let currentLogSource = 'realtime';
@@ -35,6 +36,7 @@ let realtimeLogDeviceId = '';
 let clearableCaptureIdentity = '';
 let captureSerial = 0;
 let captureError = '';
+let recoveryState = null;
 let captureStarting = false;
 let captureEpoch = 0;
 let capturePreparing = null;
@@ -70,8 +72,13 @@ let fileLogEntries = [];
 let fileLogTruncated = false;
 let currentImportedPath = '';
 let fileImporter = null;
+let sourceLibrary;
 let fileDialogTicket = 0;
-function cancelPendingImport(reason) { fileDialogTicket++; fileImporter?.cancelCurrent(reason); }
+function cancelPendingImport(reason) {
+  fileDialogTicket++;
+  fileImporter?.cancelCurrent(reason);
+  if (reason==='owner-lost') sourceLibrary?.clear();
+}
 const logStore = {
   get realtime() { return realtimeLogStore.toArray(); },
   set realtime(entries) {
@@ -305,13 +312,18 @@ function register(ipcMain, activities) {
     }
     return event.sender;
   };
+  sourceLibrary = require('./log-sources-main.cjs').registerLogSources(ipcMain, {
+    ctx, logOwner, archiveRoot:()=>path.join(require('electron').app.getPath('userData'),'log-archives'),
+    session:()=>require('electron').session.defaultSession,
+  });
   fileImporter = createLogFileImporter({
     onState: state => ctx.broadcastToAllWindows('log:import-state', state),
-    onCommit(entries, stats) {
+    onCommit(entries, stats, sources, owner) {
       if (require('./log-window-close.cjs').isQuitting?.()) throw new Error(tr('应用正在退出，请稍后重试。'));
       currentImportedPath = stats.filePath;
+      sourceLibrary.replace(stats.requestId, sources, owner);
       currentLogSource = 'file'; currentLogDeviceId = ''; fileLogTruncated = stats.truncated;
-      currentLogSourceLabel = path.basename(stats.filePath); currentLogBuffers = []; currentLogBufferMode = 'file';
+      currentLogSourceLabel = stats.fileName || path.basename(stats.filePath); currentLogBuffers = []; currentLogBufferMode = 'file';
       logStore.file = entries; logStoreBytes.file = stats.keptBytes;
       sourceLines.file = stats.lineCount;
       const limited = entries.slice(-50000);
@@ -319,8 +331,8 @@ function register(ipcMain, activities) {
         sourceLines: sourceLines.file,
         sourceIdentity: getSourceIdentity(),
         buffers: [], bufferMode: 'file',
-        sourceLabel: path.basename(stats.filePath), fileName: path.basename(stats.filePath), entries: limited,
-        truncated: fileLogTruncated || entries.length > limited.length, import: stats });
+        sourceLabel:currentLogSourceLabel, fileName:currentLogSourceLabel, entries:limited,
+        truncated:fileLogTruncated || entries.length>limited.length, import:{...stats,filePath:undefined} });
       const generation = analysisSourceGeneration.file;
       setTimeout(() => {
         if (currentLogSource !== 'file' || analysisSourceGeneration.file !== generation) return;
@@ -331,12 +343,13 @@ function register(ipcMain, activities) {
   require('./log-sessions.cjs').register(ipcMain, {
     getDirectory: () => path.join(require('electron').app.getPath('userData'), 'log-analysis-sessions'),
     getSourceIdentity,
-    getProtectedPaths: () => [...new Set([currentImportedPath, ...(fileImporter?.getProtectedPaths() || [])].filter(Boolean))],
+    getProtectedPaths: () => [...new Set([currentImportedPath, ...sourceLibrary.paths(), ...(fileImporter?.getProtectedPaths() || [])].filter(Boolean))],
     trashItem: file => require('electron').shell.trashItem(file),
     restore: (session) => {
       const aiModule = require('./ai-analyze.cjs');
       if (logcatProc || aiModule.hasActiveAiRequest()) throw new Error(tr("请先停止日志抓取和 AI 分析后再恢复会话"));
       cancelPendingImport('session-restored');
+      sourceLibrary.clear();
       clearLogBatchState();
       aiModule.clearAiConversation();
       currentLogSource = session.source;
@@ -390,6 +403,7 @@ function register(ipcMain, activities) {
           onPressure(paused) { reader?.setArchivePressure(paused); } });
       }
       if (operation !== captureEpoch || require('./log-window-close.cjs').isQuitting?.()) { await preparedArchive?.stop(); return { ok: false, cancelled: true }; }
+      sourceLibrary.clear();
       archiveSession = preparedArchive; captureSerial++;
       currentLogSource = 'realtime'; currentLogDeviceId = captureDeviceId; realtimeLogDeviceId = captureDeviceId; captureError = '';
       currentLogSourceLabel = tr('设备 {0}', { 0: captureDeviceId }); currentLogBuffers = harmony ? [...(args?.types || [])] : [...wantedBuffers];
@@ -419,7 +433,30 @@ function register(ipcMain, activities) {
       // 兼容旧 extraArgs 参数（追加在 -b 之后）
       if (args?.extraArgs?.length) adbArgs.push(...args.extraArgs);
 
-      const p = harmony ? spawnHiLog(captureDeviceId, { types: args?.types || [] }) : spawnAdb(adbArgs);
+      recoveryState = null;
+      const origin = require('./device-registry.cjs').registeredDevice?.(captureDeviceId);
+      const firstChild = harmony ? spawnHiLog(captureDeviceId, { types: args?.types || [] }) : spawnAdb(adbArgs);
+      const p = require('./log-capture-recovery.cjs').followLogCapture({
+        ref: args?.extraArgs?.length ? null : origin,
+        first:firstChild,
+        spawn(ref) {
+          if (operation!==captureEpoch || logcatProc!==p) throw Error('CAPTURE_CHANGED');
+          if (harmony) return spawnHiLog(ref.id, { types: args?.types || [], maxLines:1 });
+          // Start at the tail, not a second full dump of the log ring.
+          return spawnAdb(['-s',ref.id,...adbArgs.slice(2),'-T','1'],{ deviceRef:ref });
+        },
+        report(state) {
+          if (operation!==captureEpoch || logcatProc!==p) return;
+          stopPidPackageResolver();
+          if (state.endpoint) startPidPackageResolver(state.endpoint);
+          clearableCaptureIdentity = '';
+          realtimeSourceTruncated = true;
+          diagnostic = '';
+          recoveryState = state;
+          ctx.broadcastToAllWindows('log:capture-state', { source:'realtime', captureId, deviceId:captureDeviceId,
+            sourceIdentity:getSourceIdentity(), running:true, canClearBoth:false, recovery:state });
+        }
+      });
       logcatProc = p;
       let diagnostic = '', receivedHiLog = false;
 
@@ -490,6 +527,7 @@ function register(ipcMain, activities) {
           if (logcatProc === p) {
             parser.end(); reportOmissions(parser.stats()); flushLogBatch();
             logcatProc = finishCaptureLine = checkpointCapture = null;
+            recoveryState = null;
             stopPidPackageResolver();
             if (!manual) {
               captureError = error || diagnostic;
@@ -550,6 +588,7 @@ function register(ipcMain, activities) {
       const remainsLiveSource = s === 'realtime' && canClearBoth();
       if (s === 'realtime') clearLogBatchState();
       cancelPendingImport('source-cleared');
+      if (s === 'file') sourceLibrary.clear();
       resetLogStoreSource(s);
       if (remainsLiveSource) clearableCaptureIdentity = getSourceIdentity();
       require('./auto-diagnose.cjs').resetAutoDiagnoseLastFire();
@@ -601,6 +640,15 @@ function register(ipcMain, activities) {
     try {
     if (require('./log-window-close.cjs').isQuitting?.()) throw new Error(tr('应用正在退出，请稍后重试。'));
     const owner = logOwner(event);
+    if (input !== undefined) {
+      const keys = Object.keys(input || {}).sort().join(',');
+      const valid = keys === 'token' && typeof input.token === 'string' ||
+        owner===ctx.getLogAnalyzerWindow()?.webContents && (
+          keys === 'kind' && input.kind === 'directory' ||
+          keys === 'files,kind' && input.kind === 'drop' && Array.isArray(input.files) && input.files.length>0 && input.files.length<=64
+        );
+      if(!valid) return {ok:false};
+    }
     if (logcatProc) throw new Error(tr('请先停止日志抓取，再导入文件；当前日志已保留。'));
     const ticket = ++fileDialogTicket;
     fileImporter.cancelCurrent('superseded');
@@ -611,19 +659,20 @@ function register(ipcMain, activities) {
     const navigating = (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) navigated = true; };
     owner.on('did-start-navigation', navigating);
     let res;
-    try { res = input?.token ? {filePaths:[require('./workbench-drop.cjs').consumeDrop(event,input.token,'log')]} : await dialog.showOpenDialog(parentWin, {
+    try { res = input?.kind==='drop' ? {filePaths:input.files} : input?.token ? {filePaths:[require('./workbench-drop.cjs').consumeDrop(event,input.token,'log')]} : await dialog.showOpenDialog(parentWin, {
       title: tr("选择日志文件"),
-      properties: ['openFile'],
+      properties: input?.kind==='directory' ? ['openDirectory'] : ['openFile','multiSelections'],
       filters: [
-        { name: 'Log', extensions: ['log', 'txt'] },
+        {name:'Log',extensions:['log','txt','jsonl','dmesg','zip','pftrace','perfetto-trace','mp4','webm']},
         { name: 'All', extensions: ['*'] }
       ]
     }); } finally { owner.removeListener('did-start-navigation', navigating); }
     if (res.canceled || !res.filePaths[0]) return { ok: false, cancelled: true };
-    const filePath = res.filePaths[0];
+    if (!Array.isArray(res.filePaths) || res.filePaths.length>64 ||
+        res.filePaths.some(file=>typeof file!=='string' || !path.isAbsolute(file) || /^[\\/]{2}/.test(file))) throw Error('LOG_SOURCE_INVALID');
     if (navigated || ticket !== fileDialogTicket || owner.isDestroyed() || event.senderFrame !== owner.mainFrame || require('./log-window-close.cjs').isQuitting?.()) return { ok: false, cancelled: true };
     if (logcatProc) throw new Error(tr('请先停止日志抓取，再导入文件；当前日志已保留。'));
-    return { ok: true, ...fileImporter.start(filePath, owner) };
+    return { ok: true, ...fileImporter.start(res.filePaths, owner) };
     } catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('log:cancelImport', async (event, args) => {
@@ -648,7 +697,7 @@ function register(ipcMain, activities) {
       sourceLines: currentLogSource === 'realtime' ? sourceLines.realtime + captureOmitted.omittedLines : sourceLines.file,
       sourceIdentity: getSourceIdentity(), canClearBoth: canClearBoth(),
       sourceLabel: currentLogSourceLabel, buffers: [...currentLogBuffers], bufferMode: currentLogBufferMode,
-      import: fileImporter?.getState() || idleImportState(),
+      import: fileImporter?.getState() || idleImportState(), ...(recoveryState && { recovery:recoveryState }),
       ...(options?.metadataOnly === true ? {} : { entries: sourceTail(currentLogSource, 50000) }),
       archive: archiveSession?.info() || { ...archiveState }, capture: { ...captureOmitted },
       truncated: sourceLength(currentLogSource) > 50000 || (currentLogSource === 'realtime' ? realtimeSourceTruncated || realtimeLogStore.truncated || captureOmitted.omittedLines > 0 : fileLogTruncated) };
@@ -749,7 +798,7 @@ function register(ipcMain, activities) {
 
 function getLogStore() { return logStore; }
 function getCurrentLogSource() { return currentLogSource; }
-function getLogcatProc() { return logcatProc; }
+function getLogcatProc() { return logcatProc?.activeChild?.() || logcatProc; }
 function setLogcatProc(proc) { logcatProc = proc; }
 function setCurrentLogSource(source, deviceId = '') {
   clearableCaptureIdentity = '';

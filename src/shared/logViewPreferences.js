@@ -11,17 +11,18 @@ const invalid = () => { throw new Error(tr('本地偏好数据无效')); };
 export const defaultLogView = () => ({ sidebarOpen: false, aiPanelHeight: 440, detailWrap: true, colWidths: { ts: 140, pkg: 100, tag: 100 }, filter: {}, buffers: ['main'], scopeExpanded: false, usageExpanded: false, infoExpanded: false, focusMode: false });
 export const defaultLogViewPreferences = () => ({ version: 1, archive: { enabled: false, maxBytes: 512 * 1024 * 1024 }, views: [] });
 export function normalizeLogViewFilter(value) {
-  const fields = ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'domain', 'minLevel', 'pid'];
+  const fields = ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'domain', 'minLevel', 'level', 'pid'];
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
     || Object.keys(value).some(key => !fields.includes(key))) invalid();
   const filter = {};
   for (const [key, item] of Object.entries(value)) {
     if (key === 'pid') { if (!Number.isSafeInteger(item) || item < 0 || item > 2147483647) invalid(); filter.pid = item; continue; }
     if (typeof item !== 'string' || item.length > 1024 || [...item].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) invalid();
-    if (key === 'minLevel' && item && !['V', 'D', 'I', 'W', 'E', 'F', 'A'].includes(item)) invalid();
+    if ((key === 'minLevel' || key === 'level') && item && !['V', 'D', 'I', 'W', 'E', 'F', 'A'].includes(item)) invalid();
     if (key === 'regexFlags' && !/^[imsuyg]*$/.test(item)) invalid();
     if (item) filter[key] = item;
   }
+  if (filter.level) delete filter.minLevel;
   return filter;
 }
 function normalizeBuffers(value) {

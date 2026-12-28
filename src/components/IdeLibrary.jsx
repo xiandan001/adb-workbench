@@ -86,7 +86,7 @@ function Signatures({data,root,locked,running,onSelect,run,refresh}){
   </>;
 }
 
-export default function IdeLibrary({mode,root,locked,running,onSelect,errorMessage,onPending}){
+export default function IdeLibrary({mode,root,locked,running,onSelect,errorMessage,onPending,onJob}){
   useLocale();
   const [data,setData]=useState(null),[pending,setPending]=useState(''),[error,setError]=useState('');
   const [lastQuery,setLastQuery]=useState({});
@@ -104,8 +104,8 @@ export default function IdeLibrary({mode,root,locked,running,onSelect,errorMessa
     });
     return ()=>{active=false;mounted.current=false;};
   },[mode,root,errorMessage]);
-  async function run(request,done){
-    setError('');
+  async function run(request,done,notice=''){
+    setError(notice);
     setPending(request.op||request.action);
     onPending?.(true);
     const value=await invoke(request).catch(()=>({ok:false}));
@@ -117,12 +117,20 @@ export default function IdeLibrary({mode,root,locked,running,onSelect,errorMessa
     setPending('');
     if(value.cancelled)return;
     if(!value.ok){
-      setError(value.code==='APK_MISSING'?tr('文件不存在'):value.code==='APK_CHANGED'?tr('文件已变更'):errorMessage(value.code));
+      const message=value.code==='APK_MISSING'?tr('文件不存在'):value.code==='APK_CHANGED'?tr('文件已变更'):errorMessage(value.code);
+      if(['reveal','compare'].includes(request.op)&&['APK_MISSING','APK_CHANGED','STALE'].includes(value.code)){
+        setData({...data,stale:true});
+        return refresh(lastQuery,message);
+      }
+      setError(message);
       return;
     }
     done?.(value);
   }
-  const refresh=(params=lastQuery)=>{setLastQuery(params);run({op:mode,...params},setData);};
+  const refresh=(params=lastQuery,notice='')=>run({op:mode,...params},value=>{
+    setLastQuery(apk?{...params,offset:value.offset}:params);
+    setData({...value,filter:params.filter});
+  },notice);
   const disabled=!!locked||!!pending;
   return <section className="ide-library">
     <div className="ide-section-head">
@@ -135,7 +143,7 @@ export default function IdeLibrary({mode,root,locked,running,onSelect,errorMessa
     {error&&<div role="alert" className="ide-error">{error}</div>}
     {(!data&&!error||pending)&&<small role="status" className="ide-label"><Loader2 className="animate-spin"/>
       {pending==='compare'?tr('正在校验并对比 APK…'):tr('读取中…')}</small>}
-    {data&&(apk?<IdeLibraryArtifacts {...{data,run,refresh}} locked={disabled}/>:
+    {data&&(apk?<IdeLibraryArtifacts {...{data,run,refresh,root,running,onJob}} locked={disabled}/>:
       <Signatures {...{data,root,running,run,refresh,onSelect}} locked={disabled}/>)}
   </section>;
 }

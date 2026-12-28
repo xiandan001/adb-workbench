@@ -31,6 +31,15 @@ function launch(executable,args) {
     child.once('spawn',()=>{child.unref();resolve();});
   });
 }
+async function revealApk(file) {
+  // Keep Windows shell extensions outside the main process. Only the host's
+  // verified absolute APK path is passed, as a separate argument without cmd.
+  if (process.platform==='win32') {
+    const exe=path.join(process.env.SystemRoot,'explorer.exe');
+    return launch(exe,['/select,',file]);
+  }
+  require('electron').shell.showItemInFolder(file);
+}
 function editorArgs(editor,file,location) {
   if (!location) return [file];
   return editor === 'code' ? ['--goto',file+':'+location.line+':'+location.column]
@@ -71,16 +80,16 @@ async function preflight({ deviceId, packageName }, current, { resolve, adb }) {
 }
 
 function createIde({ settings, choose, exportTo, start=launch, resolve, adb, approve, now, interval,
-  discovery,activity,approveBuild,build,chooseKeystore,keystore,reveal,safeStorage,onFinish }) {
+  discovery,activity,approveBuild,build,chooseKeystore,keystore,reveal,safeStorage,onFinish,trash,svn,approvePull,approveCleanup,autoPull }) {
   const keys=require('./desk-ide-key-selection.cjs').createKeySelection({chooseKeystore,keystore});
   const traceLocations=require('./trace-assistant-source.cjs').createTraceLookup();
   const plans=require('./desk-ide-plans.cjs').createBuildPlans({settings,keys,safeStorage});
-  let pending, overviewRead, processRead, traceRead, config, results = [];
+  let pending, transfer, overviewRead, processRead, traceRead, config, results = [];
   const debug=require('./desk-ide-debug.cjs').createDebugSessions({
     resolve,adb,approve,start,now,interval,directory:path.dirname(settings),
   });
   const jobs=require('./desk-ide-jobs.cjs').createBuildJobs({
-    settings,resolve,adb,activity,onFinish,
+    settings,resolve,adb,activity,onFinish,trash,
     approveBuild:approval=>approveBuild(fingerprintWarning?{...approval,warning:fingerprintWarning}:approval),
     buildGroup:build?undefined:require('./desk-ide-build.cjs').runBuildGroup,build:async target=>{
       const current=()=>!target.signal.aborted;
@@ -96,7 +105,7 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
       return result;
     },
   });
-  let discovered,project,book,library,fingerprintWarning;
+  let discovered,project,book,library,fingerprintWarning,git;
   async function inspect(signal) {
     const scan=discovery||require('./desk-ide-discovery.cjs');
     if(!discovered)discovered=scan.discoverEditors().catch(()=>({}));
@@ -108,10 +117,12 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
       }
       if(paths[key])config[key]=await identity(paths[key],editors[key]).catch(()=>null);
     }));
-    project=null;
+    project=null;git=null;
     if(config.root){
       await checkIdentity(config.root);
       project=await scan.inspectProject(config.root.file,signal);
+      const repo=await require('./desk-ide-git.cjs').repository(config.root.file).catch(()=>null);
+      if(repo)git={branch:repo.branch};
     }
   }
   function buildItem(input,variants,module,root){
@@ -143,7 +154,33 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
       await checkIdentity(root);
     };
     await verifyRoot();
+    if(request.autoPull!==undefined&&typeof request.autoPull!=='boolean')invalid();
+    const saved=batch&&request.planId?await plans.get(root.file,request.module,request.planId):null;
+    if(saved&&saved.revision!==request.planRevision)refuse('PLAN_STALE');
+    const shouldPull=batch&&(request.autoPull??saved?.autoPull??false);
+    if(shouldPull){
+      const guard=async()=>{
+        if(!valid())refuse('STALE');
+        if(jobs.busy()||jobs.maintaining()||debug.current())refuse('BUSY');
+        await verifyRoot();
+        if(!valid())refuse('STALE');
+      };
+      await guard();
+      // Run once at the batch boundary, before resolving Gradle inputs,
+      // signing references or plan approval against the new checkout.
+      overviewRead?.abort();traceRead?.abort();
+      const update=autoPull||require('./desk-ide-git.cjs').autoPull;
+      try{
+        const result=await update({root:root.file,guard,signal:pending.signal,approveCleanup});
+        if(result?.cancelled)return {cancelled:true};
+      }finally{
+        results=[];jobs.forget();
+      }
+      await guard();
+      if(saved&&(await plans.get(root.file,request.module,saved.id)).revision!==saved.revision)refuse('PLAN_STALE');
+    }
     const info=await scan.inspectProject(root.file,pending.signal,{variantDetails:true});
+    if(shouldPull)project=info;
     const module=info.modules.find(row=>row.path===request.module);
     if(!info.wrapper)refuse('WRAPPER');
     if(!module)refuse('VARIANT');
@@ -151,7 +188,7 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
     const target={root:root.file,studio:config.studio?.file,module:module.path,moduleDir:module.dir};
     const inputs=batch?await plans.buildInputs(request.items,root,module,()=>{if(!valid())refuse('STALE');}):[request];
     const items=inputs.map(input=>buildItem(input,variants,module,root));
-    const checked=batch&&request.planId
+    const checked=saved&&shouldPull===!!saved.autoPull
       ?await plans.consent(root,module,items,request.planId,request.planRevision,pending.signal,!!retryJob):null;
     fingerprintWarning=checked?.unverified;
     const consent=fingerprintWarning?null:checked;
@@ -173,14 +210,14 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
           (item.signingConfig&&!app.signingConfigs?.includes(item.signingConfig)))refuse('STALE');
     };
     const result=batch
-      ?await jobs.beginBatch({...target,items},valid,verifyFiles,consent)
+      ?await jobs.beginBatch({...target,items,autoPull:shouldPull},valid,verifyFiles,consent)
       :await jobs.begin({...target,...items[0],deviceId:request.deploy?request.deviceId:'',deploy:request.deploy},valid,verifyRoot);
     if(result.job)keys.clear();
-    return result;
+    return shouldPull?{...result,project:info,pulled:true}:result;
   }
   async function save() { await atomicWriteAsync(settings,JSON.stringify(config)); }
   const summary = () => ({ root:config.root?.file || '', configured:Object.keys(editors).filter(key=>config[key]?.file),
-    project,projects:book?.list()||[],debug:debug.current() });
+    project,...(git&&{git}),projects:book?.list()||[],debug:debug.current() });
   async function handle(request,current=()=>true) {
     const {action,editor}=request || {};
     if(['workspace','history','job','reveal','build','buildBatch','retry','stopBuild'].includes(action))await jobs.load();
@@ -191,7 +228,21 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
         ?{unchanged:true}:{job:job||null};
     }
     if(action==='releaseKey'){keys.release(request.token);return {};}
+    if(action==='svnBatchStatus'){
+      const progress=transfer?.progress;
+      if(!progress||progress.token!==request.token)return {progress:null};
+      const cursor=Number.isSafeInteger(request.cursor)&&request.cursor>=0?request.cursor:0;
+      return {progress:{...progress,finished:progress.finished.slice(cursor)}};
+    }
+    if(action==='svnCancel'){
+      if(transfer&&transfer===pending)transfer.abort();
+      return {};
+    }
     if(action==='stopBuild')return {stopping:jobs.cancel(request.id)};
+    if(action==='gitBranchesCancel'){
+      if(pending?.branchRoot&&pending.branchRoot===request.root)pending.abort();
+      return {};
+    }
     if(jobs.busy()&&(action==='project'||(action==='find'&&!config?.root)))refuse('BUSY');
     if(action==='processes'){
       processRead?.abort();
@@ -206,6 +257,7 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
     if (pending && !passive && action!=='cancel') refuse('BUSY');
     if (action === 'cancel') { pending?.abort();overviewRead?.abort();processRead?.abort();keys.clear();return {}; }
     const operation = new AbortController();
+    if(action==='gitBranches')operation.branchRoot=request.root;
     if(action==='traceFind'&&config){traceRead?.abort();traceRead=operation;}
     else if(passive){overviewRead?.abort();overviewRead=operation;}
     else pending=operation;
@@ -270,6 +322,7 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
         guard();
         return {projects,rows,root:config.root?.file||'',history:jobs.list(),installed};
       }
+      if(action==='cleanup')return await jobs.manage(request,{root:config.root?.file,guard,signal:operation.signal});
       if(action==='library'||action==='reveal'){
         let query=request;
         if(action==='reveal'){
@@ -287,13 +340,65 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
               await fs.realpath(file).catch(()=>null)!==file)refuse('STALE');
             const stat=await fs.lstat(file);
             if(!stat.isFile()||stat.nlink!==1||result.size!==undefined&&stat.size!==result.size)refuse('APK_CHANGED');
-            guard();reveal(file);return {};
+            guard();await reveal(file);return {};
           }
           query={op:'reveal',ids:[job.id+':'+index]};
         }
-        library??=require('./desk-ide-library.cjs').createLibrary({settings,keys,jobs,plans,reveal,
+        library??=require('./desk-ide-library.cjs').createLibrary({settings,keys,jobs,plans,reveal,svn,
           getProjects:book.projects,checkIdentity,keystore});
-        return await library(query,{config,project,guard,signal:operation.signal,busy:jobs.busy()});
+        if(['svnPrepare','svnUpload','fscpPrepare','fscpPublish','svnBatchPrepare','svnBatchRun'].includes(query.op))transfer=operation;
+        return await library(query,{config,project,guard,signal:operation.signal,busy:jobs.busy(),
+          report:value=>{operation.progress=value;}});
+      }
+      if(['gitPull','gitCheckRemote','gitBranches','gitSwitch'].includes(action)){
+        const root=config.root;
+        if(!root||root.file!==request.root)refuse('PROJECT');
+        const ensure=async()=>{
+          guard();
+          if(config.root!==root)refuse('STALE');
+          if(jobs.busy()||jobs.maintaining()||debug.current())refuse('BUSY');
+          await checkIdentity(root);
+          guard();
+        };
+        await ensure();
+        const gitContext={root:root.file,guard:ensure,signal:operation.signal};
+        const invalidate=()=>{
+          overviewRead?.abort();traceRead?.abort();
+          results=[];jobs.forget();keys.clear();project=null;git=null;
+        };
+        if(action==='gitBranches'){
+          if(request.refresh!==undefined&&typeof request.refresh!=='boolean')invalid();
+          const branches=await require('./desk-ide-branches.cjs').listBranches(gitContext,request.refresh);
+          return {branches};
+        }
+        if(action==='gitSwitch'){
+          const switched=await require('./desk-ide-branches.cjs').switchBranch(gitContext,request);
+          invalidate();
+          try{
+            await inspect(operation.signal);
+            await ensure();
+            if(git?.branch!==switched.branch)refuse('GIT_BRANCH_REFRESH');
+            if(project?.name&&root.name!==project.name){root.name=project.name;await save();}
+          }catch{refuse('GIT_BRANCH_REFRESH');}
+          return {...summary(),switched};
+        }
+        const source=require('./desk-ide-git.cjs');
+        const remoteCheck=await source.checkRemote(gitContext);
+        if(action==='gitCheckRemote')return {remoteCheck};
+        // A manual sync with nothing to download must not offer cleanup,
+        // invalidate the workspace or imply the files are safe to build.
+        const {branch,upstream,head,remoteHead}=remoteCheck;
+        if(head===remoteHead)return {pull:{upToDate:true,branch,upstream,from:head,to:head,restored:0,cleaned:0}};
+        const pull=await source.pullLatest({
+          ...gitContext,approve:approvePull||(()=>false),approveCleanup,invalidate,
+        });
+        if(pull.cancelled)return pull;
+        try{
+          await inspect(operation.signal);
+          guard();
+          if(project?.name&&root.name!==project.name){root.name=project.name;await save();}
+        }catch{refuse('GIT_REFRESH');}
+        return {...summary(),pull};
       }
       if(action==='selectProject'){
         if(jobs.busy()||debug.current())refuse('BUSY');
@@ -383,12 +488,13 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
       if(action==='detach'){await debug.stop();return summary();}
       if(action==='check') return {check:await preflight(request,valid,{resolve,adb})};
       if(action==='project'||action==='find'){
+        if(action==='find'&&request.root!==undefined&&request.root!==config.root?.file)refuse('STALE');
         if(action==='project'||!config.root){
           const picked=await choose(null);
           if(!picked)return {cancelled:true};
           guard();
           book.select(await identity(await fs.realpath(picked)));
-          results=[];project=null;jobs.forget();keys.clear();
+          results=[];project=null;git=null;jobs.forget();keys.clear();
           if(request.inspect)await inspect(operation.signal);
           if(project?.name)config.root.name=project.name;
           await save();
@@ -442,10 +548,91 @@ function createIde({ settings, choose, exportTo, start=launch, resolve, adb, app
       guard();
       await start(config[editor].file,editorArgs(editor,file,match));
       return {...summary(),started:true};
-    } finally { if(pending===operation)pending=null;if(overviewRead===operation)overviewRead=null;if(traceRead===operation)traceRead=null; }
+    } finally { if(transfer===operation)transfer=null;if(pending===operation)pending=null;if(overviewRead===operation)overviewRead=null;if(traceRead===operation)traceRead=null; }
   }
   handle.close=()=>{pending?.abort();overviewRead?.abort();processRead?.abort();traceRead?.abort();keys.clear();return Promise.all([debug.close(),jobs.close()]);};
   return handle;
+}
+
+async function confirmPull({root,branch,upstream,restore,clean,preserveOnly=false,cleanup=false,automatic=false,uncertain=false,scoped=false}){
+  if(cleanup&&uncertain)return automatic?false:'keep';
+  const {ask}=require('./app-message-dialog.cjs');
+  const display=name=>name.replace(/[\p{Cc}\p{Cf}]/gu,ch=>'\\u'+ch.charCodeAt(0).toString(16).padStart(4,'0'));
+  const options={title:tr('拉取最新代码'),defaultId:0,cancelId:0};
+  if(cleanup){
+    if(scoped&&!restore.length&&!clean.length)return false;
+    const commands=scoped?[
+      restore.length&&'git --literal-pathspecs checkout --pathspec-from-file=- --pathspec-file-nul',
+      clean.length&&'git clean -fd',
+    ]:['git checkout .','git clean -fd'];
+    const lines=[display(root),display(branch)+'  ←  '+display(upstream),
+      [...commands,'git pull --rebase --no-stat'].filter(Boolean).join('  →  ')];
+    const priority=file=>/(^|[\\/])gradle\.properties$/i.test(file)?0:/\.(java|kt|kts|aidl|gradle)$/i.test(file)?2:1;
+    for(const files of [restore,clean]){
+      if(!files.length)continue;
+      const preview=files.length>20?[...files].sort((a,b)=>priority(a)-priority(b)).slice(0,20):files;
+      lines.push('',files===restore?tr('丢弃未暂存修改（{0} 项）',{0:files.length}):
+        tr('删除未跟踪文件和目录（{0} 项）',{0:files.length}));
+      if(files.length>preview.length)lines.push(tr('仅预览 {0} 项，清理将作用于全部 {1} 项。',{0:preview.length,1:files.length}));
+      for(const file of preview){
+        const name=display(file);
+        lines.push(name.length>1024?name.slice(0,500)+'…'+name.slice(-500):name);
+      }
+    }
+    const detail=lines.join('\n');
+    if(detail.length>64000)refuse('GIT_LIMIT');
+    const buttons=[tr('取消')];
+    if(!automatic)buttons.push(tr('保留修改并拉取'));
+    buttons.push(tr('确认清理并拉取'));
+    const choice=await ask({...options,title:automatic?tr('编译前清理并拉取'):tr('拉取最新代码'),type:'warning',buttons,detail,
+      message:[
+        !scoped&&tr('确认清理将还原所有未暂存修改，并永久删除未被忽略的未跟踪文件和目录，不进入回收站。拉取失败也不会恢复。'),
+        scoped&&restore.length&&tr('仅还原列出的未暂存修改。'),
+        scoped&&clean.length&&tr('将永久删除列出的未跟踪文件和目录，不进入回收站。'),
+        scoped&&tr('拉取失败也不会恢复。'),
+        !automatic&&tr('保留修改时仅快进更新。若分支已分叉或更新会覆盖本地文件，将停止拉取。'),
+      ].filter(Boolean).join('\n')});
+    if(choice.response===buttons.length-1)return 'clean';
+    return !automatic&&choice.response===1?'keep':false;
+  }
+  const detail=(command,discard=false)=>{
+    const lines=[display(root),display(branch)+'  ←  '+display(upstream)];
+    if(preserveOnly){
+      const files=[...restore,...clean];
+      if(files.length)lines.push('',tr('待核对的文件和目录（{0} 项）',{0:files.length}));
+      for(const file of files.slice(0,30)){
+        const name=display(file);
+        lines.push(name.length>1024?name.slice(0,1024)+'…':name);
+      }
+      if(files.length>30)lines.push(tr('仅显示前 30 项'));
+    }else{
+      if(restore.length)lines.push('',discard?tr('丢弃未暂存修改（{0} 项）',{0:restore.length}):
+        tr('未暂存修改（{0} 项）',{0:restore.length}),...restore.map(display));
+      if(clean.length)lines.push('',discard?tr('删除未跟踪文件和目录（{0} 项）',{0:clean.length}):
+        tr('未跟踪文件和目录（{0} 项）',{0:clean.length}),...clean.map(display));
+    }
+    const text=[...lines,'',command].join('\n');
+    if(text.length>64000)refuse('GIT_LIMIT');
+    return text;
+  };
+  if(!preserveOnly&&!restore.length&&!clean.length){
+    const result=await ask({...options,type:'question',buttons:[tr('取消'),tr('拉取最新代码')],
+      message:tr('工作区干净，将通过变基拉取当前分支的上游更新。'),detail:detail('git pull --rebase --no-stat')});
+    return result.response===1;
+  }
+  const buttons=[tr('取消'),tr('保留修改并拉取')];
+  if(!preserveOnly)buttons.push(tr('清理并拉取'));
+  const choice=await ask({...options,type:'question',buttons,
+    message:[preserveOnly&&tr('本地文件差异尚未完全核实，不会清理文件。'),
+      tr('保留修改时仅快进更新。若分支已分叉或更新会覆盖本地文件，将停止拉取。')].filter(Boolean).join('\n'),
+    detail:detail('git pull --no-rebase --ff-only --no-autostash --no-stat')});
+  if(choice.response===1)return 'keep';
+  if(preserveOnly||choice.response!==2)return false;
+  const commands=[restore.length&&'git checkout .',clean.length&&'git clean -fd','git pull --rebase --no-stat'];
+  const confirm=await ask({...options,type:'warning',title:tr('清理并拉取'),buttons:[tr('取消'),tr('确认清理并拉取')],
+    message:tr('以下修改和未跟踪文件将被永久清除，不会进入回收站。拉取失败也不会恢复。'),
+    detail:detail(commands.filter(Boolean).join('  →  '),true)});
+  return confirm.response===1;
 }
 
 let dispose;
@@ -470,7 +657,27 @@ function register(ipc, { getOwner, appRoot, isDev }) {
         filters:[{name:tr('APK 签名'),extensions:['jks','keystore']}]});
       return !picked.canceled&&picked.filePaths[0];
     },
-    reveal:file=>require('electron').shell.showItemInFolder(file),
+    trash:file=>require('electron').shell.trashItem(file),
+    reveal:revealApk,
+    approvePull:confirmPull,
+    approveCleanup:confirmPull,
+    svn:{approve:async({kind,name,url,message,svnUrl,appPackage,commitId,items,mode})=>{
+      if(kind==='batch'){
+        const submit=mode==='publish'?tr('上传并发布到 FSCP'):tr('批量上传 SVN');
+        const summary=items.slice(0,8).map(row=>[row.channel,row.url,row.manualBase].filter(Boolean).join(' · '));
+        if(items.length>8)summary.push(tr('另有 {0} 个变体',{0:items.length-8}));
+        const answer=await require('./app-message-dialog.cjs').ask({
+          type:'warning',title:submit,message:tr('确认处理选中的 {0} 个 APK？',{0:items.length}),
+          detail:summary.join('\n'),buttons:[tr('取消'),submit],cancelId:0,defaultId:0});
+        return answer.response===1;
+      }
+      const submit=kind==='svn'?tr('上传到 SVN'):kind==='publish'?tr('发布到 FSCP'):tr('查询上次发布');
+      const answer=await require('./app-message-dialog.cjs').ask({
+        type:'warning',title:submit,message:name,
+        detail:[url,svnUrl,appPackage,commitId,message].filter(Boolean).join('\n'),
+        buttons:[tr('取消'),submit],cancelId:0,defaultId:0});
+      return answer.response===1;
+    }},
     approveBuild:async({root,module,variant,packageName,deploy,deviceId,signingConfig,externalAlias,items,planName,warning})=>{
       const reason=warning==='DYNAMIC'?tr('项目动态加载了构建脚本，无法核对脚本内容，本次需要确认。'):
         warning==='COMPOSITE'?tr('项目包含独立构建，无法核对全部配置，本次需要确认。'):
@@ -527,7 +734,10 @@ function register(ipc, { getOwner, appRoot, isDev }) {
       if(!current())return {ok:false,code:'OWNER'};
       const data=await handle(request,current);
       return current()?{ok:true,...data}:{ok:false,code:'OWNER'};
-    } catch(err){return {ok:false,code:err.code||'FAILED'};}
+    } catch(err){
+      const code=err.code==='GIT_SOURCE_VIEW'&&err.reason?err.reason:err.code;
+      return {ok:false,code:code||'FAILED'};
+    }
   });
 }
-module.exports = { register, createIde, preflight, cleanup };
+module.exports = { register, createIde, preflight, cleanup, confirmPull };

@@ -16,6 +16,13 @@ function classify(name,directory=false){
   return 'transfer';
 }
 const pending=new Map();
+function grantLogTrace(owner,file) {
+  if(!owner || owner.isDestroyed() || classify(path.basename(file))!=='trace')throw Error('invalid');
+  while(pending.size>=64)pending.delete(pending.keys().next().value);
+  const token=randomUUID();
+  pending.set(token,{frame:owner.mainFrame,owner,kind:'trace',file,expires:Date.now()+120000});
+  return token;
+}
 function consumeDrop(event,token,kind){
   const record=pending.get(token);
   if(!record||record.frame!==event.senderFrame||record.owner!==event.sender||kind!==record.kind||record.expires<Date.now()) throw Error('invalid');
@@ -47,4 +54,4 @@ function register(ipcMain,ctx){
     }catch{return [];}
   });
 }
-module.exports={register,classify,consumeDrop};
+module.exports={register,classify,consumeDrop,grantLogTrace};

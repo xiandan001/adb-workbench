@@ -57,6 +57,22 @@ test('bounded history drops oldest jobs, not the running build, and rejects esca
   assert.equal(again.get().result,undefined);
 });
 
+test('older source preflight failures retain their source location and can retry as compile-only',async t=>{
+  const {settings,history,job,root}=await fixture(t);
+  history.add({...job,stage:'failed',ended:job.started+114,code:'SOURCE_ENCODING',
+    problem:{code:'SOURCE_ENCODING',file:'app/src/main/java/example/MainActivity.java',line:1}});
+  await history.save();
+  const restored=createHistory(settings);
+  await restored.load();
+  const record=restored.get(job.id);
+  assert.equal(record.code,'SOURCE_ENCODING');
+  assert.equal(record.problem.file,'app/src/main/java/example/MainActivity.java');
+  assert.equal(record.problem.line,1);
+  const {retryInput}=require('../electron/lib/desk-ide-retry.cjs');
+  const retry=await retryInput({job:record,root:{file:root},module:{path:':app',variants:[{name:'debug'}]}});
+  assert.deepEqual(retry.items,[{variant:'debug',packageName:'',signingConfig:''}]);
+});
+
 test('successful deployment summaries retain the device for project recommendations without the logs',async t=>{
   const {settings,history,job}=await fixture(t);
   history.add({...job,ended:Date.now(),stage:'completed',deploy:true,deviceId:'qa',lines:['build diagnostics']});

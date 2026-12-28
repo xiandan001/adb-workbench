@@ -222,15 +222,37 @@ function App() {
     };
     const replay=({detail})=>{if(detail?.sessionId)setReproductionTarget(detail);};
     const activate=()=>setActiveTab('perfetto');
+    const offIncidentTrace=window.electronAPI?.onLogIncidentTrace?.(detail=>focus({detail}));
+    const offLogTrace=window.electronAPI?.onLogSourceTrace?.(({dropToken,offsetMs})=>{
+      setTracePanel(previous=>({...previous,openTrace:null,focus:null,dropToken,logOffsetMs:offsetMs}));
+      setActiveTab('perfetto');
+    });
     window.addEventListener('workbench:trace-started',activate);
     window.addEventListener('workbench:trace-focus',focus);
     window.addEventListener('workbench:trace-replay',replay);
     return ()=>{
+      offLogTrace?.();
+      offIncidentTrace?.();
       window.removeEventListener('workbench:trace-started',activate);
       window.removeEventListener('workbench:trace-focus',focus);
       window.removeEventListener('workbench:trace-replay',replay);
     };
   },[setActiveTab]);
+  useEffect(()=>window.electronAPI?.onLogBridge?.(({action,scope,text})=>{
+    if(action==='issue'){
+      setDeskRequest({id:'new',requestId:crypto.randomUUID(),log:scope});
+      setActiveTab('home');
+    }else if(action==='retest'){
+      setFileDrop({requestId:crypto.randomUUID(),logRetest:scope});
+      setActiveTab('tasks');
+    }else if(action==='case'){
+      setIncomingReportRef({requestId:crypto.randomUUID(),casebookId:scope.casebookId});
+      setActiveTab('ai-workspace');
+    }else if(action==='source'){
+      setIdeRequest({text,logFrame:true,key:crypto.randomUUID()});
+      setActiveTab('ide');
+    }
+  }),[setActiveTab]);
   useEffect(() => window.electronAPI?.onAiReviewAvailable?.(() => {
     setAiWorkspaceModeRequest({ mode:'analysis' });
     setActiveTab('ai-workspace');
@@ -2296,6 +2318,7 @@ function App() {
             <WorkbenchHome theme={t} devices={channelCards} names={deviceNames} activeDeviceId={activeDeviceId}
               restore={restoreEntry}
               packageName={selectedApplication} applicationMemory={applicationMemory} request={deskRequest} run={runGlobalCommand} showToast={showToast}
+              onLogOpened={requestId=>setDeskRequest(previous=>previous?.requestId===requestId?null:previous)}
               capture={(id,issue)=>setReproductionTarget({deviceId:id,sessionId:'',issue})}/>
           </Suspense>}
           {activeTab === 'devices' && mirrorStateError && <p role="status" className="mb-3 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-amber-600">{tr(mirrorStateError)}</p>}

@@ -2,7 +2,7 @@
 const {parentPort,workerData}=require('node:worker_threads');
 const {openAsBlob}=require('node:fs');
 const {createHash}=require('node:crypto');
-const {analyzeApk,apkDiff}=require('../../src/shared/studioApk.js');
+const {analyzeApk,apkDiff}=require('./desk-ide-shared.cjs');
 
 // openAsBlob rejects reads if the backing file changes between slices. Never
 // inflate resource files; their ZIP metadata is sufficient for the diff.

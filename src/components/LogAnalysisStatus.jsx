@@ -4,6 +4,7 @@ import { tr, useLocale } from '../shared/i18n.js';
 export default function LogAnalysisStatus({ state, busy = false, hasAnswer = false, hasReasoning = false, readOnly = false, isDark = false, onRetry, retryDisabled = false, retryLabel }) {
   useLocale();
   if (!state && hasAnswer) return null;
+  if (state?.status === 'completed' && hasAnswer) return null;
   const status = state?.status || (busy ? 'preparing' : 'historical-empty'), sent = (state?.sentRequests || 0) > 0;
   const labels = {
     preparing: tr('正在准备本次分析'), 'awaiting-confirmation': tr('等待发送确认'), sending: tr('已确认，等待 AI 回复'), responding: tr('正在接收分析内容'),

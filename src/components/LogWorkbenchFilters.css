@@ -1,0 +1,80 @@
+.log-filter-scroll {
+  overscroll-behavior:contain;
+  container-type:inline-size;
+}
+.log-filter-panel {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  padding:15px 16px;
+  gap:13px;
+  font-size:12px;
+  color:var(--control-text);
+}
+.log-filter-badge {
+  padding:1px 7px;
+  border-radius:7px;
+  color:var(--control-accent);
+  background:var(--control-tint);
+  font-size:12px;
+  font-variant-numeric:tabular-nums;
+}
+.log-filter-panel h3,.log-filter-field>span {font-weight:550}
+.log-scene-grid,.log-filter-pair,.log-filter-application,.log-level-grid {
+  display:grid;
+  gap:8px;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+}
+.log-scene-grid {grid-template-columns:repeat(3,minmax(0,1fr));margin-top:8px}
+.log-scene-grid .wb-btn {
+  position:relative;
+  padding:6px 4px;
+  min-height:34px;
+  min-width:0;
+  border-color:var(--log-line);
+  font-weight:500;
+  line-height:1.3;
+}
+.log-scene-grid .wb-btn span {overflow-wrap:anywhere}
+.log-scene-grid .wb-btn:not([aria-pressed=true]) svg {color:var(--control-muted)}
+.log-scene-grid i {position:absolute;top:5px;right:5px;width:5px;height:5px;border-radius:50%;background:var(--control-accent)}
+.log-filter-basic {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.log-filter-panel>section.log-filter-basic {padding-top:13px;border-top:1px solid var(--log-line)}
+.log-filter-field {display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.log-filter-application {grid-template-columns:minmax(0,1fr) auto}
+.log-filter-application:not(:has(.log-use-app)) {grid-template-columns:minmax(0,1fr)}
+.log-filter-panel :is(.wb-field,.wb-select-trigger,.log-use-app) {min-height:34px;background:var(--control-bg)}
+.log-filter-panel button.log-use-app {color:var(--control-accent)}
+.log-filter-application .log-app-error {grid-column:1/-1;color:var(--control-danger);font-size:12px}
+.log-level-grid {grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.log-level-grid button {
+  --tone:var(--control-muted);
+  border:1px solid var(--log-line);
+  border-radius:8px;
+  background:var(--control-bg);
+  display:grid;
+  place-items:center;
+  gap:2px;
+  padding:5px 0;
+  min-width:0;
+  font-variant-numeric:tabular-nums;
+}
+.log-level-grid button[data-level=D] {--tone:color-mix(in srgb,#418ff5 70%,var(--control-text))}
+.log-level-grid button[data-level=I] {--tone:var(--control-accent)}
+.log-level-grid button[data-level=W] {--tone:color-mix(in srgb,#e59609 72%,var(--control-text))}
+.log-level-grid button:is([data-level=E],[data-level=F]) {--tone:var(--control-danger)}
+.log-level-grid button[data-level=A] {--tone:color-mix(in srgb,#9774ea 75%,var(--control-text))}
+.log-level-grid strong {color:var(--tone);font-size:13px}
+.log-level-grid span {font-size:11px;line-height:15px}
+.log-level-grid button:hover {border-color:var(--tone)}
+.log-level-grid button[aria-pressed=true] {border-color:var(--tone);background:color-mix(in srgb,var(--tone) 15%,var(--control-bg))}
+.log-filter-advanced {border-top:1px solid var(--log-line)}
+.log-filter-advanced summary {display:flex;cursor:pointer;align-items:center;gap:7px;min-height:40px;font-weight:550}
+.log-filter-advanced svg {color:var(--control-muted)}
+.log-filter-advanced summary>svg:last-child {margin-inline-start:auto}
+.log-filter-advanced[open] summary>svg:last-child {transform:rotate(90deg)}
+.log-filter-advanced p {color:var(--control-muted);overflow-wrap:anywhere}
+@container (width < 330px) {
+  .log-filter-panel {padding-inline:10px}
+  .log-scene-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .log-level-grid {grid-template-columns:repeat(4,minmax(0,1fr))}
+}

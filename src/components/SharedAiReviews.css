@@ -1,0 +1,48 @@
+.log-reviews {--vault-width:1020px;height:min(86dvh,710px)}
+.log-review-grid {flex:1;min-height:0;display:grid;grid-template-columns:minmax(280px,31%) minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.log-review-index,.log-review-detail {display:flex;flex-direction:column;min-width:0;min-height:0}
+.log-review-index {padding:16px 14px 0;gap:10px;border-inline-end:1px solid var(--vault-line)}
+.log-review-index .log-vault-tabs>button {flex:1;padding:6px 3px;overflow-wrap:anywhere}
+.log-review-list {min-height:0;overflow:auto;overscroll-behavior:contain;padding:3px 3px 10px}
+.log-review-list button {
+  display:block;text-align:start;width:100%;padding:10px 11px;margin-bottom:6px;
+  border-radius:10px;border:1px solid transparent;content-visibility:auto;contain-intrinsic-block-size:auto 48px;
+}
+.log-review-list button:enabled:hover {background:var(--control-hover)}
+.log-review-list button[aria-pressed=true] {border-color:color-mix(in srgb,var(--control-accent) 45%,transparent);background:var(--control-tint)}
+.log-review-list strong {font-weight:600;overflow-wrap:anywhere;line-height:1.55}
+.log-review-list span {display:flex;align-items:center;gap:6px;margin-top:5px;font-size:11px;color:var(--control-muted)}
+.log-review-list svg {color:var(--control-accent)}
+.log-review-list time {margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.log-review-body {flex:1;min-height:0;padding:18px var(--vault-pad);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.log-review-body h3 {font-size:16px;font-weight:640}
+.log-review-meta,.log-review-info,.log-review-line {font-size:12px}
+.log-review-meta,.log-review-info {color:var(--control-muted);margin-top:6px}
+.log-review-info summary {width:fit-content;cursor:pointer}
+.log-review-info code {display:block;padding:5px 0;user-select:text}
+.log-review-body pre {white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;user-select:text;line-height:1.7}
+.log-review-conclusion {margin-block:14px;padding:12px 14px;border-radius:10px;background:color-mix(in srgb,var(--control-accent) 6%,var(--control-bg))}
+.log-review-conclusion strong {color:var(--control-accent)}
+.log-review-conclusion pre {font-family:inherit;font-size:13px;margin-top:6px;max-height:24dvh}
+.log-review-line,.log-evidence-pager,.log-review-tools {display:flex;align-items:center;gap:6px;min-width:0}
+.log-review-line {flex-wrap:wrap}
+.log-review-line>svg {color:var(--control-accent)}
+.log-review-line .log-vault-badge {max-width:40%}
+.log-evidence-pager {margin-inline-start:auto;color:var(--control-muted);font-variant-numeric:tabular-nums}
+.log-review-evidence pre {max-height:20dvh;margin-block:6px 10px;border-radius:10px;border:1px solid var(--vault-line);padding:12px;font-size:12px;background:var(--control-bg)}
+.log-review-tools,.log-review-note {border-top:1px solid var(--vault-line);padding:11px var(--vault-pad)}
+.log-review-tools {flex:none;flex-wrap:wrap;max-height:30dvh;overflow:auto;justify-content:flex-end}
+.log-review-tools>button:first-child {margin-inline-end:auto}
+.log-review-tools p {width:100%;font-size:12px}
+.log-review-warning {color:var(--control-danger);font-size:12px;overflow-wrap:anywhere;margin:8px var(--vault-pad)}
+.log-review-body .log-review-warning {margin-inline:0}
+.log-reviews button.log-review-back {display:none}
+@media (max-width:760px) {
+  .log-review-grid {grid-template-columns:minmax(0,1fr)}
+  .log-reviews[data-reading=true] .log-review-index,
+  .log-reviews[data-reading=false] .log-review-grid>:not(.log-review-index) {display:none}
+  .log-reviews button.log-review-back {display:inline-flex;margin-bottom:8px}
+  .log-review-index {border:0}
+  .log-review-body {padding-block:10px}
+  .log-review-note {padding-block:7px;font-size:11px}
+}

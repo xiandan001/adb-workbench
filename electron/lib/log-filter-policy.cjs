@@ -9,6 +9,11 @@ function normalizeFilter(value) {
     if (typeof value[key] !== 'string' || value[key].length > 10000) throw Error('LOG_FILTER_INPUT');
     filter[key] = value[key];
   }
+  if (value.level) {
+    if (typeof value.level !== 'string' || !Object.hasOwn(LEVEL_ORDER, value.level)) throw Error('LOG_FILTER_INPUT');
+    filter.level = value.level;
+    delete filter.minLevel;
+  }
   if (typeof value.pid === 'number') { if (!Number.isFinite(value.pid)) throw Error('LOG_FILTER_INPUT'); filter.pid = value.pid; }
   return filter;
 }
@@ -22,6 +27,7 @@ function compileLogFilter(value) {
     catch { return { predicate: () => false, invalidRegex: true }; }
   }
   return { invalidRegex: false, predicate(entry) {
+    if (filter.level && entry.level !== filter.level) return false;
     if (filter.minLevel && entry.level && LEVEL_ORDER[entry.level] < LEVEL_ORDER[filter.minLevel]) return false;
     if (typeof filter.pid === 'number' && entry.pid !== filter.pid) return false;
     if (lower.pkg && !(entry.pkg || entry.processName || '').toLowerCase().includes(lower.pkg)) return false;
@@ -36,7 +42,7 @@ function compileLogFilter(value) {
   } };
 }
 function filterEntries(entries, filter) {
-  if (!filter || !['minLevel', 'text', 'excludeText', 'tag', 'domain', 'pkg', 'regex'].some(key => filter[key]) && typeof filter.pid !== 'number') return entries;
+  if (!filter || !['level', 'minLevel', 'text', 'excludeText', 'tag', 'domain', 'pkg', 'regex'].some(key => filter[key]) && typeof filter.pid !== 'number') return entries;
   return entries.filter(compileLogFilter(filter).predicate);
 }
 function countByLevel(entries) {

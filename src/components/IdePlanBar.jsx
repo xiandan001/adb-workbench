@@ -4,7 +4,7 @@ import { tr, useLocale } from '../shared/i18n.js';
 import ChoiceMenu from './ChoiceMenu.jsx';
 import './IdePlans.css';
 
-export default function IdePlanBar({initialId,root,module,locked,canSave,run,prepare,restore,errorMessage,onSaved}){
+export default function IdePlanBar({initialId,root,module,git,autoPull,setAutoPull,locked,canSave,run,prepare,restore,errorMessage,onSaved}){
   useLocale();
   const [plans,setPlans]=useState([]),[id,setId]=useState(initialId||'');
   const [editing,edit]=useState(''),[name,rename]=useState(''),[notice,notify]=useState('');
@@ -43,7 +43,7 @@ export default function IdePlanBar({initialId,root,module,locked,canSave,run,pre
   async function write(){
     const replace=editing==='update';
     const items=await prepare(true);
-    const result=await request({action:'savePlan',name:name.trim(),items,
+    const result=await request({action:'savePlan',name:name.trim(),items,autoPull,
       ...(replace?{id,revision:active.revision}:{})});
     const {plan}=result;
     onSaved(plan);
@@ -80,7 +80,13 @@ export default function IdePlanBar({initialId,root,module,locked,canSave,run,pre
         </>}
       </>}
       {editing&&<button disabled={locked} title={tr('取消')} aria-label={tr('取消')} onClick={()=>edit('')}><X/></button>}
+      {(git||autoPull)&&<label className="ide-plan-pull">
+        <input className="ide-clean-check" type="checkbox" checked={autoPull} disabled={locked}
+          onChange={e=>{notify('');setAutoPull(e.target.checked);}}/>
+        {tr('编译前自动拉取最新代码')}
+      </label>}
     </div>
+    {autoPull&&!git&&<small role="alert">{tr('未识别到 Git 仓库，请取消勾选或重新识别项目。')}</small>}
     {notice&&<small role="status">{notice}</small>}
   </section>;
 }

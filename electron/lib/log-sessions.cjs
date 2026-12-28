@@ -64,6 +64,9 @@ function normalizeEntries(entries, limit, withReferences = false) {
     for (const key of ['ts', 'pid', 'tid', 'receivedAt']) {
       if (Number.isFinite(entry[key])) next[key] = entry[key];
     }
+    if (typeof entry.fileName === 'string' && entry.fileName.length <= 1400) next.fileName = entry.fileName;
+    if (typeof entry.fileId === 'string' && /^s\d{1,3}$/.test(entry.fileId)) next.fileId = entry.fileId;
+    if (Number.isSafeInteger(entry.lineNumber) && entry.lineNumber > 0) next.lineNumber = entry.lineNumber;
     if (typeof entry.timeKnown === 'boolean') next.timeKnown = entry.timeKnown;
     if (withReferences) {
       if (!/^L[1-9]\d*$/.test(entry.ref) || seen.has(entry.ref)) throw new Error(tr("证据编号无效或重复"));
@@ -83,6 +86,10 @@ function normalizeSession(input) {
   const filter = {};
   for (const key of ['text', 'excludeText', 'regex', 'regexFlags', 'pkg', 'tag', 'domain', 'minLevel']) {
     if (typeof input.filter?.[key] === 'string') filter[key] = input.filter[key];
+  }
+  if (['V', 'D', 'I', 'W', 'E', 'F', 'A'].includes(input.filter?.level)) {
+    filter.level = input.filter.level;
+    delete filter.minLevel;
   }
   if (Number.isFinite(input.filter?.pid)) filter.pid = input.filter.pid;
   const entries = normalizeEntries(input.entries, MAX_SESSION_ENTRIES);
@@ -114,8 +121,16 @@ function normalizeSession(input) {
   });
   const buffers = Array.isArray(input.buffers) ? input.buffers.filter(item => ['main', 'system', 'radio', 'events', 'crash', 'kernel', 'app', 'core', 'init', 'kmsg'].includes(item)) : ['main'];
   const markers = normalizeMarkers(input.markers || []);
+  const scenario = input.retest;
+  const retest = typeof scenario?.scene === 'string' && scenario.scene.trim() ? {
+    scene: scenario.scene.trim().slice(0,120),
+    ...([scenario.beforeMs, scenario.afterMs].every(ms => Number.isSafeInteger(ms) && ms >= 1000 && ms <= 120000)
+      ? { beforeMs: scenario.beforeMs, afterMs: scenario.afterMs } : {}),
+    ...(Number.isSafeInteger(scenario.rounds) && scenario.rounds > 0 ? {rounds:scenario.rounds} : {}),
+    metrics: Object.fromEntries(['cpu','memory','fps','temperature'].filter(k=>Number.isFinite(scenario.metrics?.[k])).map(k=>[k,scenario.metrics[k]])),
+  } : undefined;
   return {
-    schemaVersion: 1, name, source: input.source, sourceLabel: String(input.sourceLabel || ''),
+    schemaVersion: 1, ...(retest && {retest}), name, source: input.source, sourceLabel: String(input.sourceLabel || ''),
     deviceId: String(input.deviceId || ''), filter, buffers, entries, evidence, aiTurns, markers,
     timeRange: normalizeSessionTimeRange(input.timeRange),
     truncated: input.truncated === true, savedScope: 'loaded-entries', readOnlyAi: true
@@ -247,7 +262,7 @@ function createSessionStore(directory, { trashItem, signal, maxBytes = MAX_SESSI
       }
       return { id };
     },
-    async list() {
+    async list(keyword) {
       const names = await fs.promises.readdir(directory).catch(error => {
         if (error.code === 'ENOENT') return [];
         throw error;
@@ -259,7 +274,13 @@ function createSessionStore(directory, { trashItem, signal, maxBytes = MAX_SESSI
         const id = name.endsWith('.json') ? name.slice(0, -5) : '';
         if (!ID_PATTERN.test(id)) continue;
         try {
-          sessions.push(await summary(id));
+          const session = await summary(id);
+          if (!keyword || [session.name, session.deviceId].some(value => value?.toLocaleLowerCase().includes(keyword))) {
+            sessions.push(session);
+          } else {
+            const hit = await read(id, false, { conversation: keyword });
+            if (hit) sessions.push({ ...session, ...hit });
+          }
         } catch (error) {
           if (signal?.aborted) throw error;
           errors.push({ id, error: error.message });
@@ -317,7 +338,9 @@ function register(ipcMain, { getDirectory, restore, trashItem, chooseDestination
     operation.controller.abort(); return { ok: true };
   });
   handle('logSession:save', async (args, signal) => ({ session: await store(signal).save(args) }));
-  handle('logSession:list', (_args, signal) => store(signal).list());
+  handle('logSession:list', (args, signal) => store(signal).list(
+    typeof args?.keyword === 'string' ? args.keyword.trim().slice(0,128).toLocaleLowerCase() : ''
+  ));
   handle('logSession:rename', async (args, signal) => ({ session: await store(signal).rename(args?.id, args?.name) }));
   handle('logSession:delete', async (args, signal) => store(signal).trash(args?.id, args?.confirmed));
   handle('logSession:load', async (args, signal, current, _sender, operation) => {
@@ -335,21 +358,21 @@ function register(ipcMain, { getDirectory, restore, trashItem, chooseDestination
   });
   handle('logSession:exportPreview', async (args, signal) => {
     if (!args || Object.keys(args).some(key => !['requestId', 'scope', 'format', 'redact', 'snapshot', 'includeAi'].includes(key))
-      || args.format !== 'bundle' || args.redact !== true || typeof args.includeAi !== 'boolean') throw new Error(tr('导出选项无效。'));
-    return { preview: await runSessionJob('preview', { input: args.snapshot, options: { scope: args.scope, format: 'bundle', redact: true, includeAi: args.includeAi } }, { signal }) };
+      || !['bundle','md','html'].includes(args.format) || args.redact !== true || typeof args.includeAi !== 'boolean') throw new Error(tr('导出选项无效。'));
+    return { preview: await runSessionJob('preview', { input: args.snapshot, options: { scope: args.scope, format: args.format, redact: true, includeAi: args.includeAi } }, { signal }) };
   });
   handle('logSession:export', async (args, signal, current, sender, operation) => {
     if (!args || Object.keys(args).some(key => !['requestId', 'scope', 'format', 'redact', 'snapshot', 'includeAi'].includes(key))
-      || !['loaded', 'filtered', 'issue'].includes(args.scope) || !['raw', 'bundle'].includes(args.format)
+      || !['loaded', 'filtered', 'issue'].includes(args.scope) || !['raw', 'bundle','md','html'].includes(args.format) || args.format !== 'raw' && !args.redact
       || typeof args.redact !== 'boolean' || typeof args.includeAi !== 'boolean' || args.format === 'raw' && args.includeAi) throw new Error(tr('导出选项无效。'));
     const options = { scope: args.scope, format: args.format, redact: args.redact, includeAi: args.includeAi };
     const originalPaths = protectedPaths();
-    const extension = args.format === 'raw' ? 'log' : 'zip';
+    const extension = args.format === 'raw' ? 'log' : args.format === 'bundle' ? 'zip' : args.format;
     operation.awaitCleanup = false;
     const choosing = chooseDestination ? chooseDestination(options) : require('electron').dialog.showSaveDialog(
       sender ? require('electron').BrowserWindow.fromWebContents(sender) : undefined,
       { title: tr('导出日志'), defaultPath: `Veylo-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`,
-        filters: [{ name: args.format === 'raw' ? tr('原始日志') : tr('问题证据包'), extensions: [extension] }] });
+        filters: [{ name: args.format === 'raw' ? tr('原始日志') : args.format === 'bundle' ? tr('问题证据包') : tr('分析报告'), extensions: [extension] }] });
     const result = await chooseUntilCancelled(choosing, signal);
     if (result?.canceled || !result?.filePath || !current()) return { cancelled: true };
     operation.awaitCleanup = true;

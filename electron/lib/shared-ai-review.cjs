@@ -78,7 +78,7 @@ function createSharedAiReview({ history, sessions, pins, source, model }) {
   }
   function log(info, content, selection) {
     if (!UUID.test(info?.id || '') || typeof info.sourceIdentity !== 'string' || !info.sourceIdentity || info.sourceIdentity.length > 512 ||
-        !Array.isArray(info.refs) || info.refs.length > 2000 || temporary.has(info.id)) throw invalid();
+        !Array.isArray(info.refs) || info.refs.length > 50000 || temporary.has(info.id)) throw invalid();
     const record = logRecord({...info, createdAt:new Date().toISOString()}, content, selection);
     return remember(record, {identity:info.sourceIdentity, refs:info.refs.map(({id,ref}) => ({id,ref}))});
   }

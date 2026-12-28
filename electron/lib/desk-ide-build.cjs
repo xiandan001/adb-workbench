@@ -102,12 +102,12 @@ async function runBuild({externalSigning,...options}) {
       temporary = await fs.mkdtemp(path.join(temp,'veylo-ide-'));
     }
     const base = key ? path.join(temporary,'module','outputs','apk') : output;
-    const before = await outputs(base, variant, signal).catch(() => refuse(signal.aborted ? 'STALE' : 'APK'));
+    const before = await outputs(base, variant, signal, key ? undefined : options.root, options).catch(() => refuse(signal.aborted ? 'STALE' : 'APK'));
     const script = key ? await unsignedScript(options,temporary) : override && await initScript(options,temporary);
     const started = Date.now();
     const {upToDate} = await assemble({...options, check, script});
     await check();
-    progress({stage:override ? 'sign' : 'build', percent:70});
+    progress({stage:override ? 'sign' : 'build', phase:'inspect', percent:70});
     const signer = override && await certificate(temporary);
     if (key) stage = await fs.mkdtemp(path.join(path.dirname(temporary),'veylo-apk-'));
     let copy = (key || options.deploy) && path.join(stage || temporary, 'app.apk');
@@ -117,9 +117,11 @@ async function runBuild({externalSigning,...options}) {
       await check();
       progress({stage:'sign',percent:75});
       const signed = path.join(stage,'signed.apk');
+      const name = path.basename(result.apk);
+      if ([key.storePassword,key.keyPassword].some(secret=>secret&&name.includes(secret))) refuse('EXTERNAL_OUTPUT');
       result = await signExternal(options,key,tools,copy,signed,result.packageName);
       await check();
-      result.apk = await publishSigned(options,output,signed,result);
+      result.apk = await publishSigned(options,output,signed,result,name);
       copy = signed;
     }
     await check();
@@ -145,12 +147,18 @@ async function runBuildGroup({root,module,moduleDir,studio,items,signal,verifyFi
   for(const item of items){
     const options={...item,root,module,moduleDir,deploy:false,signal};
     const base=await project(options);
-    const before=await outputs(base,item.variant,signal);
+    const before=await outputs(base,item.variant,signal,root,options);
+    // Shared output-metadata.json describes only the last packaged flavor.
+    // Let the batch snapshot each APK before the next task overwrites it.
+    if(before.custom&&targets.some(target=>target.before.custom===before.custom))return null;
     targets.push({...options,base,before});
   }
+  // On a fresh checkout no output metadata exists yet.
+  const moduleRoot=path.resolve(targets[0].base,'../../..');
+  if(await require('./desk-ide-discovery.cjs').usesTaskSelection(root,moduleRoot,signal))return null;
   const started=Date.now();
   const variants=items.map(item=>item.variant);
-  const {packages}=await assemble({root,module,studio,variants,signal,progress,check});
+  const {packages}=await assemble({root,module,moduleDir,studio,variants,signal,progress,check});
   await check();
   if(variants.some(name=>!packages.has(name)))refuse('BUILD');
   return new Map(targets.map(target=>[target.variant,report=>{

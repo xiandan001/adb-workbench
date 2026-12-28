@@ -36,7 +36,22 @@ export function sampleIncidents(rows, incidents, overflow, maxLines, maxBytes) {
     const success = normal.get(group.representativeId);
     if (success) include(success.id, '(same-module success candidate) ');
   });
-  for (const group of groups) for (const id of group.contextIds) include(id);
+  // Preserve stack continuations even when Caused by is outside the five-line preview.
+  // Only follow records from this filter and from the same input and process.
+  for (const group of groups) {
+    for (const id of group.contextIds) include(id);
+    const anchor = group.representative;
+    if (!/exception|fatal|tombstone|signal \d|crash|backtrace/i.test(anchor.raw)) continue;
+    let gap = 0;
+    for (let i = positions.get(anchor.id) + 1; i < rows.length && gap < 6; i++) {
+      const row = rows[i];
+      if (row.fileId !== anchor.fileId || (row.pid && anchor.pid && row.pid !== anchor.pid)) { gap++; continue; }
+      if (!/^\s*(?:at\s+|Caused by:|Suppressed:|\.\.\. \d+ more|#\d+\s+pc|backtrace:|[\w.$]+(?:Exception|Error)\b)/i.test(row.message || row.raw)) { gap++; continue; }
+      gap = 0;
+      include(row.id);
+      if (clipped) break;
+    }
+  }
   const selected = [...labels.keys()].sort((a,b) => positions.get(a) - positions.get(b)).map(id => rows[positions.get(id)]);
   return { rows: selected, scope: { originalBytes, totalEntries: rows.length, incidentCount: groups.length, clipped, overflow,
     firstEntry: positions.get(selected[0].id) + 1, lastEntry: positions.get(selected.at(-1).id) + 1,

@@ -73,6 +73,14 @@ test('verified artifacts have distinct names and cannot escape the selected modu
   assert.match(path.basename(second),/^prowise_t2Release-v1\.2_不可信-\d{8}-a{12}-[a-f0-9-]{36}\.apk$/);
   assert.equal(path.dirname(first),path.join('app','build','outputs','veylo-signed'));
   assert.equal(await fs.readFile(path.join(options.root,first),'utf8'),'fixture');
+  const name = 'XbhPlatformMiddleWare_mg520_5.2.0.781_18e28330c.apk';
+  const named = await publishSigned(options,output,signed,{},name);
+  const again = await publishSigned(options,output,signed,{},name);
+  assert.equal(path.basename(named),name);
+  assert.equal(path.basename(again),name);
+  assert.notEqual(path.dirname(named),path.dirname(again));
+  assert.equal(await fs.readFile(path.join(options.root,named),'utf8'),'fixture');
+  await assert.rejects(publishSigned(options,output,signed,{},'../escape.apk'),{code:'EXTERNAL_OUTPUT'});
 });
 
 test('Gradle only sees the disposable unsigned build location, not external signing material', async t => {

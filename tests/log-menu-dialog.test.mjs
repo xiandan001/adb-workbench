@@ -35,8 +35,8 @@ function simulate(component, electronAPI = {}) {
       return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
     },
     useLocale: () => 'zh-CN', getLocale: () => 'en-US', tr: key => key,
-    BookmarkPlus: 'i', MapPin: 'i', Trash2: 'i', X: 'i', History: 'i', Save: 'i', Search: 'i', Pencil: 'i',
-    AiContextButton: 'context', SelectMenu: 'select', LogSessionComparison: 'comparison',
+    BookmarkPlus: 'i', MapPin: 'i', Trash2: 'i', X: 'i', History: 'i', Save: 'i', Search: 'i', Pencil: 'i', ChevronLeft: 'i',
+    AiContextButton: 'context', SelectMenu: 'select', LogSessionComparison: 'comparison', LogSessionList: 'session-list', GitCompare: 'i',
   });
   return { body, fakeDialog, render(props) {
     cursor = 0;
@@ -70,6 +70,32 @@ test('session trigger remains in the menu while save and history dialogs live on
   render(props); assert.equal(returned, 2); assert.ok(!fakeDialog.open);
 });
 
+test('history opens directly without copying the current document; unsaved and live views stay protected', async () => {
+  const session = { id:'one', name:'Example', savedAt:new Date().toISOString() };
+  const loads = [], restored = [];
+  const { render } = simulate('LogSessionManager', {
+    logSessionList: async () => ({ok:true,sessions:[session]}),
+    logSessionLoad: async args => { loads.push(args); return {ok:true,session}; },
+  });
+  const props = {entryCount:1, sourceIdentity:'source', getSnapshot:() => assert.fail('unnecessary copy'), onRestore:s=>restored.push(s)};
+  const click = () => walk(render(props)).find(n=>n.type==='session-list').props.onAction('restore',session);
+  await button(render(props),'历史会话').props.onClick();
+  props.canRestore = false;
+  click();
+  assert.equal(loads.length,0);
+  props.canRestore = true;
+  props.hasUnsaved = true;
+  click();
+  assert.ok(button(render(props),'先保存当前再恢复'));
+  assert.equal(loads.length,0);
+  button(render(props),'取消').props.onClick();
+  props.hasUnsaved = false;
+  click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(loads[0].expectedSourceIdentity,'source');
+  assert.deepEqual(restored,[session]);
+});
+
 test('marker dialog returns focus after dismissal, but never steals focus from the original log row', () => {
   const { render, body, fakeDialog } = simulate('LogMarkers');
   let returned = 0;
@@ -88,4 +114,39 @@ test('marker dialog returns focus after dismissal, but never steals focus from t
   tree = render({ ...props, draft: marker }); assert.ok(fakeDialog.open);
   button(tree, '关闭问题标记').props.onClick();
   render(props); assert.equal(returned, 1, 'Row-triggered marker editor leaves native focus restoration alone');
+});
+
+test('marker search picks a frozen match, never applies a stale removal and keeps the preview after failed navigation', () => {
+  const { render, fakeDialog } = simulate('LogMarkers');
+  const left = { id:'id', raw:'left line', tag:'InputDispatcher', deviceId:'first' };
+  const right = { ...left, raw:'right line', tag:'SurfaceFlinger', deviceId:'second' };
+  const first = { id:'m1', note:'Drawing', entry:left, context:[right, left] };
+  const last = { id:'m2', note:'Display', entry:right, context:[right] };
+  const props = { markers:[first,last], onDismissDraft() {}, onLocate:() => 'hidden',
+    onChange: update => { props.markers = update(props.markers); } };
+  const ui = () => render(props);
+  const find = selector => walk(ui()).find(selector);
+  const selected = () => label(find(node=>node.type === 'pre' && node.props['aria-current']));
+  const search = value => find(node=>node.type === 'input').props.onChange({target:{value}});
+  assert.equal(find(node=>node.type === 'pre'),undefined);
+  button(ui(),'问题标记 2').props.onClick();
+  assert.equal(selected(),'right line');
+  find(node=>node.props.className?.includes('log-marker-remove')).props.onClick();
+  assert.ok(button(ui(),'确认移除'));
+  search('inputdispatcher');
+  assert.equal(button(ui(),'确认移除'),undefined);
+  assert.equal(selected(),'left line');
+  button(ui(),'定位原日志').props.onClick();
+  assert.equal(label(find(node=>node.props.role === 'status')),'hidden');
+  assert.equal(fakeDialog.open,true);
+  assert.equal(find(node=>node.type === 'context').props.context().view.text,'Drawing\nright line\nleft line');
+  search('SECOND');
+  assert.equal(selected(),'right line');
+  search('missing');
+  assert.equal(find(node=>node.type==='pre'),undefined);
+  search('draw');
+  assert.equal(selected(),'left line');
+  find(node=>node.props.className?.includes('log-marker-remove')).props.onClick();
+  button(ui(),'确认移除').props.onClick();
+  assert.deepEqual(props.markers,[last]);
 });

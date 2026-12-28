@@ -95,6 +95,20 @@ test('builds the exact variant, checks the APK and deploys only its snapshot to 
   assert.doesNotMatch(JSON.stringify(f.events), /private-value/);
 });
 
+test('a valid APK from the configured compiler wins over the desktop source sample', async t => {
+  const f = await fixture(t);
+  const dir = path.join(f.root, 'apps', 'mobile', 'src', 'main', 'java');
+  await fs.mkdir(dir, {recursive:true});
+  await fs.writeFile(path.join(dir, 'MainActivity.java'), '\x00\x00private-source');
+  const result = await runBuild({...f.options, deploy:false});
+  assert.equal(result.sha256, createHash('sha256').update(f.bytes).digest('hex'));
+  assert.ok(f.events.some(event => event.sourceWarning && event.phase === 'wrapper'));
+  assert.equal(f.events.at(-1).percent, 100);
+  assert.ok(!f.events.some(event => event.problem));
+  assert.doesNotMatch(JSON.stringify(f.events), /private-source|MainActivity\.java/);
+  assert.deepEqual(f.calls, []);
+});
+
 test('build-only supports Gradle incremental packaging without treating stale files as fresh', async t => {
   const f = await fixture(t);
   const options = {...f.options,deploy:false,resolve:null,adb:null,packageName:''};
@@ -240,7 +254,7 @@ test('jobs retain a verified snapshot for failed installs, failed launches and a
     assert.equal(job.result.installed,code==='INSTALL'?undefined:true);
     assert.equal(job.result.noLauncher,code?undefined:true);
     assert.notEqual(job.result.apk,path.relative(f.root,f.apk));
-    assert.match(path.basename(job.result.apk),/^demoDebug-v42-\d{8}-default-1-[a-f0-9]{8}\.apk$/);
+    assert.equal(path.basename(job.result.apk),path.basename(f.apk));
     assert.deepEqual(await fs.readFile(path.join(f.root,job.result.apk)),f.bytes);
     await jobs.close();
   }

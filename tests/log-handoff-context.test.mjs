@@ -116,7 +116,7 @@ test('the component prepares only on click, propagates upstream clipping and exp
   assert.equal(range.text, undefined); assert.equal(range.bytes, bytes(payload.view.text)); assert.equal(created, false);
   assert.match(payload.view.question, /局部内容/); assert.match(payload.view.title, /1\/1/);
   const analyzer = fs.readFileSync(new URL('../src/components/LogAnalyzer.jsx', import.meta.url), 'utf8');
-  assert.match(analyzer, /<LogFilterHandoff rows=\{frozenScope\?\.rows \?\? filtered\} deviceId=\{frozenScope\?\.deviceId \?\? captureDeviceId\} sourceTruncated=\{frozenScope\?\.partial \?\? snapshotTruncated\}/);
+  assert.match(analyzer, /<LogFilterHandoff compact rows=\{frozenScope\?\.rows \?\? filtered\} deviceId=\{frozenScope\?\.deviceId \?\? captureDeviceId\}\s+sourceTruncated=\{frozenScope\?\.partial \?\? snapshotTruncated\}/);
   assert.match(source, /isDark \? 'text-slate-300' : 'text-slate-600'/);
   assert.doesNotMatch(source, /opacity-/);
   assert.doesNotMatch(analyzer, /joinAiContextRows/);

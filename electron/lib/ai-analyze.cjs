@@ -127,7 +127,8 @@ function buildAiSystemPrompt(filterContext) {
     if (filterContext.pkg) filterDesc.push(tr("包名过滤: \"{0}\"", { 0: filterContext.pkg }));
     if (filterContext.tag) filterDesc.push(tr("Tag过滤: \"{0}\"", { 0: filterContext.tag }));
     if (filterContext.domain) filterDesc.push(`Domain: ${filterContext.domain}`);
-    if (filterContext.minLevel) filterDesc.push(tr("最低级别: {0}", { 0: filterContext.minLevel }));
+    if (filterContext.level) filterDesc.push(`${tr('级别')} = ${filterContext.level}`);
+    else if (filterContext.minLevel) filterDesc.push(tr("最低级别: {0}", { 0: filterContext.minLevel }));
     if (filterContext.pid) filterDesc.push(`PID: ${filterContext.pid}`);
     if (filterContext.regex) filterDesc.push(tr("正则: {0}", { 0: filterContext.regex }));
 
@@ -242,12 +243,14 @@ function register(rawIpcMain, reviews) {
       } else {
         // 首次分析 或 日志已变化：发送完整日志
         // 截断过长的日志（行数硬上限，避免极端情况内存爆炸）
-        truncated = lines.length > AI_MAX_LOG_LINES;
+        const completeScope = args.mode === 'full' || args.mode === 'precise';
+        if (completeScope && lines.length > 50000) throw new Error(tr('所选范围超过单次分析预算，请缩小时间段或选择智能分析。未发送。'));
+        truncated = !completeScope && lines.length > AI_MAX_LOG_LINES;
         const effectiveLines = truncated ? lines.slice(lines.length - AI_MAX_LOG_LINES) : lines;
 
         // 判断是否需要 Map-Reduce：日志字节数超过阈值且行数足够分块
         const logBytes = Buffer.byteLength(effectiveLines.join('\n'), 'utf8');
-        const needMapReduce = logBytes > AI_MAPREDUCE_THRESHOLD_BYTES;
+        const needMapReduce = logBytes > AI_MAPREDUCE_THRESHOLD_BYTES || (completeScope && effectiveLines.length > AI_CHUNK_LINES);
 
         if (needMapReduce) {
           // Map-Reduce 路径：先分块分析，再合并为完整报告

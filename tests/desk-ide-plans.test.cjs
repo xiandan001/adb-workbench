@@ -45,6 +45,7 @@ test('restart restores selected variants, default / fixed / shared external sign
   const {plans}=await f.restarted({...f.scope,action:'plans'});
   assert.deepEqual(plans,[f.plan]);
   const restored=await f.load();
+  assert.equal(restored.autoPull,false);
   assert.deepEqual(restored.issues,[]);
   assert.equal(restored.files.length,1);
   const [file]=restored.files;
@@ -59,6 +60,24 @@ test('restart restores selected variants, default / fixed / shared external sign
   assert(!stored.includes(f.token));
   assert(!stored.includes('fixture-only'));
   await assert.rejects(f.restarted({...f.scope,action:'savePlan',name:'forged',items:f.items}),{code:'EXTERNAL_CHANGED'});
+});
+
+test('the host propagates auto-pull through summaries, shortcuts, load and preparation without running a build',async t=>{
+  const f=await setup(t);
+  const request={...f.scope,action:'savePlan',name:'sync first',items:f.items.slice(0,2)};
+  await assert.rejects(f.restarted({...request,autoPull:'false'}),{code:'PLAN'});
+  const {plan}=await f.restarted({...request,autoPull:true});
+  assert.equal(plan.autoPull,true);
+  const {plans}=await f.restarted({...f.scope,action:'plans'});
+  assert.deepEqual(plans.find(row=>row.id===plan.id),plan);
+  const {rows}=await f.restarted({action:'shortcuts'});
+  assert.equal(rows.find(row=>row.id===plan.id).autoPull,true);
+  const ref={...f.scope,id:plan.id,revision:plan.revision};
+  assert.equal((await f.restarted({...ref,action:'loadPlan'})).plan.autoPull,true);
+  f.module.variants.shift();
+  const {plan:prepare}=await f.restarted({...ref,action:'loadPlan'});
+  assert.equal(prepare.autoPull,true);
+  assert.equal(prepare.issues[0].code,'VARIANT');
 });
 
 test('changed channels, package names, signers and external files never silently fall back',async t=>{

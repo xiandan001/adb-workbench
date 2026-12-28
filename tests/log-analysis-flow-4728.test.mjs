@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareInlineLogAnalysis, splitLogAnalysisSections, INLINE_LOG_BYTES } from '../src/shared/logInlineAnalysis.js';
 
+test('full and precise include every selected line across old 2k/10k boundaries or explicitly refuse', () => {
+  const rows=Array.from({length:12004},(_,i)=>({id:i,raw:'line '+i}));
+  for(const mode of ['precise','full']) {
+    const prepared = prepareInlineLogAnalysis(rows,{mode});
+    assert.equal(prepared.scope.partial,false);
+    assert.equal(prepared.lines.length,rows.length);
+    assert.equal(prepared.lines[0],'[L1] line 0');
+    assert.ok(prepared.scope.estimatedTokens > 0);
+    assert.throws(()=>prepareInlineLogAnalysis([{id:1,raw:'y'.repeat(INLINE_LOG_BYTES+1)}],{mode}),/预算/);
+  }
+});
 test('inline preparation keeps immutable original rows and evidence identities with no API call', () => {
   let sent = 0; const rows = [{ id: 'a', raw: 'first\nsecond', level: 'E' }, { id: 'b', raw: 'third', level: 'I' }];
   const result = prepareInlineLogAnalysis(rows, { deviceId: 'A', api: { aiAnalyzeLog: () => sent++ } });

@@ -38,7 +38,7 @@ function sourceHook(file, name) {
     },
     CallExpression({ node }) {
       if (name === 'initialTargets' && node.callee.name === 'useEffect'
-        && /defaultTargetChosen\.current[\s\S]*setSelectedDeviceIds\(/.test(source.slice(node.arguments[0]?.start, node.arguments[0]?.end))) selected = node;
+        && /!activeDeviceId[\s\S]*defaultTargetChosen\.current[\s\S]*setSelectedDeviceIds\(/.test(source.slice(node.arguments[0]?.start, node.arguments[0]?.end))) selected = node;
     },
   });
   assert.ok(selected, `${file}: actual ${name} hook must exist`);

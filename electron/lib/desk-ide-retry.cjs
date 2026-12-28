@@ -38,7 +38,7 @@ async function retryInput({job,variant,root,module,plans,keys,guard}){
       items.push(item);
     }
     for(const file of saved?.files||[])if(used.has(file.token))files.push(file);
-    return {items,issues,files,...(saved&&{id:saved.id,revision:saved.revision,name:saved.name})};
+    return {items,issues,files,...(saved&&{id:saved.id,revision:saved.revision,name:saved.name,autoPull:saved.autoPull})};
   }catch(error){used.clear();throw error;}
   finally{for(const file of saved?.files||[])if(!used.has(file.token))keys.release(file.token);}
 }

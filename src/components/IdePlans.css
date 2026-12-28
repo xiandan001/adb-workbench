@@ -8,6 +8,11 @@
 .ide-plan-bar .ide-plan-danger,.ide-plan-issues {color:light-dark(#a64310,#ffd28c)}
 .ide-plan-bar form input {flex:1;user-select:text}
 .ide-plans > small {display:block;margin-top:5px;color:var(--accent)}
+.ide-body .ide-plan-pull {display:inline-flex;align-items:center;gap:7px;flex:none;max-width:100%;min-height:32px;font-weight:500;cursor:pointer}
+.ide-plan-pull input {flex:none}
+.ide-plan-pull:has(:checked) {color:var(--accent)}
+.ide-plan-pull:has(:disabled) {cursor:not-allowed}
+.ide-plans > small[role=alert] {color:var(--control-danger)}
 .ide-build .ide-batch:not(.ide-batch-results) > footer {
   position:sticky;
   bottom:0;

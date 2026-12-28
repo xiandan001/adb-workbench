@@ -414,6 +414,7 @@ function register(ipcMain, mirrorWorkflow = null) {
         } catch { /* Diagnostics must never change the result of a read-only probe. */ }
       });
       if (!result.available && !progressive) throw new Error(tr('无法读取设备列表，请运行环境自检。'));
+      if (result.channels?.adb === 'ready') void updateRecovery?.observe(result.devices);
       require('./performance-monitor.cjs').syncDeviceConnections(result.devices);
       const models = fillMissingDeviceModels(result.devices);
       if (progressive && result.channels.adb==='ready' && result.devices.some(row=>row.serverSession)) {

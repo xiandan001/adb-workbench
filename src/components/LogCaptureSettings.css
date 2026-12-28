@@ -1,0 +1,34 @@
+.log-capture-settings {--vault-width:680px}
+.log-settings-main {padding:16px var(--vault-pad) 20px;overflow:auto;overscroll-behavior:contain}
+.log-settings-main section+section {margin-top:18px;padding-top:16px;border-top:1px solid var(--vault-line)}
+.log-settings-main h3,.log-settings-toggle,.log-settings-quota,.log-settings-tools {display:flex;align-items:center;gap:9px}
+.log-settings-main h3 {font-size:14px;font-weight:600;margin-bottom:10px}
+.log-settings-main h3>svg {color:var(--control-accent)}
+.log-settings-main h3 .log-vault-badge {margin-inline-start:auto}
+.log-buffer-grid {display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,214px),1fr))}
+.log-buffer-grid button {
+  border-radius:10px;border:1px solid var(--vault-line);background:var(--control-bg);
+  display:flex;align-items:center;gap:11px;padding:10px 12px;text-align:start;min-width:0;
+}
+.log-buffer-grid button[aria-pressed=true] {
+  background:var(--control-tint);border-color:color-mix(in srgb,var(--control-accent) 48%,var(--control-border));
+}
+.log-buffer-grid button:enabled:hover {border-color:var(--control-accent)}
+.log-buffer-grid strong {font-weight:600}
+.log-buffer-grid small {display:block;margin-top:3px;font-size:12px;color:var(--control-muted);overflow-wrap:anywhere}
+.log-buffer-check {flex:none;display:grid;place-items:center;width:17px;height:17px;border-radius:5px;border:1px solid var(--control-border)}
+.log-buffer-grid [aria-pressed=true] .log-buffer-check {color:var(--control-on-solid);border-color:transparent;background:var(--control-solid)}
+.log-settings-lock {margin-bottom:14px;padding:9px 12px;font-size:12px;border-radius:8px;background:var(--control-bg);color:var(--control-muted)}
+.log-settings-toggle {width:100%;padding:4px 0 6px;justify-content:space-between;text-align:start}
+.log-settings-toggle i {flex:none}
+.log-settings-toggle:enabled:hover {color:var(--control-accent)}
+.log-settings-main button:disabled {cursor:not-allowed}
+.log-settings-quota,.log-settings-tools {flex-wrap:wrap}
+.log-settings-quota {margin:4px 0 8px;font-size:12px}
+.log-settings-quota .log-quota-pick {width:132px}
+.log-settings-quota button.wb-ghost {margin-inline-start:auto}
+.log-settings-tools .log-vault-feedback {flex-basis:100%}
+@media (max-width:520px) {
+  .log-settings-quota .log-quota-pick {margin-inline-start:auto}
+  .log-settings-quota button.wb-ghost {margin:0}
+}

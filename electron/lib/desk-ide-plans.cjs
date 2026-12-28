@@ -36,6 +36,7 @@ function createBuildPlans({settings,keys,safeStorage}){
 
   async function save(root,module,request,guard){
     if(!Array.isArray(request.items)||!request.items.length||request.items.length>1024)fail('PLAN');
+    if(request.autoPull!==undefined&&typeof request.autoPull!=='boolean')fail('PLAN');
     const variants=new Map(module.variants.map(row=>[row.name,row]));
     const files=[],indexes=new Map(),items=[],inputs=[],pairs=new Map(),cache=new Map();
     for(const row of request.items){
@@ -72,7 +73,7 @@ function createBuildPlans({settings,keys,safeStorage}){
       items.push(item);
     }
     guard();
-    const result=await store.save(root.file,module.path,{name:request.name,items,files,
+    const result=await store.save(root.file,module.path,{name:request.name,items,files,autoPull:request.autoPull,
       ...(request.id?{id:request.id,revision:request.revision}:{})},async plan=>{
       for(const [token,index] of indexes){
         if(!pairs.has(token))continue;
@@ -136,7 +137,7 @@ function createBuildPlans({settings,keys,safeStorage}){
         items.push(item);
       }
       guard();
-      return {id:saved.id,name:saved.name,revision:saved.revision,files,items,issues};
+      return {id:saved.id,name:saved.name,revision:saved.revision,autoPull:saved.autoPull,files,items,issues};
     }catch(error){for(const file of files)keys.release(file.token);throw error;}
   }
   const consent=(root,module,items,id,revision,signal,retry)=>

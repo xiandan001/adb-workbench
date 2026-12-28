@@ -20,9 +20,15 @@ const text = node => typeof node === 'string' || typeof node === 'number' ? Stri
 test('on-demand settings stay scrollable and bounded without taking space in the visible toolbar', () => {
   const toolbar = fs.readFileSync(new URL('../src/components/LogWorkbenchToolbar.jsx', import.meta.url), 'utf8');
   assert.match(toolbar, /<dialog[^>]+aria-labelledby=\{titleId\}/);
-  assert.match(toolbar, /fixed inset-y-0 right-0 left-auto[^"\n]+h-dvh[^"\n]+overflow-y-auto/);
+  const vault = fs.readFileSync(new URL('../src/components/LogLibraryDialogs.css', import.meta.url), 'utf8');
+  const settings = fs.readFileSync(new URL('../src/components/LogCaptureSettings.css', import.meta.url), 'utf8');
+  const dialog = toolbar.slice(toolbar.indexOf('<dialog'), toolbar.indexOf('</dialog>'));
+  assert.match(dialog, /className="log-vault log-capture-settings"/);
+  assert.match(vault, /\.log-vault\s*\{[^}]*width:\s*min\([^;]*100vw[^}]*max-height:\s*min\(\d+dvh/);
+  assert.match(vault, /\.log-vault\[open\]\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/);
+  assert.match(settings, /\.log-settings-main\s*\{[^}]*overflow:\s*auto/);
   assert.match(toolbar, /dialog\.current\.showModal\(\)/);
-  assert.ok(toolbar.includes('{advancedControls}'), 'Advanced actions remain mounted and reachable through the settings drawer');
+  assert.match(dialog, /className="log-settings-main"[\s\S]*\{advancedControls\}/);
 });
 
 test('collapsed summary keeps actual source, capture and specific warnings while details do not occupy space', () => {

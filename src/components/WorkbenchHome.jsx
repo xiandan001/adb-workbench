@@ -5,7 +5,8 @@ import { ArrowRight, ChevronRight, CirclePlus, CodeXml, FileUp, FolderKanban, Ga
 import { tr, useLocale, formatDateTime } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
 import { issues, writeIssue, importIssue, phaseLabel } from '../shared/deskBook.js';
-import { recoveryList,forgetDraft } from '../shared/deskBook.js';
+import { recoveryList,forgetDraft,saveDraft } from '../shared/deskBook.js';
+import { issueFromLog } from '../shared/logBridge.js';
 import { issueId, openIssueKey, selectedIssueKey, previousIssue, resumeIssue } from '../shared/deskIssueScene.js';
 import useWorkbenchSearch from './useWorkbenchSearch.js';
 import DeskRecovery from './DeskRecovery.jsx';
@@ -21,7 +22,7 @@ const projectKey='workbench.active-project';
 function preference(key) {
   try { return localStorage.getItem(key)||''; } catch { return ''; }
 }
-export default function WorkbenchHome({ theme, devices, names, activeDeviceId, packageName, applicationMemory, request, run, restore, capture, showToast }) {
+export default function WorkbenchHome({ theme, devices, names, activeDeviceId, packageName, applicationMemory, request, onLogOpened, run, restore, capture, showToast }) {
   useLocale();
   const [startup,setStartup]=useState(()=>preference(startKey));
   const [project,setProject]=useState(()=>preference(projectKey));
@@ -53,6 +54,16 @@ export default function WorkbenchHome({ theme, devices, names, activeDeviceId, p
     catch { setFailure(true); }
     finally { setLoaded(true); }
   },[project]);
+  const openedLog=useRef('');
+  useEffect(()=>{
+    if (!request?.log || openedLog.current===request.requestId) return;
+    openedLog.current=request.requestId;
+    const draft=issueFromLog(request.log,{project,devices});
+    setKey(request.requestId);
+    preview({key:'new',issue:draft});
+    void saveDraft(request.requestId,draft).then(()=>reload()).catch(()=>showToast(tr('未能保存问题，请检查本机可用空间。')));
+    onLogOpened?.(request.requestId);
+  },[request,project,devices,reload,onLogOpened,showToast]);
   useEffect(()=>{
     let live=true,changed=false;
     const update=data=>{ if(live&&Array.isArray(data?.items))setJobs(data.items.filter(job=>['running','cancelling','failed'].includes(job.status))); };

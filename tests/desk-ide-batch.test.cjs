@@ -7,6 +7,7 @@ const os=require('node:os');
 const {createHash,randomUUID}=require('node:crypto');
 const {setTimeout:wait}=require('node:timers/promises');
 const {createBuildJobs}=require('../electron/lib/desk-ide-jobs.cjs');
+const {createLibrary}=require('../electron/lib/desk-ide-library.cjs');
 const {createActivityRegistry}=require('../electron/lib/workbench-activity.cjs');
 
 const items=[
@@ -16,7 +17,7 @@ const items=[
     file:'sensitive-file.jks',identity:'sensitive-id',storePassword:'sensitive-store',keyPassword:'sensitive-key'}},
 ];
 
-async function setup(t,{approve,run,verify,group}={}){
+async function setup(t,{approve,run,verify,group,basename='latest.apk',trash}={}){
   const root=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'ide-batch-'));
   const calls=[],prompts=[],checked=[],events=[];
   const activity=createActivityRegistry({broadcast:event=>events.push(event)});
@@ -24,14 +25,14 @@ async function setup(t,{approve,run,verify,group}={}){
   let active=0,peak=0;
   async function output(task){
     const dir=path.join('app','build','outputs',task.externalSigning?'veylo-signed':'apk');
-    const apk=path.join(dir,task.externalSigning?task.variant+'-'+randomUUID()+'.apk':'latest.apk');
+    const apk=path.join(dir,task.externalSigning?task.variant+'-'+randomUUID()+'.apk':basename);
     await fs.mkdir(path.join(root,dir),{recursive:true});
     const data=Buffer.from(task.variant.repeat(30000));
     await fs.writeFile(path.join(root,apk),data);
     return {apk,packageName:task.packageName,size:data.length,sha256:createHash('sha256').update(data).digest('hex'),
       externalSigning:task.externalSigning,raw:'sensitive-result'};
   }
-  const jobs=createBuildJobs({activity,buildGroup:group&&(task=>group(task,output)),approveBuild:async request=>{
+  const jobs=createBuildJobs({activity,trash,buildGroup:group&&(task=>group(task,output)),approveBuild:async request=>{
     prompts.push(request);
     return approve?approve(request):true;
   },resolve:()=>assert.fail('no device'),adb:()=>assert.fail('no ADB'),build:async task=>{
@@ -92,6 +93,36 @@ test('one approval, serial compile-only builds, verified snapshots, bounded logs
   assert.doesNotMatch(JSON.stringify([final,h.prompts,h.events]),/sensitive|externalSigning/);
   assert.ok(h.events.length<20);
   assert.equal(h.activity.list().items[0].status,'completed');
+});
+
+test('equal Gradle basenames survive batch snapshots, folder reveal and individual cleanup',async t=>{
+  const basename='MiddleWare5.0 大屏端_mg520Release_v5.2.0 (20261225).apk';
+  const shown=[];
+  const h=await setup(t,{basename,trash:async file=>{
+    assert.equal(file,shown[0]);
+    await fs.rename(file,path.join(h.root,'recycled.apk'));
+  }});
+  const {job}=await h.begin({items:items.slice(0,2)});
+  const final=await h.done(job.id);
+  assert.equal(final.stage,'completed');
+  const copies=final.items.map(row=>path.join(h.root,row.result.apk));
+  assert.notEqual(path.dirname(copies[0]),path.dirname(copies[1]));
+  const original=path.join(h.root,'app','build','outputs','apk',basename);
+  const library=createLibrary({jobs:h.jobs,reveal:file=>shown.push(file)});
+  const context={signal:new AbortController().signal,guard:()=>{}};
+  for(const [index,file] of copies.entries()){
+    assert.equal(path.basename(file),basename);
+    assert.notEqual(file,original);
+    assert.equal(await fs.readFile(file,'utf8'),items[index].variant.repeat(30000));
+    await library({op:'reveal',ids:[job.id+':'+index]},context);
+  }
+  assert.deepEqual(shown,copies);
+  const preview=await h.jobs.manage({op:'preview',kind:'apks',ids:[job.id+':0']},context);
+  assert.equal(preview.files,1);
+  assert.equal((await h.jobs.manage({op:'apply',token:preview.token},context)).files,1);
+  await assert.rejects(fs.stat(copies[0]),{code:'ENOENT'});
+  for(const file of [original,copies[1]])assert.equal(await fs.readFile(file,'utf8'),items[1].variant.repeat(30000));
+  assert.deepEqual((await library({op:'artifacts'},context)).items.map(row=>row.id),[job.id+':1']);
 });
 
 test('ordinary failures and a mismatched artifact do not prevent the remaining channels',async t=>{

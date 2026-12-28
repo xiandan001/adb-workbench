@@ -252,6 +252,8 @@ app.whenReady().then(async () => {
   startupSettings.register(diagnosticIpc);
   history.register(diagnosticIpc);
   logAnalyzer.register(diagnosticIpc, activities);
+  require('./lib/log-incident-bridge.cjs').register(diagnosticIpc);
+  require('./lib/log-bridge.cjs').register(ipcMain);
   logCloseGuard.register(diagnosticIpc, { getOwner: ctx.getLogAnalyzerWindow,
     getActivity: () => Boolean(logAnalyzer.hasCaptureActivity?.() || logAnalyzer.getLogcatProc() || aiAnalyze.hasActiveAiRequest()),
     getSourceIdentity: () => logAnalyzer.getSourceIdentity?.() || '',

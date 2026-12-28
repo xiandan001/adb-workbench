@@ -12,7 +12,7 @@ const text=(value,max)=>typeof value==='string'&&value.length>0&&value.length<=m
 const local=file=>text(file,32767)&&path.isAbsolute(file)&&!/^[\\/]{2}/.test(file)&&
   (process.platform!=='win32'||/^[a-z]:[\\/][^:]+$/i.test(file));
 const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
-const summary=({id,name,revision,updated,items})=>({id,name,revision,updated,count:items.length});
+const summary=({id,name,revision,updated,items,autoPull})=>({id,name,revision,updated,count:items.length,autoPull});
 
 function fields(value,keys){
   if(!value||typeof value!=='object'||Array.isArray(value)||
@@ -37,8 +37,9 @@ function descriptor(value){
 }
 
 function plan(value,stored=false){
-  fields(value,stored?['id','name','revision','updated','items','files','approval']:['id','name','revision','items','files']);
-  const {id,revision,updated,items,files}=value;
+  fields(value,stored?['id','name','revision','updated','items','files','approval','autoPull']:['id','name','revision','items','files','autoPull']);
+  const {id,revision,updated,items,files,autoPull=false}=value;
+  if(typeof autoPull!=='boolean')fail();
   if(!text(value.name,256)||!text(value.name.trim(),64))fail('PLAN_NAME');
   const name=value.name.trim();
   if(id!==undefined&&!uuid(id)||revision!==undefined&&!uuid(revision)||id===undefined&&revision!==undefined)fail();
@@ -61,7 +62,7 @@ function plan(value,stored=false){
     return row;
   });
   if(used.size!==files.length)fail();
-  const result={id,name,revision,updated,items:rows,files:Array.from(files,descriptor)};
+  const result={id,name,revision,updated,items:rows,files:Array.from(files,descriptor),autoPull};
   if(stored&&typeof value.approval==='string'&&/^[a-f0-9]{64}$/.test(value.approval))result.approval=value.approval;
   return result;
 }
@@ -153,7 +154,7 @@ function createPlanStore(settings){
       if(prepare)await prepare(next);
       // Renaming or re-saving the same targets rotates the revision and may
       // re-encrypt passwords, but does not change the approved Gradle actions.
-      if(previous?.approval&&JSON.stringify(previous.items)===JSON.stringify(next.items)&&
+      if(previous?.approval&&previous.autoPull===next.autoPull&&JSON.stringify(previous.items)===JSON.stringify(next.items)&&
           previous.files.length===next.files.length&&previous.files.every((file,i)=>
             ['file','identity','storeType','alias','fingerprint'].every(key=>file[key]===next.files[i][key]))){
         next.approval=previous.approval;

@@ -8,9 +8,10 @@ export default function LogInlineAnalysisScope({ scope, isDark = false, expanded
   function toggle() { const next = !open; if (typeof expanded !== 'boolean') setLocalExpanded(next); onExpandedChange?.(next); }
   if (!scope) return null;
   return <div role="status" className={`min-w-0 space-y-1 break-words rounded-lg border px-3 py-2 text-xs leading-5 ${isDark ? 'border-slate-600/70 text-slate-300' : 'border-slate-200 text-slate-600'}`}>
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      {scope.label && <span title={scope.label} className="max-w-40 truncate opacity-75">{scope.label}</span>}
-      <p className="min-w-0 flex-1">{tr('分析范围：{0}/{1} 条 · {2} KiB', { 0: scope.retainedEntries, 1: scope.totalEntries, 2: (scope.bytes / 1024).toFixed(1) })}</p>
+    <div className="log-scope-line">
+      {scope.label && <span title={scope.label} className="max-w-36 truncate opacity-75">{scope.label}</span>}
+      <span className="opacity-80">{tr('约 {0} tokens · 仅估算原文', { 0: scope.estimatedTokens?.toLocaleString() || '—' })}</span>
+      <p className="min-w-0 basis-full">{tr('分析范围：{0}/{1} 条 · {2} KiB', { 0: scope.retainedEntries, 1: scope.totalEntries, 2: (scope.bytes / 1024).toFixed(1) })}</p>
       {scope.partial && <span className="shrink-0 rounded bg-amber-500/10 px-1.5 text-amber-600">{tr('局部范围')}</span>}
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={toggle} className="inline-flex shrink-0 items-center gap-1 rounded px-1 font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2"><span>{open ? tr('收起范围说明') : tr('展开范围说明')}</span><ChevronDown size={13} aria-hidden="true" className={open ? 'rotate-180' : ''} /></button></div>
     {scope.incidentCount > 0 && <>

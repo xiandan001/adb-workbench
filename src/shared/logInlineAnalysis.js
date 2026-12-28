@@ -7,27 +7,30 @@ export const INLINE_LOG_LINES = 2000;
 export const INLINE_LOG_BYTES = AI_CONTEXT_BYTES;
 const encoder = new TextEncoder();
 export function prepareInlineLogAnalysis(rows, { deviceId = '', previousEvidence = [], sourceTruncated = false, scopeLabel = '', evidenceScopeKey = '',
-  incidents, overflow = 0, frozenScope } = {}) {
-  const sample = !frozenScope && sampleIncidents(rows, incidents, overflow, INLINE_LOG_LINES, INLINE_LOG_BYTES);
+  incidents, overflow = 0, frozenScope, mode = 'smart' } = {}) {
+  mode = frozenScope?.mode || mode;
+  const limit = mode === 'smart' ? INLINE_LOG_LINES : 50000;
+  const sample = !frozenScope && mode === 'smart' && sampleIncidents(rows, incidents, overflow, INLINE_LOG_LINES, INLINE_LOG_BYTES);
   if (sample) rows = sample.rows;
   const grouping = sample?.scope || (frozenScope?.incidentCount ? frozenScope : null);
   const selected = []; let bytes = 0, retainedLines = 0, omittedOversized = 0, first = rows.length, last = -1;
-  for (let index = rows.length - 1; index >= 0 && selected.length < INLINE_LOG_LINES; index--) {
+  for (let index = rows.length - 1; index >= 0 && selected.length < limit; index--) {
     const entry = rows[index]; if (typeof entry?.raw !== 'string') continue;
     // The conservative reference allowance covers [L100000] plus its separating space.
     if (entry.raw.length > INLINE_LOG_BYTES) { omittedOversized++; continue; }
     const size = encoder.encode(entry.raw).byteLength + 10 + (selected.length ? 1 : 0);
     const lines = entry.raw.split(/\r\n|\r|\n/).length;
-    if (size > INLINE_LOG_BYTES || lines > INLINE_LOG_LINES) { omittedOversized++; continue; }
-    if (bytes + size > INLINE_LOG_BYTES || retainedLines + lines > INLINE_LOG_LINES) break;
+    if (size > INLINE_LOG_BYTES || lines > limit) { omittedOversized++; continue; }
+    if (bytes + size > INLINE_LOG_BYTES || retainedLines + lines > limit) break;
     selected.push(Object.freeze({ ...entry })); bytes += size; retainedLines += lines; first = index; if (last < 0) last = index;
   }
+  if (mode !== 'smart' && selected.length !== rows.length) throw new Error(tr('所选范围超过单次分析预算，请缩小时间段或选择智能分析。未发送。'));
   const selectedEntries = Object.freeze(selected.reverse()), captured = captureLogEvidence(selectedEntries, previousEvidence, deviceId, evidenceScopeKey);
   const lines = Object.freeze(selectedEntries.map((entry, i) => `${grouping?.prefixes[i] || ''}[${captured.references.get(entry.id)}] ${entry.raw}`));
   const actualBytes = encoder.encode(lines.join('\n')).byteLength;
   if (actualBytes > INLINE_LOG_BYTES) throw new Error(tr('本次日志证据超过大小限制，请缩小范围；未发送。'));
   return { selectedEntries, evidence: captured.evidence, references: captured.references, lines,
-    evidenceRefs: Object.freeze([...captured.references.values()]), scope: Object.freeze({ totalEntries: rows.length, retainedEntries: selectedEntries.length, retainedLines, bytes: actualBytes,
+    evidenceRefs: Object.freeze([...captured.references.values()]), scope: Object.freeze({ mode, estimatedTokens: Math.ceil(actualBytes / 3), totalEntries: rows.length, retainedEntries: selectedEntries.length, retainedLines, bytes: actualBytes,
       partial: sourceTruncated || omittedOversized > 0 || selectedEntries.length < (grouping?.totalEntries ?? rows.length), omittedOversized,
       firstEntry: selectedEntries.length ? first + 1 : 0, lastEntry: last + 1, label: scopeLabel,
       ...(grouping && { originalBytes: grouping.originalBytes, totalEntries: grouping.totalEntries, incidentCount: grouping.incidentCount,

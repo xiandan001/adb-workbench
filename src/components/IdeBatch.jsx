@@ -22,7 +22,7 @@ function PlanIssues({issues,locked,discard}){
   </div>;
 }
 
-export default function IdeBatch({root,module,refreshProject,locked,canBuild,submit,errorMessage,onPending,initialPlan,setPlan}) {
+export default function IdeBatch({root,module,git,refreshProject,locked,canBuild,submit,errorMessage,onPending,initialPlan,setPlan}) {
   useLocale();
   const [query,search]=useState(''),[kind,filter]=useState('');
   const [selected,select]=useState(()=>new Set()),[overrides,sign]=useState(()=>new Map());
@@ -30,15 +30,18 @@ export default function IdeBatch({root,module,refreshProject,locked,canBuild,sub
   const keys=useBatchKeys(errorMessage);
   const [issues,setIssues]=useState([]);
   const [planRef,setPlanRef]=useState(null);
+  const [autoPull,setAutoPull]=useState(initialPlan?.autoPull===true);
   function rememberPlan(plan){
     setPlan?.(plan?.id?{id:plan.id,revision:plan.revision}:null);
     setPlanRef(plan?.id?{planId:plan.id,planRevision:plan.revision}:null);
   }
   const visible=filterVariants(module.variants,query,kind).filter(row=>!only||selected.has(row.name));
   const all=visible.length>0&&visible.every(row=>selected.has(row.name));
-  const disabled=locked||!canBuild||!selected.size||!!issues.length;
+  const canSave=!!selected.size&&!issues.length&&(!autoPull||!!git);
+  const disabled=locked||!canBuild||!canSave;
   function restore(plan,project){
     rememberPlan(plan);
+    setAutoPull(plan?.autoPull===true);
     const items=plan?.items||[];
     const next=new Map();
     for(const row of items){
@@ -108,8 +111,8 @@ export default function IdeBatch({root,module,refreshProject,locked,canBuild,sub
     return items;
   }
   return <section className="ide-batch">
-    <IdePlanBar initialId={initialPlan?.id} {...{root,module,locked,run,prepare,restore,errorMessage}}
-      onSaved={plan=>{keys.saved();rememberPlan(plan);}} canSave={!!selected.size&&!issues.length}/>
+    <IdePlanBar initialId={initialPlan?.id} {...{root,module,git,autoPull,setAutoPull,locked,run,prepare,restore,errorMessage,canSave}}
+      onSaved={plan=>{keys.saved();rememberPlan(plan);}}/>
     {!!issues.length&&<PlanIssues issues={issues} locked={locked} discard={()=>{
       choose(issues.map(issue=>({name:issue.variant})),false);setIssues([]);
     }}/>}
@@ -165,7 +168,7 @@ export default function IdeBatch({root,module,refreshProject,locked,canBuild,sub
     {error&&<p className="ide-error" role="alert">{error}</p>}
     <footer>
       <small>{overrides.size?tr('{0} 项使用指定签名，其余沿用项目默认。',{0:overrides.size}):tr('沿用各变体默认签名，仅编译，不安装。')}</small>
-      <button className="desk-primary" disabled={disabled} onClick={()=>run(async()=>submit(await prepare(),planRef))}>
+      <button className="desk-primary" disabled={disabled} onClick={()=>run(async()=>submit(await prepare(),{...planRef,autoPull}))}>
         <Hammer/>{tr('开始批量编译')}{selected.size>0?' · '+selected.size:''}
       </button>
     </footer>

@@ -1,4 +1,10 @@
 {
+  "AI 日志助手新增日志库和问题时间线，单击日志即可查看原文与上下文，支持按场景筛选和对比复测结果。": "AI Log Assistant adds a log library and an issue timeline. Click a log entry to see the original text and context, filter by scenario, and compare retest results.",
+  "开发调试支持切换 Git 分支、手动拉取代码，并可在批量编译方案中设置构建前拉取一次。": "Development & Debugging supports switching Git branches and pulling code manually. Batch build plans can pull once before building all channels.",
+  "产物中心支持批量上传 APK 到 SVN 并发布到 FSCP，可清理构建历史和本地产物。": "Artifact Center supports batch APK uploads to SVN and publishing to FSCP. You can also clean up build history and local artifacts.",
+  "构建时可查看当前任务和耗时，失败后可复制脱敏错误、定位源码并重试。": "See the current build task and elapsed time. If a build fails, copy redacted errors, locate the source, and retry.",
+  "Wi-Fi ADB 支持在应用重启或连接中断后尝试恢复近期在线的设备，手动断开的设备不会自动重连。": "Wi-Fi ADB can try to reconnect recently online devices after an app restart or connection loss. Devices you disconnected manually stay disconnected.",
+  "异常序列首个差异 · 第 {0} 条": "First issue sequence difference · #{0}",
   "新增更新后自动恢复 Wi-Fi ADB 连接，支持多台设备和自定义端口。恢复成功后，设备列表会自动刷新。": "Wi-Fi ADB connections can now be restored automatically after an update, including multiple devices and custom ports. The device list refreshes when connections are restored.",
   "只尝试恢复更新前在线的设备，不会重连已手动断开的设备，也不会自动续跑投屏或测试任务。": "Only devices that were online before the update are eligible. Devices you disconnected manually stay disconnected. Screen mirroring and test tasks do not resume automatically.",
   "首次从旧版升级到 6.1.2 时，可能仍需手动连接一次。从 6.1.2 开始，更新前的连接记录会在本机加密保存，有效期为 30 分钟。": "When upgrading from an older version to 6.1.2, you may need to reconnect manually once. Starting with 6.1.2, connection details are encrypted locally before an update and are valid for 30 minutes.",

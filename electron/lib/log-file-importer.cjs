@@ -31,10 +31,12 @@ function createLogFileImporter({ onState = () => {}, onCommit, WorkerClass = Wor
     if (active) cancel(active.requestId, null, 'superseded');
     const filename = path.join(__dirname, 'log-file-worker.cjs').replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
     const requestId = randomUUID(), worker = new WorkerClass(filename, { workerData: { filePath, requestId } });
-    const operation = { requestId, owner, worker, filePath, sequence: 0, store: createLogCaptureBuffer(FILE_LIMITS) };
+    const paths=Array.isArray(filePath)?filePath:[filePath];
+    const operation = { requestId, owner, worker, paths, sequence: 0, store: createLogCaptureBuffer(FILE_LIMITS) };
     operation.lost = () => cancel(requestId, owner, 'owner-lost');
     operation.navigation = (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) operation.lost(); };
-    active = operation; state = { ...idleImportState(), requestId, status: 'reading', fileName: path.basename(filePath) };
+    const fileName=path.basename(paths[0])+(paths.length>1?' +'+(paths.length-1):'');
+    active = operation; state = { ...idleImportState(), requestId, status: 'reading', fileName };
     owner?.once?.('destroyed', operation.lost); owner?.on?.('did-start-navigation', operation.navigation); onState({ ...state });
     worker.on('message', message => {
       if (!current(operation)) { if (active === operation) operation.lost(); return; }
@@ -53,16 +55,16 @@ function createLogFileImporter({ onState = () => {}, onCommit, WorkerClass = Wor
           worker.postMessage({ type: 'ack', sequence: message.sequence });
         } else if (message.type === 'done') {
           if (operation.store.length !== message.stats.keptCount || operation.store.bytes !== message.stats.keptBytes || operation.store.truncated) throw Error('LOG_IMPORT_INCOMPLETE');
-          onCommit(operation.store.toArray(), { ...message.stats, filePath });
+          onCommit(operation.store.toArray(), { ...message.stats, filePath:paths[0], fileName }, message.sources || [], owner);
           end(operation, { ...message.stats, status: 'completed' });
         } else if (message.type === 'error') throw Error(message.error);
       } catch (error) { end(operation, { status: 'failed', error: importFailure(error) }); }
     });
     worker.on('error', error => end(operation, { status: 'failed', error: importFailure(error) }));
     worker.on('exit', () => { if (active === operation) end(operation, { status: 'failed', error: tr('日志文件读取未完成，原视图已保留。') }); });
-    return { requestId, filePath };
+    return { requestId, fileName };
   }
   return { start, cancel, cancelCurrent: reason => active && cancel(active.requestId, null, reason), getState: () => ({ ...state }),
-    getProtectedPaths: () => active ? [active.filePath] : [] };
+    getProtectedPaths: () => active ? active.paths : [] };
 }
 module.exports = { createLogFileImporter, idleImportState };

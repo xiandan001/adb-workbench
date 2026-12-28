@@ -1,0 +1,46 @@
+.log-markers[data-editor=false] {height:min(86dvh,660px)}
+.log-markers[data-editor=true] {--vault-width:600px}
+.log-marker-tools,.log-marker-heading,.log-marker-actions,.log-marker-row {display:flex;align-items:center;gap:9px;min-width:0}
+.log-marker-tools {padding:14px var(--vault-pad);flex:none}
+.log-marker-tools .log-vault-search {flex:1}
+.log-marker-tools .log-vault-badge {font-variant-numeric:tabular-nums}
+.log-marker-split {
+  display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);grid-template-rows:minmax(0,1fr);
+  padding:0 var(--vault-pad) 12px;gap:14px;min-height:0;flex:1;
+}
+.log-marker-list,.log-marker-lines,.log-marker-editor,.log-marker-preview {overflow:auto;overscroll-behavior:contain}
+.log-marker-list,.log-marker-preview {border:1px solid var(--vault-line);border-radius:11px;background:var(--control-bg)}
+.log-marker-row {border-inline-start:3px solid transparent;padding:0 8px 0 0;gap:2px;content-visibility:auto;contain-intrinsic-block-size:auto 68px}
+.log-marker-row+.log-marker-row {border-top:1px solid var(--vault-line)}
+.log-marker-row:hover {background:var(--control-hover)}
+.log-marker-row[data-selected=true] {color:var(--control-accent);border-inline-start-color:currentColor;background:var(--control-tint)}
+.log-marker-pick {padding:12px;flex:1;min-width:0;text-align:start}
+.log-marker-pick strong,.log-marker-pick small {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.log-marker-pick strong,.log-marker-heading h3 {font-weight:600;font-size:14px}
+.log-marker-pick small {color:var(--control-muted);margin-top:3px;font-size:12px}
+.log-marker-list .log-marker-remove:enabled:hover {color:var(--control-danger)}
+.log-marker-preview {display:flex;flex-direction:column;gap:10px;padding:14px}
+.log-marker-heading {flex:none}
+.log-marker-heading h3 {overflow:auto;max-height:4.5em;overflow-wrap:anywhere;line-height:1.5}
+.log-marker-heading .log-marker-back {display:none}
+.log-marker-preview p,.log-marker-editor p,.log-marker-confirm p {overflow-wrap:anywhere}
+.log-marker-lines {min-height:105px;flex:1;border-radius:9px;background:var(--control-field);position:relative}
+.log-marker-lines pre,.log-marker-editor pre {padding:8px 11px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;user-select:text}
+.log-marker-lines pre {border-inline-start:3px solid transparent}
+.log-marker-lines pre[aria-current=true] {color:var(--control-accent);background:var(--control-tint);border-inline-start-color:currentColor}
+.log-marker-actions {justify-content:flex-end;flex-wrap:wrap;flex:none}
+.log-marker-help,.log-marker-confirm {border-top:1px solid var(--vault-line);padding:10px var(--vault-pad);overflow:auto;max-height:32dvh;flex:none}
+.log-marker-help summary {cursor:pointer;width:fit-content}
+.log-marker-help p,.log-marker-confirm p {margin-block:4px}
+.log-marker-editor {display:grid;grid-template-columns:minmax(0,1fr);padding:var(--vault-pad);gap:10px}
+.log-marker-editor pre {border-radius:10px;background:var(--control-bg);border:1px solid var(--vault-line);max-height:26dvh;overflow:auto}
+.log-marker-editor label {display:flex;align-items:center;justify-content:space-between;font-weight:550}
+.log-marker-editor label span {font-size:11px;color:var(--control-muted);font-weight:400}
+.log-marker-editor .log-marker-actions {margin-top:6px}
+@media(max-width:760px) {
+  .log-marker-split {grid-template-columns:minmax(0,1fr)}
+  .log-marker-split[data-preview=true] .log-marker-list,.log-marker-split[data-preview=false] .log-marker-preview {display:none}
+  .log-marker-heading .log-marker-back {display:inline-flex}
+  .log-marker-preview {padding:10px}
+  .log-marker-tools {padding-block:10px}
+}

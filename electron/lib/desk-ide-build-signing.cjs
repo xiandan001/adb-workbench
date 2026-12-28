@@ -2,7 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { X509Certificate } = require('node:crypto');
-const { verifyApk } = require('../../src/shared/apkIntegrity.js');
+const { verifyApk } = require('./desk-ide-shared.cjs');
 
 const refuse = (code = 'SIGNING') => { throw Object.assign(new Error(code), {code}); };
 const identifier = value => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,99}$/.test(value);
@@ -27,6 +27,14 @@ function scriptPath(temp) {
   return file;
 }
 
+// A JVM predating this invocation can signal reuse in the private task
+// directory. Never print anything (including process details) while signing.
+const reuseCheck = `
+  def initFile = gradle.startParameter.initScripts.find { it.name == 'signing.gradle' }
+  if (initFile && java.lang.management.ManagementFactory.runtimeMXBean.startTime < initFile.lastModified()) {
+    try { new File(initFile.parentFile, 'daemon-reused').createNewFile() } catch (IOException ignored) {}
+  }`;
+
 // External keys are never handed to Gradle. Direct this one application
 // module's build into scratch space so normal signed outputs remain intact.
 async function unsignedScript(target,temp) {
@@ -38,6 +46,7 @@ async function unsignedScript(target,temp) {
   const task = (module === ':' ? ':' : module + ':') + 'package' + capitalize(variant);
   const source = `
 if (gradle.parent == null) {
+${reuseCheck}
   def selected = false
   def scratch = new File(gradle.startParameter.initScripts.find { it.name == 'signing.gradle' }.parentFile, 'module')
   gradle.beforeProject { p ->
@@ -83,6 +92,7 @@ async function initScript({module,variant,buildType,flavor = '',signingConfig}, 
   const file = scriptPath(temp);
   const source = `
 if (gradle.parent == null) {
+${reuseCheck}
   def selected = null
   def proof = new File(gradle.startParameter.initScripts.find { it.name == 'signing.gradle' }.parentFile, 'certificate.sha256')
   gradle.beforeProject { p ->

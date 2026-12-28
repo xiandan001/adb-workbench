@@ -1178,4 +1178,5 @@ function readTraceEvidence(reference,options) {
   return traceRuntime.aiContext(reference,options);
 }
 module.exports = { register, cleanup, collectSnapshot, syncDeviceConnections, readTraceEvidence,
+  readTraceWindows: () => shutdown ? [] : traces().list(),
   readTraceSummary: id => shutdown ? null : traces().summary(id) };

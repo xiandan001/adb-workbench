@@ -6,13 +6,15 @@ export const phaseLabel = phase => ({
   new:tr('待排查'), reproduced:tr('已复现'), review:tr('分析中'), retest:tr('等待复测'), closed:tr('已解决'),
   'not-reproduced':tr('未复现'), 'not-seen':tr('复测未命中'),
 })[phase];
-export const linkKinds = ['history', 'casebook', 'task', 'artifact', 'trace', 'reproduction'];
+export const linkKinds = ['history', 'casebook', 'task', 'artifact', 'trace', 'reproduction','saved-log'];
 const fields = ['project','title','deviceId','packageName','firmware','owner','notes','cause','observed','excluded','next','verification'];
 const clean = (value, max = 180) => typeof value === 'string' ? value.slice(0,max).replace(/(?![\t\n\r])\p{Cc}/gu, '') : '';
 export function issueLink(record) {
-  const {kind,id} = record?.destination || {};
+  const {kind,id,line} = record?.destination || {};
   if (!linkKinds.includes(kind) || typeof id !== 'string' || !id || id.length > 200) throw Error('link');
-  return { kind, id, title: clean(record.title || id), createdAt: clean(record.createdAt,40) };
+  if (kind==='saved-log' && !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id)) throw Error('link');
+  const located=kind==='saved-log'&&Number.isSafeInteger(line)&&line>0&&line<=50000;
+  return { kind, id, ...(located&&{line}), title: clean(record.title || id), createdAt: clean(record.createdAt,40) };
 }
 export function issueRecord(value, previous, now = Date.now()) {
   if (!value || !clean(value.title).trim() || !phases.includes(value.phase)) throw Error('issue');

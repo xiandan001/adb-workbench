@@ -264,6 +264,23 @@ function realWorkers() {
 async function waitFor(predicate, milliseconds = 4000) {
   const started = performance.now(); while (!predicate()) { if (performance.now() - started > milliseconds) assert.fail('View worker fixture timed out'); await pause(5); }
 }
+test('actual worker limits foreground PID fallback to unlabelled rows; exact level preserves other counts', async t => {
+  const f = realWorkers(), client = createLogViewController({ createWorker: () => f.createWorker() });
+  t.after(() => client.dispose());
+  const entries = [
+    row('pid', 'x', { pid: 14 }), row('other', 'x', { pid: 14, pkg: 'com.demo.beta' }),
+    row('child', 'x', { processName: 'com.demo:worker' }), row('pkg', 'x', { pkg: 'com.demo' }),
+    row('warn', 'x', { level: 'W', pid: 14 }), row('unknown', 'x', { pid: 17 }),
+  ];
+  const filter = { pkg: 'com.demo', foregroundPids: [14], level: 'I' };
+  client.update({ entries, filter, scopeKey: 'foreground' });
+  await waitFor(() => !client.getSnapshot().pending);
+  assert.deepEqual(client.getSnapshot().rows.map(item => item.id), ['pid', 'child', 'pkg']);
+  assert.equal(client.getSnapshot().counts.W, 1);
+  client.update({ entries, filter: { pkg: 'com.demo' }, scopeKey: 'foreground' });
+  await waitFor(() => !client.getSnapshot().pending);
+  assert.deepEqual(client.getSnapshot().rows.map(item => item.id), ['other', 'child', 'pkg']);
+});
 test('actual worker retains 50k and sends only 100 new raw rows per burst without blocking heartbeat', async t => {
   const f = realWorkers(), client = createLogViewController({ createWorker: () => f.createWorker() }); t.after(() => client.dispose());
   let rows = Array.from({ length: 50000 }, (_, i) => row('random-' + ((i * 7919) % 50021), 'normal-' + i + ' raw evidence '.repeat(6), { receivedAt: i, clockBasis: 'received' }));

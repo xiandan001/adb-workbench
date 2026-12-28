@@ -7,11 +7,12 @@ import SelectMenu from './SelectMenu';
 export default function LogExportDialog(props) {
   return props.open ? <LogExportForm {...props} /> : null;
 }
-function LogExportForm({ isDark, onClose, scopes, getSnapshot, onMessage }) {
+function LogExportForm({ isDark, onClose, scopes, getSnapshot, onMessage, initialFormat, initialNotes }) {
   useLocale();
   const first = scopes[0]?.id || 'loaded';
   const [scope, setScope] = useState(first), [snapshot, setSnapshot] = useState(() => freezeLogSnapshot(() => getSnapshot(first)));
-  const [format, setFormat] = useState('raw'), [includeAi, setIncludeAi] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [format, setFormat] = useState(initialFormat || 'raw'), [includeAi, setIncludeAi] = useState(Boolean(initialFormat)), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [report, setReport] = useState(initialNotes || {});
   const [preview, setPreview] = useState(null);
   const dialog = useRef(null), alive = useRef(true), activeRequest = useRef(''), flight = useRef(false);
   const panel = isDark ? 'bg-[#202124] border-slate-600 text-slate-100' : 'bg-white border-slate-200 text-slate-800';
@@ -25,8 +26,8 @@ function LogExportForm({ isDark, onClose, scopes, getSnapshot, onMessage }) {
     if (flight.current) return;
     const requestId = crypto.randomUUID(); flight.current = true; activeRequest.current = requestId; setBusy(true); setError('');
     try {
-      const result = await window.electronAPI.logSessionExportPreview({ requestId, scope, format: 'bundle', redact: true, includeAi,
-        snapshot: { ...snapshot, name: snapshot.name || tr('日志导出') } });
+      const result = await window.electronAPI.logSessionExportPreview({ requestId, scope, format, redact: true, includeAi,
+        snapshot: { ...snapshot, report, name: snapshot.name || tr('日志导出') } });
       if (!alive.current) return;
       if (!result?.ok) throw new Error(result?.error || tr('脱敏预览失败，请重试。'));
       setPreview(result.preview);
@@ -38,8 +39,8 @@ function LogExportForm({ isDark, onClose, scopes, getSnapshot, onMessage }) {
     const requestId = crypto.randomUUID(), frozen = snapshot;
     flight.current = true; activeRequest.current = requestId; setBusy(true); setError('');
     try {
-      const response = await window.electronAPI.logSessionExport({ requestId, scope, format, redact: format === 'bundle', includeAi: format === 'bundle' && includeAi,
-        snapshot: { ...frozen, name: frozen.name || tr('日志导出') } });
+      const response = await window.electronAPI.logSessionExport({ requestId, scope, format, redact: format !== 'raw', includeAi: format !== 'raw' && includeAi,
+        snapshot: { ...frozen, report, name: frozen.name || tr('日志导出') } });
       if (!alive.current) return;
       if (response?.cancelled) return;
       if (!response?.ok) throw new Error(response?.error || tr('日志导出失败，请重试。'));
@@ -53,11 +54,25 @@ function LogExportForm({ isDark, onClose, scopes, getSnapshot, onMessage }) {
     <div className="mt-4 space-y-4"><SelectMenu value={scope} onChange={selectScope} options={scopes.map(item => ({ value: item.id, label: item.label }))} isDark={isDark} disabled={busy} ariaLabel={tr('导出范围')} />
       <p className="text-sm">{tr('已冻结 {0} 条日志、{1} 个标记；后续新日志不会改变本次导出。', { 0: snapshot.entries.length.toLocaleString(), 1: snapshot.markers.length })}</p>
       <fieldset disabled={busy} className="space-y-3 text-sm"><legend className="mb-2 text-xs opacity-70">{tr('导出方式')}</legend>
-        <label className="flex items-start gap-2"><input type="radio" name="log-export-format" checked={format === 'raw'} onChange={() => setFormat('raw')} /><span>{tr('保留原文（.log）')}<span className="mt-1 block text-xs opacity-70">{tr('直接保存原始 raw 行，保留 Android / HiLog 字段。可能包含敏感内容，仅在你选择的位置保存。')}</span></span></label>
-        <label className="flex items-start gap-2"><input type="radio" name="log-export-format" checked={format === 'bundle'} onChange={() => setFormat('bundle')} /><span>{tr('脱敏问题包（.zip）')}<span className="mt-1 block text-xs opacity-70">{tr('包含所选日志、标记与范围说明。分享前应用敏感字段脱敏，不修改原件；仍请人工核对内容。')}</span></span></label>
-        {format === 'bundle' && <label className="flex items-center gap-2"><input type="checkbox" checked={includeAi} onChange={event => setIncludeAi(event.target.checked)} />{tr('包含已有 AI 报告（不会调用 AI）')}</label>}
+        <div className="wb-actions wb-compact">
+          {[['raw',tr('保留原文（.log）')],['md','Markdown'],['html','HTML'],['bundle',tr('脱敏问题包（.zip）')]].map(([id,title])=>
+            <button type="button" key={id} className="wb-btn" aria-pressed={id===format} onClick={()=>{setFormat(id);setPreview(null);}}>{title}</button>)}
+        </div>
+        {format==='raw' ? <p className="text-xs">{tr('直接保存原始 raw 行，保留 Android / HiLog 字段。可能包含敏感内容，仅在你选择的位置保存。')}</p>
+          : <>
+            <button className="wb-btn wb-compact" type="button" aria-pressed={includeAi} disabled={!snapshot.aiTurns.length}
+              onClick={()=>{setIncludeAi(!includeAi);setPreview(null);}}>{tr('包含已有 AI 报告（不会调用 AI）')}</button>
+            <p className="text-xs opacity-75">{tr('分享前请核对脱敏结果，已有回答可能引用其他范围的日志。')}</p>
+            <details><summary className="cursor-pointer">{tr('补充排查记录')}</summary>
+              <div className="grid gap-2 mt-2 sm:grid-cols-2">
+              {[[tr('复现步骤'),'steps'],[tr('性能变化'),'metrics'],[tr('验证步骤'),'verify'],[tr('复测结果'),'result']].map(([label,key])=>
+                <label className="text-xs" key={key}>{label}<textarea className="wb-field w-full" value={report[key]||''} maxLength={4000}
+                  onChange={e=>{setPreview(null);setReport({...report,[key]:e.target.value});}}/></label>)}
+              </div></details>
+          </>}
       </fieldset>
-      {format === 'bundle' && <div className="space-y-2"><button type="button" disabled={busy} onClick={previewShare} className="rounded-lg border border-current/20 px-3 py-2 text-xs disabled:opacity-40">{tr('预览脱敏内容')}</button>{preview && <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-current/15 p-2 text-xs">{preview.lines.join('\n')}</pre>}</div>}
+      {format !== 'raw' && <div className="space-y-2"><button type="button" disabled={busy} onClick={previewShare} className="wb-btn wb-compact">{tr('预览脱敏内容')}</button>
+        {preview && <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-current/15 p-2 text-xs">{[preview.report,...preview.lines].join('\n')}</pre>}</div>}
       <details><summary className="cursor-pointer text-xs">{tr('核对原始选段（仅本机）')}</summary><pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-current/15 p-2 text-xs">{snapshot.entries.slice(0, 8).map(entry => entry.raw.slice(0, 2000)).join('\n')}</pre><p className="mt-1 text-xs opacity-70">{tr('这里只预览前 8 行，每行最多 2,000 字；导出保留所选范围的完整原文。')}</p></details>
       {error && <p role="alert" className="text-sm text-red-500">{tr(error)}</p>}
       <footer className="flex justify-end gap-2"><button type="button" onClick={close} className="rounded-lg border border-current/20 px-4 py-2 text-sm">{busy ? tr('取消导出') : tr('取消')}</button><button type="button" disabled={busy || !snapshot.entries.length} onClick={exportNow} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white disabled:opacity-40"><Download size={15} />{busy ? tr('正在导出…') : tr('选择位置并导出')}</button></footer>

@@ -1,4 +1,5 @@
 import { levelOrder } from './logTypes.js';
+import { compileLogText } from './logSearchTerms.js';
 import { createIssueBuckets } from './logIssueBuckets.js';
 import { incidentSignature, addTime, emptyDistribution } from '../../electron/lib/incident-clusters.mjs';
 import { LOG_VIEW_BYTES, logRowByteLength } from './logStream.js';
@@ -27,14 +28,20 @@ function compile(filter = {}, allowRegex = true) {
   if (filter.regex && !allowRegex) throw Object.assign(new Error('WORKER_REQUIRED'), { code: 'WORKER_REQUIRED' });
   const regex = filter.regex ? new RegExp(filter.regex, filter.regexFlags || 'i') : null;
   const lower = key => filter[key]?.toLocaleLowerCase();
-  const pkg = lower('pkg'), tag = lower('tag'), domain = lower('domain'), text = lower('text'), exclude = lower('excludeText');
+  const pkg = lower('pkg'), tag = lower('tag'), domain = lower('domain'), text = compileLogText(filter.text), exclude = lower('excludeText');
+  const foreground = pkg && Array.isArray(filter.foregroundPids)
+    ? new Set(filter.foregroundPids.filter(pid => Number.isSafeInteger(pid) && pid > 0)) : null;
+  const subprocess = foreground && filter.pkg + ':';
   return entry => {
-    if (filter.minLevel && entry.level && levelOrder[entry.level] < levelOrder[filter.minLevel]) return false;
+    if (!filter.level && filter.minLevel && entry.level && levelOrder[entry.level] < levelOrder[filter.minLevel]) return false;
     if (Number.isFinite(filter.pid) && entry.pid !== filter.pid) return false;
-    if (pkg && !(entry.pkg || entry.processName || '').toLocaleLowerCase().includes(pkg)) return false;
+    if (foreground) {
+      const owner = entry.pkg || entry.processName;
+      if (owner ? owner !== filter.pkg && !owner.startsWith(subprocess) : !foreground.has(entry.pid)) return false;
+    } else if (pkg && !(entry.pkg || entry.processName || '').toLocaleLowerCase().includes(pkg)) return false;
     if (tag && !(entry.tag || '').toLocaleLowerCase().includes(tag)) return false;
     if (domain && !(entry.domain || '').toLocaleLowerCase().includes(domain)) return false;
-    if (text || exclude) { const haystack = String(entry.raw || '').toLocaleLowerCase(); if (text && !haystack.includes(text) || exclude && haystack.includes(exclude)) return false; }
+    if ((text && !text(entry)) || (exclude && String(entry.raw || '').toLocaleLowerCase().includes(exclude))) return false;
     if (regex) { regex.lastIndex = 0; if (!regex.test(entry.raw || '')) return false; }
     return true;
   };
@@ -66,7 +73,7 @@ function compileRules(rules = [], allowRegex) {
     if (typeof rule.id !== 'string' || typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.length > 5000) throw Object.assign(new Error('RULE_INVALID'), { code: 'RULE_INVALID' });
     let regex; try { regex = new RegExp(rule.pattern, rule.flags || 'i'); } catch { throw Object.assign(new Error('RULE_INVALID'), { code: 'RULE_INVALID' }); }
     const keywords = Array.isArray(rule.keywords) ? rule.keywords.slice(0, 100).map(value => String(value).toLocaleLowerCase()) : [];
-    return { id: rule.id, kind: rule.type || 'rule', label: rule.label || '', needsLower: keywords.length > 0, test(entry, lowerRaw) {
+    return { id: rule.id, severity: rule.severity, kind: rule.type || 'rule', label: rule.label || '', needsLower: keywords.length > 0, test(entry, lowerRaw) {
       const raw = String(entry.raw || '');
       if (keywords.length && !keywords.some(keyword => lowerRaw.includes(keyword))) return false;
       regex.lastIndex = 0; return regex.test(raw);
@@ -80,6 +87,8 @@ function createRowEvaluator(filter, rules, allowRegex) {
   const split = new Set(filter?.splitIncidents);
   return entry => {
     if (!matches(entry)) return { matches: false };
+    // Level chips count all otherwise eligible rows, but never generate issues from hidden rows.
+    if (filter.level && filter.level !== entry.level) return { matches: false, countOnly: true };
     const lowerRaw = needsLower ? entry.raw.toLocaleLowerCase() : '', rule = compiledRules.find(candidate => candidate.test(entry, lowerRaw));
     const kind = rule?.kind || (['E', 'F', 'A'].includes(entry.level) ? 'error' : '');
     const signature = !kind ? '' : filter?.disableIncidents ? JSON.stringify([entry.id]) : incidentSignature(entry, kind, rule?.id, split);
@@ -99,7 +108,7 @@ function issueGroups(contextIds, page) {
     let group = groups.get(signature);
     if (!group) {
       if (groups.size === LOG_ISSUE_LIMIT) { ungroupedIssueCount += count; return; }
-      group = { id: `issue-${signatureId(signature)}-${groups.size}`, signature, kind, ruleId: rule?.id || '', label: rule?.label || '', count: 0, firstTime: null, lastTime: null, timeBasis: timestamp.value === null ? 'unknown' : timestamp.basis,
+      group = { id: `issue-${signatureId(signature)}-${groups.size}`, signature, severity: rule?.severity, kind, ruleId: rule?.id || '', label: rule?.label || '', count: 0, firstTime: null, lastTime: null, timeBasis: timestamp.value === null ? 'unknown' : timestamp.basis,
         reliableDate: timestamp.reliableDate, representativeId: entry.id, distribution: emptyDistribution(), contextIds: contextIds(index) };
       groups.set(signature, group);
     }
@@ -123,11 +132,19 @@ function issueGroups(contextIds, page) {
 export function createLogQuery(rows, { filter = {}, timeRange, rules = [], allowRegex = true, evaluateEntry } = {}) {
   const evaluate = evaluateEntry || createRowEvaluator(filter, rules, allowRegex), time = timeWindow(rows, timeRange), ids = [], counts = levelCounts();
   const groups = issueGroups(index => rows.slice(Math.max(0, index - 5), index + 6).map(row => row.id), filter.incidentPage);
+  const repeated = filter.hideRepeats ? new Set() : null;
   return { visit(entry, index) {
     if (!time.accept(entry)) return;
     const result = evaluate(entry);
-    if (!result.matches) return;
-    ids.push(entry.id); if (Object.hasOwn(counts, entry.level)) counts[entry.level]++;
+    if (!result.matches && !result.countOnly) return;
+    if (repeated) {
+      const key = JSON.stringify([entry.pid, entry.tag, entry.level, entry.pkg, entry.message ?? entry.raw]);
+      if (repeated.has(key)) return;
+      repeated.add(key);
+    }
+    if (Object.hasOwn(counts, entry.level)) counts[entry.level]++;
+    if (result.countOnly) return;
+    ids.push(entry.id);
     if (result.kind) groups.visit(entry, index, result);
   }, finish: () => ({ ids, counts, ...groups.finish(), total: rows.length, unknownTimeCount: time.unknown(), timeWarnings: [...time.warnings] }) };
 }
@@ -135,12 +152,17 @@ export function createLogQuery(rows, { filter = {}, timeRange, rules = [], allow
 // A fixed filter over all times is row-local. Track matching IDs and counts in
 // order; only issue rows participate in grouping. Raw neighbors, including
 // non-matches, remain available for the same representative/context policy.
-function createAppendProjection() {
+function createAppendProjection(level) {
   const issueRows = createIssueBuckets(issueClock), counts = levelCounts();
+  const countedOnly = level ? new WeakSet() : null;
   let ordered = [], head = 0, offset = 0, matches = [], matchHead = 0, lastSentEnd = 0, dropped = 0;
   return { append(row, result) {
     const at = offset + ordered.length;
     ordered.push(row);
+    if (result.countOnly && Object.hasOwn(counts, row.level)) {
+      countedOnly.add(row);
+      counts[row.level]++;
+    }
     if (!result.matches) return;
     matches.push(row.id);
     if (Object.hasOwn(counts, row.level)) counts[row.level]++;
@@ -151,6 +173,7 @@ function createAppendProjection() {
     const at = offset + head;
     ordered[head++] = null;
     if (head > 1024 && head * 2 >= ordered.length) { ordered = ordered.slice(head); offset += head; head = 0; }
+    if (countedOnly?.delete(row)) counts[row.level]--;
     if (matchHead < matches.length && matches[matchHead] === id) {
       if (matchHead < lastSentEnd) dropped++;
       matches[matchHead++] = null;
@@ -222,7 +245,7 @@ export function createLogViewIndex({ limit = LOG_WORKBENCH_LIMIT, maxBytes = LOG
     let evaluatedRows = 0;
     const evaluateEntry = entry => { let value = evaluated.get(entry); if (!value) { value = evaluator(entry); evaluated.set(entry, value); evaluatedRows++; } return value; };
     const recent = wire && options.timeRange?.kind === 'recent' ? coveredRecent(rows.values(),options.timeRange) : null;
-    if (wire && (recent || !options.timeRange || options.timeRange.kind === 'all')) {
+    if (wire && !predicate.hideRepeats && (recent || !options.timeRange || options.timeRange.kind === 'all')) {
       const projectionKey = recent ? JSON.stringify([key,recent.basis,options.timeRange.durationMs]) : key;
       // Only incoming rows are evaluated on this path. Caching every predicate
       // object separately would add a 50k-entry allocation on each filter edit.
@@ -239,7 +262,7 @@ export function createLogViewIndex({ limit = LOG_WORKBENCH_LIMIT, maxBytes = LOG
         else if (!incremental.drop(change.id)) { reusable = false; break; }
       }
       if (!reusable) {
-        incremental = createAppendProjection(); activeKey = projectionKey;
+        incremental = createAppendProjection(predicate.level); activeKey = projectionKey;
         for (const entry of rows.values()) append(entry);
       }
       changed = [];

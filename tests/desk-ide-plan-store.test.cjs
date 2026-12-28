@@ -32,7 +32,8 @@ test('round trip keeps ordered items and host-only references separate from plan
   assert.equal(row.count,4);
   assert.ok(Number.isSafeInteger(row.updated));
   assert.notEqual(row.id,row.revision);
-  assert.deepEqual(Object.keys(row).sort(),['count','id','name','revision','updated']);
+  assert.equal(row.autoPull,false);
+  assert.deepEqual(Object.keys(row).sort(),['autoPull','count','id','name','revision','updated']);
   const fresh=createPlanStore(settings);
   assert.deepEqual(await fresh.list(...scope),[row]);
   const {count,...metadata}=row;
@@ -46,6 +47,31 @@ test('round trip keeps ordered items and host-only references separate from plan
   assert.equal(names.length,2);
   assert.ok(names.every(name=>/^[a-f0-9]{64}\.json$/.test(name)));
   assert.deepEqual(await fs.readdir(parent),['ide-build-plans']);
+});
+
+test('old plans keep their approval until auto-pull changes, then require fresh consent and revision',async t=>{
+  const {directory,settings,scope,config,store}=await fixture(t);
+  const {id,revision}=await store.save(...scope,config);
+  const file=path.join(directory,(await fs.readdir(directory))[0]);
+  const legacy=JSON.parse(await fs.readFile(file,'utf8'));
+  const approval='f'.repeat(64);
+  delete legacy.plans[0].autoPull;
+  legacy.plans[0].approval=approval;
+  await fs.writeFile(file,JSON.stringify(legacy));
+  const fresh=createPlanStore(settings);
+  assert.equal((await fresh.list(...scope))[0].autoPull,false);
+  const unchanged=await fresh.save(...scope,{...config,id,revision,autoPull:false});
+  assert.equal((await fresh.get(...scope,id)).approval,approval);
+  const enabled=await fresh.save(...scope,{...config,id,revision:unchanged.revision,autoPull:true});
+  assert.equal(enabled.autoPull,true);
+  assert.equal((await store.get(...scope,id)).approval,undefined);
+  assert.equal((await store.targets(...scope))[0].autoPull,true);
+  await assert.rejects(store.approve(...scope,id,unchanged.revision,approval,()=>{}),{code:'PLAN_STALE'});
+  await store.approve(...scope,id,enabled.revision,approval,()=>{});
+  const renamed=await fresh.save(...scope,{...config,id,name:'Renamed',revision:enabled.revision,autoPull:true});
+  assert.equal((await store.get(...scope,id)).approval,approval);
+  await fresh.save(...scope,{...config,id,revision:renamed.revision,autoPull:false});
+  assert.equal((await store.get(...scope,id)).approval,undefined);
 });
 
 test('concurrent saves compare revisions across store instances; removal is revision-guarded',async t=>{
@@ -84,6 +110,7 @@ test('strict schemas reject plaintext, renderer properties, unbound keys and for
   const {parent,scope,config,store}=await fixture(t);
   const plain=config.items[0],external=config.items[2],ref=config.files[0];
   const invalid=[
+    {autoPull:0},{autoPull:'true'},{autoPull:null},{autoPull:{}},
     {id:'../other'},{revision:randomUUID()},{storePassword:'not allowed'},{items:[]},
     {items:[plain,plain]},{items:[{...plain,variant:'demo --help'}]},
     {items:[{...external,packageName:'invalid!'}]},{items:[{...external,keyIndex:1}]},
@@ -113,6 +140,7 @@ test('corrupt, out-of-scope, oversized and unrecognized data blocks writes witho
   assert.equal(data.root,scope[0]);
   assert.equal(data.module,scope[1]);
   for(const broken of ['{',JSON.stringify({...data,root:'other'}),
+    JSON.stringify({...data,plans:[{...data.plans[0],autoPull:1}]}),
     JSON.stringify({...data,module:':other'}),JSON.stringify({...data,version:999}),
     JSON.stringify({...data,plans:[...data.plans,...data.plans]}),
     JSON.stringify({...data,plans:[{...data.plans[0],password:'forbidden'}]})]){

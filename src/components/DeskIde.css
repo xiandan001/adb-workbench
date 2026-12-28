@@ -20,6 +20,45 @@
   width:100%;background:var(--control-bg);border:1px solid var(--control-border);font-size:13px;font-weight:400;
 }
 .ide-body .ide-root {justify-content:flex-start}
+.ide-git-actions {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;container-type:inline-size}
+.ide-body .ide-git-actions button {
+  padding-inline:9px;gap:6px;background:var(--wash);border:1px solid var(--line);font-size:12px;white-space:nowrap;
+}
+.ide-git-actions .ide-truncate {flex:1}
+.ide-git-actions button > svg {width:14px;height:14px;color:var(--accent)}
+.ide-git-actions button > svg:last-child {color:var(--muted)}
+.ide-body .ide-git-actions button.ide-git-pull {color:var(--accent);font-weight:600}
+.ide-body .ide-git-actions button:enabled:hover {background:var(--tint);border-color:var(--accent)}
+.ide-pull-small {display:none}
+@container(max-width:235px) {
+  .ide-git-actions .ide-git-pull span:first-of-type {display:none}
+  .ide-git-actions .ide-pull-small {display:inline}
+}
+@container(max-width:145px) {
+  .ide-git-actions .ide-pull-small {display:none}
+}
+.ide-workspace dialog.ide-branch-dialog {width:min(530px,94vw);overflow:auto;padding:20px}
+.ide-workspace dialog.ide-branch-dialog[open] {grid-template-columns:minmax(0,1fr);gap:12px}
+.ide-branch-dialog h3 {font-weight:600}
+.ide-branch-dialog h3 svg,.ide-branch-dialog>small strong {color:var(--accent)}
+.ide-branch-dialog>small {white-space:nowrap}
+.ide-branch-dialog code {color:var(--muted);font-size:11px}
+.ide-branch-dialog .ide-error {margin:0}
+.ide-branch-search {position:relative;display:flex;align-items:center}
+.ide-branch-search>svg {position:absolute;inset-inline-start:12px;color:var(--muted);pointer-events:none}
+.ide-branch-search input.wb-field {width:100%;padding-inline-start:36px}
+.ide-branch-list {
+  display:flex;flex-direction:column;min-height:92px;max-height:min(34vh,315px);overflow:auto;
+  overscroll-behavior:contain;border:1px solid var(--line);border-radius:12px;padding:4px;
+}
+.ide-branch-list>span {margin:auto;color:var(--muted);padding:12px;text-align:center}
+.ide-branch-list button {min-height:39px;flex-shrink:0;gap:10px;padding-inline:10px;font-size:13px}
+.ide-branch-list button>span:first-of-type {flex:1}
+.ide-branch-list button>span:last-child,.ide-branch-dialog .ide-clean-options span {font-size:12px}
+.ide-branch-list button[aria-pressed=false]>svg {color:var(--muted)}
+.ide-branch-list button:disabled:has(.ide-ok) {opacity:1}
+.ide-branch-hint {display:grid;gap:3px;font-size:13px;overflow-wrap:anywhere}
+.ide-branch-hint strong {font-weight:600;color:var(--accent)}
 .ide-body .ide-root > svg,.ide-label > svg,.ide-workspace .ide-ok,.ide-body button.ide-link {color:var(--accent)}
 .ide-body button.ide-link {min-height:30px;border-radius:7px;padding:5px 8px;font-size:12px}
 .ide-path {display:-webkit-box; -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;user-select:text}

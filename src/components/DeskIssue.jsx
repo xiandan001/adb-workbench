@@ -100,6 +100,7 @@ export default function DeskIssue({ issue, draftKey, restored, project, activeId
   const matches=picker&&records.filter(row=>linkKinds.includes(row.destination.kind)&&!linked.has(row.id)
     && [row.title,row.description,row.group].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const openLink=link=>leave(()=>run({destination:{kind:link.kind,id:link.id,
+    ...(link.kind==='saved-log'?{line:link.line}:{}),
     ...(link.kind==='reproduction'?{issueId:editing.current.id,deviceId:draft.deviceId}:{})}}));
   const source=draft.links.find(link=>link.kind==='reproduction');
   const analyze=async()=>{

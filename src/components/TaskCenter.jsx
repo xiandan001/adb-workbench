@@ -11,6 +11,8 @@ import { draftFingerprint, readTaskDraft, writeTaskDraft, resolveScriptAfterSave
 import { checkpoint } from '../shared/deskRecovery.js';
 import { appendRecorderGesturePoint, classifyRecorderGesture, decodeRecordedSwipePath, mergeRecordedStepPatch, recorderPreviewPoint } from '../shared/taskRecorderGesture.js';
 import { addUiConditions } from '../shared/recordingAssist.js';
+import { buildRetest } from '../shared/logRetest.js';
+import LogRetestBar from './LogRetestBar.jsx';
 import { privateNode, sensitiveText, mapGesture } from '../../electron/lib/task-recording-guard.mjs';
 import { taskPlatformForDevice, taskPlatformMismatch, adaptPristineBuiltin, createHarmonyTaskTemplate } from '../shared/taskPlatform';
 import {
@@ -819,11 +821,28 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
   });
 
   const importedDrop = useRef(null);
+  const [logRetestId,setLogRetestId]=useState('');
   useEffect(()=>{
     if(!incomingFile?.requestId||loading||importedDrop.current===incomingFile.requestId)return;
     importedDrop.current=incomingFile.requestId;
     onFileHandled?.(incomingFile.requestId);
-    if(incomingFile.protocolDraft) {
+    if(incomingFile.logRetest) {
+      if (runInFlightRef.current || recordingRunInFlightRef.current || starting || reviewOpen) {
+        showToast?.(tr('请等待当前操作结束。'));
+        return;
+      }
+      const scope=incomingFile.logRetest;
+      replaceDraft(()=>{
+        const next=buildRetest(scope,createEmptyScript,createStep);
+        editReviewOrigin.current=null;
+        defaultTargetChosen.current=true;
+        setSelectedDeviceIds(scope.deviceId?[scope.deviceId]:[]);
+        setSelectedTaskId('');setSavedRun(null);setOnboardingOpen(false);
+        setSelectedScriptId(next.id);setDraft(next);setSavedFingerprint('');
+        setLogRetestId(next.id);
+        setWorkspaceView('editor');setEditorMode('simple');setConfigurationFocus(null);
+      });
+    } else if(incomingFile.protocolDraft) {
       const {name, steps} = incomingFile.protocolDraft;
       openProtocolDraft({...createEmptyScript(), name, continueOnError:false,
         steps:steps.map(step=>({...createStep(step.type),...step}))});
@@ -1397,6 +1416,9 @@ function TaskCenter({ devices, theme, taskCenterPath, showToast, onRefreshDevice
         <button type="button" onClick={() => refreshTaskState(window.electronAPI)} className={`rounded-lg border px-3 py-1.5 ${t.button.secondary}`}>{tr("重新读取进度")}</button>
       </div>}
       <div hidden={reviewOpen} className="space-y-4">
+        {workspaceView==='editor'&&draft.id===logRetestId&&draft.mode==='stress'&&
+          <LogRetestBar draft={draft} scripts={scripts} isDark={isDark} disabled={saving||starting}
+            close={()=>setLogRetestId('')} update={patch=>setDraft(old=>old===draft?{...old,...patch}:old)}/>}
       {taskTarget&&workspaceView==='home'&&<p className={`text-xs break-all ${muted}`}>{tr('目标应用')} · {taskTarget.packageName}</p>}
       {workspaceView === 'home' ? (
         <TaskCenterQuickStart

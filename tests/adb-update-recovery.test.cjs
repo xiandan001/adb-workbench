@@ -89,7 +89,7 @@ test('manual update candidate does not start ADB while quitting and skips online
   assert.deepEqual(f.targets(),[first]);
 });
 
-test('ordinary start, stale or wrong version and rollback discard recovery without contacting any devices', async t=>{
+test('missing upgrade metadata, stale or wrong version and rollback discard recovery without contacting any devices', async t=>{
   const f = await fixture(t);
   for (const [from,to,elapsed] of [[null,'6.1.2',0],['6.1.1','6.1.1',0],['6.1.1','6.1.0',0],
     ['6.0.0','6.1.2',0],['6.1.1','6.1.2',31*60000]]) {
@@ -223,4 +223,99 @@ test('manual intervention while retrying cancels only that endpoint, not another
   await app.start('6.1.1');
   assert.deepEqual(f.targets().sort(),[first,second,second].sort());
   assert.ok(f.notifications>0);
+});
+
+test('same-version over-install and ordinary restart reuse the recent handoff without reading connection history', async t => {
+  const f = await fixture(t);
+  await fs.writeFile(path.join(path.dirname(f.file),'connection_history.json'), JSON.stringify([device(ipv6)]));
+  f.devices = [device(first), device(second)];
+  await f.create().save(false);
+  f.devices = [];
+  await f.create().start(null);
+  assert.deepEqual(f.targets(), [first, second]);
+  f.online.clear();
+  await f.create().start(null);
+  assert.equal(f.targets().length, 2, 'consumed once');
+});
+
+test('an interrupted installer can use the encrypted last online snapshot and forget a manual disconnect', async t => {
+  const f = await fixture(t);
+  let writes = 0;
+  const active = f.create('6.1.2',{storage:{...storage, encryptString:text=>{writes++;return storage.encryptString(text);}}});
+  await active.start(null);
+  const rows = [device(first), device(second), device(ipv6,{status:'unauthorized'}), device('USB',{connectionType:'usb'})];
+  await active.observe(rows);
+  await active.observe(rows);
+  assert.equal(writes,1,'an unchanged poll must not touch disk');
+  f.time+=6*60_000;
+  await active.observe(rows);
+  assert.equal(writes,2,'keep the snapshot fresh during long sessions');
+  await active.cancel(first,true);
+  await active.observe(rows);
+  assert.ok(!(await fs.readFile(f.file)).includes(second));
+  assert.deepEqual(f.calls,[]);
+  await f.create('6.1.3').start('6.1.2');
+  assert.deepEqual(f.targets(),[second]);
+});
+
+test('same-version recovery still rejects expired data and ignores untrusted versions', async t => {
+  const f=await fixture(t);
+  await f.create().save(false);
+  f.time+=31*60_000;
+  await f.create().start(null);
+  assert.deepEqual(f.calls,[]);
+  await f.create('6.1.3').save(false);
+  await f.create().start(null);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('a live drop of a confirmed endpoint triggers one bounded cycle and cannot revive a manual disconnect', async t=>{
+  const f=await fixture(t);
+  const app=f.create();
+  await app.start(null);
+  await app.observe([device(first),device(second)]);
+  await app.cancel(second,true);
+  f.connect=()=>({ok:false,stderr:'offline'});
+  await app.observe([]);
+  await new Promise(resolve=>setImmediate(resolve));
+  await app.observe([]);
+  assert.deepEqual(f.targets(),[first,first,first]);
+  assert.equal(f.notifications,0);
+  await app.observe([device(first),device(second)]);
+  await app.observe([device(first,{status:'unauthorized'}),device(second,{status:'offline'})]);
+  assert.deepEqual(f.targets(),[first,first,first]);
+});
+
+test('a device that becomes ready between attempts refreshes the list, without a second connect', async t=>{
+  const f=await fixture(t);
+  await f.create().save(false);
+  let probes=0;
+  f.read=()=>++probes<3 ? list() : list(first+' device');
+  f.connect=()=>({ok:true,stdout:'connected to '+first});
+  await f.create().start(null);
+  assert.equal(f.notifications,1);
+  assert.deepEqual(f.targets(),[first]);
+});
+
+test('one delayed device can still be recovered after the old three-attempt limit', async t=>{
+  const f=await fixture(t);
+  await f.create().save(false);
+  const connect=f.connect;
+  f.connect=id=>f.targets().length<4?{ok:false,stderr:'offline'}:connect(id);
+  await f.create('6.1.2',{delays:[0,0,0,0,0]}).start(null);
+  assert.equal(f.notifications,1);
+  assert.equal(f.targets().length,4);
+});
+
+test('quitting after an unconfirmed read retains only recently verified connections from this session', async t=>{
+  const f=await fixture(t);
+  const app=f.create();
+  await app.start(null);
+  await app.observe([device(first),device(second)]);
+  const lost={status:'unconfirmed',confirmedStatus:'device',lastConfirmedAt:f.time-1000};
+  f.devices=[device(first,lost),device(second,{...lost,lastConfirmedAt:f.time-31*60000}),device(ipv6,lost)];
+  await app.save(false);
+  assert.deepEqual(f.calls,[]);
+  await f.create().start(null);
+  assert.deepEqual(f.targets(),[first]);
 });

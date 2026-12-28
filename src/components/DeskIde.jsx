@@ -1,8 +1,9 @@
 import ChoiceMenu from './ChoiceMenu.jsx';
 import { useEffectEvent, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Boxes, Cpu, History, LayoutGrid, ShieldCheck, FileCode2, FolderOpen, Loader2, RefreshCw, Settings2, Smartphone, Unplug } from 'lucide-react';
+import { ArrowDownToLine, GitBranch, ChevronDown, ArrowUpRight, Boxes, Cpu, History, LayoutGrid, ShieldCheck, FileCode2, FolderOpen, Loader2, RefreshCw, Settings2, Smartphone, Unplug } from 'lucide-react';
 import { formatNumber, formatDateTime, tr, useLocale } from '../shared/i18n.js';
 import { isDarkTheme } from '../shared/theme.js';
+import { Appearance } from '../shared/appearance.js';
 import { readIdeScene, saveIdeScene } from '../shared/ideWorkspace.js';
 import { watchIdeVerification } from '../shared/ideVerification.js';
 import IdeOverview from './IdeOverview.jsx';
@@ -11,6 +12,7 @@ import IdeHistory from './IdeHistory.jsx';
 import IdeSource from './IdeSource.jsx';
 import { IdeBuild } from './IdeBuild.jsx';
 import IdeRetest from './IdeRetest.jsx';
+import IdeBranchDialog from './IdeBranchDialog.jsx';
 import './WorkbenchHome.css';
 import './WorkbenchTabs.css';
 import './DeskIde.css';
@@ -24,6 +26,42 @@ function planRequest({root,module,id,revision}){
 
 function errorMessage(code) {
   const errors = {
+    GIT_BRANCH_INVALID:tr('分支名称无效，请重新选择。'),
+    GIT_BRANCH_STALE:tr('分支已变化，请刷新后重新选择。'),
+    GIT_BRANCH_EXISTS:tr('同名本地分支已存在，但未跟踪此远端分支。请在本地列表选择分支。'),
+    GIT_BRANCH_IN_USE:tr('其他工作区正在使用该分支，请先在那里切换分支。'),
+    GIT_BRANCH_DIRTY:tr('切换会覆盖本地修改。请先提交或储藏改动，再重试。'),
+    GIT_BRANCH_REFRESH:tr('分支已切换，项目识别失败。请重新识别项目。'),
+    GIT_SWITCH:tr('切换失败，请在 IDE 中检查仓库状态。'),
+    GIT_BRANCH_REMOTE:tr('远端刷新失败，请检查网络和仓库权限。'),
+    GIT_BRANCH_LIMIT:tr('分支数量过多，请在 IDE 中切换。'),
+    GIT_SOURCE_EOL:tr('检测到仅有 CRLF 与 LF 行尾差异，未清理。请在 IDE 中将行尾与仓库保持一致后重试。'),
+    GIT_SOURCE_BINARY:tr('Git 读到的源码与索引存在二进制差异，未清理本地文件。'),
+    GIT_SOURCE_STATUS:tr('Git 报告的修改与实际文件差异不一致，未清理本地文件。'),
+    GIT_SOURCE_BULK:tr('同一类型的全部源码均显示修改，复核未通过。未清理，请在 Git Bash 核对这些文件。'),
+    GIT_SOURCE_CHECK:tr('Git 无法完成文件差异检查。未清理，请检查项目读取权限后重试。'),
+    GIT_SOURCE_VIEW:tr('Git 检测到异常的源码差异，可能与文件读取权限或编码有关。未清理，请先用 Git Bash 核对。'),
+    GIT_AUTO_DIRTY:tr('存在本地修改或未跟踪文件，未开始编译。请先提交或储藏这些改动，或取消勾选「编译前自动拉取最新代码」后重试。'),
+    GIT_KEEP_FAILED:tr('保留修改并拉取未完成。请在 IDE 中检查分支是否已分叉、本地修改是否与更新冲突，并确认网络连接正常。'),
+    GIT_AUTO_AUTH:tr('Git 拉取认证失败，请检查仓库访问权限。未开始编译。'),
+    GIT_AUTO_NETWORK:tr('无法连接 Git 上游，请检查网络和远端地址。未开始编译。'),
+    GIT_AUTO_TIMEOUT:tr('Git 操作超时，请检查仓库状态后重试。未开始编译。'),
+    GIT_AUTO_PULL:tr('自动拉取失败，未开始编译。请在 Git 中检查当前分支与上游。'),
+    GIT_UNAVAILABLE:tr('未找到 Git 命令行，请安装 Git 并检查 PATH。'),
+    GIT_NOT_ROOT:tr('请选择 Git 工作区的根目录，未执行清理。'),
+    GIT_UPSTREAM:tr('当前分支没有可用的上游，请先切换到已关联远程的分支。'),
+    GIT_STAGED:tr('存在已暂存的修改，请先提交或暂存到储藏区。未执行清理。'),
+    GIT_BUSY:tr('仓库正在合并、变基或被占用，请先在 IDE 中处理。'),
+    GIT_REMOTE:tr('上游分支不可访问，请检查网络、权限和分支配置。未执行清理。'),
+    GIT_CHECK:tr('无法核对工作区状态，未执行清理。'),
+    GIT_LIMIT:tr('变更过多，无法完整预览。请先在 IDE 中处理。'),
+    GIT_CHANGED:tr('分支或文件已发生变化，未清理。请重新检查。'),
+    GIT_CHECKOUT:tr('还原修改失败，已停止，未执行清理和拉取。'),
+    GIT_AFTER_CHECKOUT:tr('还原后清理范围发生变化，已停止。请核对工作区后重试。'),
+    GIT_CLEAN:tr('清理未完成，已停止拉取。请检查文件占用和权限。'),
+    GIT_CONFLICT:tr('变基遇到冲突，请在 IDE 中解决冲突或中止变基。'),
+    GIT_PULL:tr('工作区已清理，但拉取未完成。请检查网络、仓库权限和 Git 状态。'),
+    GIT_REFRESH:tr('已完成拉取，但项目识别失败，请重新识别。'),
     JOB_MISSING:tr('这条构建记录已过期。'),
     INTERRUPTED:tr('上次构建已中断，请重新编译。'),
     APK_MISSING:tr('找不到 APK 文件。'),
@@ -52,6 +90,7 @@ function errorMessage(code) {
     EXTERNAL_OUTPUT:tr('无法保存已签名的 APK，请检查输出目录。'),
     JAVA:tr('请检查项目所需的 Java 版本与 JAVA_HOME。'),
     BUILD:tr('编译失败，请查看构建日志。'),
+    SOURCE_ENCODING:tr('源码读取异常'),
     APK:tr('未找到本次构建对应的有效 APK。'),
     SPLIT:tr('此变体需要多个 APK，请改用通用 APK 变体。'),
     PACKAGE_MISMATCH:tr('构建产物的包名与所选目标不一致，未安装。'),
@@ -73,6 +112,33 @@ function errorMessage(code) {
     DETACH:tr('连接已变化，请通过 ADB 核对调试端口。'),
   };
   return errors[code] || tr('无法完成此操作，请核对本地文件和设备连接。');
+}
+
+const needsRemoteCheck=code=>code==='GIT_SOURCE_BINARY'||code==='GIT_SOURCE_STATUS'||code==='GIT_SOURCE_VIEW';
+
+function GitNotice({issue,checking,disabled,onCheck}){
+  const remote=issue.remoteCheck;
+  const matched=remote&&remote.head===remote.remoteHead;
+  return <div className="ide-box mt-4">
+    <div className="ide-section-head">
+      {matched?<strong role="status" className="ide-ok">{tr('当前分支已是最新')}</strong>
+        :<strong role="alert" className="text-amber-700 dark:text-amber-300">{errorMessage(issue.code)}</strong>}
+      <button className="ide-link" type="button" disabled={disabled} aria-busy={checking} onClick={onCheck}>
+        {checking?<Loader2 className="animate-spin"/>:<GitBranch/>}{checking?tr('正在核对…'):tr('核对远端')}
+      </button>
+    </div>
+    {issue.failure&&<p role="alert">{errorMessage(issue.failure)}</p>}
+    {remote&&<div role="status" className="grid gap-2">
+      <div className="ide-buttons text-[var(--muted)]">
+        <span>{tr('本地提交')} · {remote.branch} <code title={remote.head}>{remote.head.slice(0,9)}</code></span>
+        <span>{tr('远端提交')} · {remote.upstream} <code title={remote.remoteHead}>{remote.remoteHead.slice(0,9)}</code></span>
+      </div>
+      {matched
+        ?tr('本次核对未改动本地文件。')
+        :tr('本地与远端提交不同。请点击「在 IDE 打开项目」，核对本地修改后在 IDE 中更新。')}
+    </div>}
+    {issue.buildBlocked&&<strong>{tr('未开始编译。请先核对本地文件差异再重试。')}</strong>}
+  </div>;
 }
 
 function noteFor(report) {
@@ -116,6 +182,7 @@ function Checks({ current, previous }) {
 function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[], deviceId:initialDevice, packageName, close, snapshots }) {
   const node=useRef(null),ticket=useRef(null);
   const [config,setConfig]=useState({root:'',configured:[]});
+  const [projectEpoch,refreshViews]=useState(0);
   const [editor,setEditor]=useState(()=>localStorage.getItem('desk.ide')==='studio'?'studio':'code');
   const [scene]=useState(()=>readIdeScene());
   const [tab,setTab]=useState(context.buildId?'history':context.destination?.kind==='task'||context.plan||context.traceId?'device':
@@ -139,6 +206,7 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
   const [manual,setManual]=useState(null),[processes,setProcesses]=useState([]);
   const [results,setResults]=useState(null);
   const [busy,setBusy]=useState('status'),[error,setError]=useState('');
+  const [branches,setBranches]=useState(null);
   const module=config.project?.modules.find(item=>item.path===chosen.path)||config.project?.modules[0];
   const variant=module?.variants.find(item=>item.name===chosen.name)||module?.variants.find(item=>/debug$/i.test(item.name))||module?.variants[0];
   const device=devices.find(row=>row.id===deviceId&&row.status==='device');
@@ -163,6 +231,14 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
     if(devices.some(d=>d.id===savedId&&d.status==='device'))setDevice(savedId);
   });
   const launchRequested=useEffectEvent((...args)=>executePlan(...args));
+  const requestedFrame=useRef(context.logFrame&&context.text);
+  const locateRequested=useEffectEvent(value=>apply('find',value));
+  useEffect(()=>{
+    if(!active||locked||!requestedFrame.current)return;
+    const frame=requestedFrame.current;
+    requestedFrame.current=null;
+    if(frame===text&&config.root&&configured&&!running)void locateRequested(frame);
+  },[active,locked,text,config.root,configured,running]);
 
   useEffect(()=>{
     const id=ticket.current=Symbol();
@@ -171,6 +247,7 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
     queueMicrotask(async()=>{
       if(ticket.current!==id)return;
       started=true;
+      setError('');
       try{
         const [status,record]=await Promise.all([invoke({action:'workspace',buildId:context.buildId}),
           history?window.electronAPI.aiWorkspaceHistoryLoad({id:history}):null]);
@@ -273,9 +350,14 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
       setEditor(current=>next.projects?.[0]?.editor||current);
       setConfig(next);setJob(null);changeVariant({});setLocations(null);setSnippet(null);
     }
+    if(row.autoPull)setBusy('gitPull');
     const result=await invoke(request);
     if(id!==ticket.current||result.cancelled)return;
-    if(!result.ok)throw Error(errorMessage(result.code));
+    if(result.pulled){setLocations(null);setSnippet(null);snapshots.current=null;}
+    if(!result.ok){
+      setError(needsRemoteCheck(result.code)?{code:result.code,root:row.root,buildBlocked:true}:errorMessage(result.code));
+      return;
+    }
     setConfig(result);setResults(null);
     setJob(result.job||null);changeVariant({path:row.module});switchBatch(true);
     if(result.prepare){
@@ -298,9 +380,10 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
       }catch{setError(errorMessage('PROJECT'));return;}
       finally{setBusy('');}
     }
-    const log=[row.variant,...row.lines].filter(Boolean).join('\n').slice(-maxLength);
+    const at=row.problem?.file&&row.problem.line ? row.problem.file+':'+row.problem.line : '';
+    const log=!wantAI && at ? at : [row.variant,at,row.problem?.message,...(row.lines||[])].filter(Boolean).join('\n').slice(0,maxLength);
     edit(log);
-    if(!wantAI){go('source');return apply('find',log);}
+    if(!wantAI){go('source');return apply('find',log,{root:owner.root});}
     setBusy('ai');
     let related;
     try{
@@ -343,24 +426,69 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
 
   async function submitBatch(items,planRef){
     const id=ticket.current=Symbol();
+    setError('');
+    if(planRef?.autoPull)setBusy('gitPull');
     const result=await invoke({action:'buildBatch',root:config.root,module:module.path,items,...planRef});
     if(id!==ticket.current||result.cancelled)return;
+    if(!result.ok&&needsRemoteCheck(result.code)){setError({code:result.code,root:config.root,buildBlocked:true});return;}
     if(!result.ok||!result.job)throw Error(errorMessage(result.code));
+    if(result.pulled){
+      setConfig(result);
+      setLocations(null);setSnippet(null);snapshots.current=null;
+    }
     setInitialPlan(null);setJob(result.job);setResults(null);setError('');
   }
 
   async function apply(action, token, verification) {
     if(action==='history')return go('history',token);
     if(locked)return;
-    setBusy(action);setError('');
+    setBusy(action);
     const id=ticket.current=Symbol();
     try {
+      if(action==='gitBranches'||action==='gitSwitch'){
+        const root=config.root,listing=action==='gitBranches';
+        if(!root||!config.git||running||config.debug)return;
+        setBranches(previous=>({root,data:previous?.root===root?previous.data:null}));
+        const value=await invoke(listing?{action,root,refresh:!!token}:{action,root,...token})
+          .catch(()=>({code:listing?'GIT_CHECK':'GIT_SWITCH'}));
+        if(ticket.current!==id)return;
+        if(listing||(!value.ok&&value.code!=='GIT_BRANCH_REFRESH')){
+          setBranches(previous=>previous?.root===root?{root,data:value.branches||previous.data,code:value.code}:previous);
+          return;
+        }
+        setBranches(null);
+        setJob(null);setLocations(null);setSnippet(null);setResults(null);
+        setSelected('');changeVariant({});setBatch(false);snapshots.current=null;
+        refreshViews(n=>n+1);
+        if(value.ok){
+          setConfig(value);
+          setError('');
+          showToast?.(tr('已切换分支')+' · '+value.switched.branch);
+        }else{
+          const refreshed=await invoke({action:'workspace',refresh:true}).catch(()=>null);
+          if(ticket.current!==id)return;
+          setConfig(refreshed?.ok?refreshed:{...config,git:null,project:null});
+          setError(errorMessage(value.code));
+        }
+        return;
+      }
+      if(action==='gitCheckRemote'){
+        const checking={code:error.code,root:config.root,buildBlocked:error.buildBlocked};
+        setError(checking);
+        const value=await invoke({action,root:config.root}).catch(()=>({code:'GIT_REMOTE'}));
+        if(id===ticket.current)setError(current=>current!==checking?current:{...checking,
+          remoteCheck:value.ok?value.remoteCheck:null,failure:value.ok?null:value.code||'GIT_REMOTE'});
+        return;
+      }
+      setError('');
       if(action==='runPlan'||action==='retry'){
         const request=action==='runPlan'?planRequest(token):{id:token.id,variant:token.variant};
         return await executePlan({...request,action},token,id,config.root);
       }
       const request={action,editor,token,inspect:true};
       if(action==='selectProject')request.root=token;
+      if(action==='gitPull')request.root=config.root;
+      if(action==='find'&&config.root)request.root=verification?.root||config.root;
       if(action==='find'||action==='note')request.text=action==='find'&&typeof token==='string'?token:text;
       if(['check','attach','logs','processes'].includes(action))Object.assign(request,{deviceId,packageName:application});
       if(action==='attach')request.pid=process?.pid;
@@ -384,7 +512,24 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
       if(action==='reveal'&&token)request.variant=token.variant||token;
       const value=await invoke(request);
       if(id!==ticket.current||value.cancelled)return;
-      if(!value.ok){setError(errorMessage(value.code));return;}
+      if(action==='gitPull'&&value.ok&&value.pull.upToDate===true&&value.pull.from===value.pull.to){
+        showToast?.(tr('当前分支已是最新')+' · '+value.pull.to.slice(0,9));
+        return;
+      }
+      if(action==='gitPull'&&(value.ok||['GIT_CHECKOUT','GIT_AFTER_CHECKOUT','GIT_CLEAN','GIT_PULL','GIT_KEEP_FAILED','GIT_CONFLICT','GIT_REFRESH'].includes(value.code))){
+        setJob(null);setLocations(null);setSnippet(null);setResults(null);
+        snapshots.current=null;changeVariant(chosen);refreshViews(n=>n+1);
+        if(!value.ok){
+          const refreshed=await invoke({action:'workspace',refresh:true}).catch(()=>null);
+          if(ticket.current!==id)return;
+          setConfig(refreshed?.ok?refreshed:{...config,project:null});
+        }
+      }
+      if(!value.ok){
+        setError(action==='gitPull'&&needsRemoteCheck(value.code)?{code:value.code,root:config.root}:errorMessage(value.code));
+        return;
+      }
+      if(action==='gitPull')showToast?.(tr('已拉取最新代码')+' · '+value.pull.to.slice(0,9));
       if(action==='keyFile'){
         selectSigning('');
         setExternal({...value.keystore,aliases:[],alias:''});
@@ -410,10 +555,13 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
       const unique=action==='find'&&value.matches?.length===1&&!value.partial;
       if(unique||action==='open'){
         const ref=unique?value.matches[0].token:token;
-        const preview=await invoke({action:'snippet',token:ref});
+        const match=unique?value.matches[0]:locations?.matches?.find(item=>item.token===ref);
+        // Configuration and resource errors may be opened in the IDE, never sent as snippets.
+        const openOnly=/\.(?:gradle(?:\.kts)?|xml|aidl)$/i.test(match?.file||'');
+        const preview=openOnly?null:await invoke({action:'snippet',token:ref});
         if(id!==ticket.current)return;
-        setSnippet(preview.ok?{...preview.snippet,token:ref}:null);
-        if(!preview.ok)setError(errorMessage(preview.code));
+        setSnippet(preview?.ok?{...preview.snippet,token:ref}:null);
+        if(preview&&!preview.ok)setError(errorMessage(preview.code));
         if(unique){
           const opened=await invoke({action:'open',editor,token:ref});
           if(id!==ticket.current||opened.cancelled)return;
@@ -490,6 +638,19 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
             {config.projects.map(row=><option value={row.root} key={row.root}>{row.name}</option>)}
           </ChoiceMenu>}
           {config.root&&<small className="ide-path" dir="auto">{config.root}</small>}
+          {config.root&&config.git&&<div className="ide-git-actions">
+            <button type="button" aria-label={tr('切换分支')} aria-haspopup="dialog"
+              disabled={locked||!!running||!!debug} onClick={()=>apply('gitBranches')}
+              title={tr('切换分支')+' · '+(config.git.branch||'HEAD')}>
+              <GitBranch/><span className="ide-truncate">{config.git.branch||'HEAD'}</span><ChevronDown/>
+            </button>
+            <button type="button" className="ide-git-pull" aria-label={tr('拉取最新代码')} title={tr('拉取最新代码')}
+              aria-busy={busy==='gitPull'} disabled={locked||!!running||!!debug} onClick={()=>apply('gitPull')}>
+              {busy==='gitPull'?<Loader2 className="animate-spin"/>:<ArrowDownToLine/>}
+              <span>{busy==='gitPull'?tr('正在拉取…'):tr('拉取最新代码')}</span>
+              <span className="ide-pull-small">{tr('拉取')}</span>
+            </button>
+          </div>}
           <button className="ide-external" disabled={locked||!config.root} onClick={()=>apply('debug')}>
             {tr('在 IDE 打开项目')}<ArrowUpRight/>
           </button>
@@ -503,22 +664,24 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
           </label>
           {!online&&<small>{tr('请先连接并授权一台 Android 设备。')}</small>}
         </aside>
-        <div className="ide-view">
+        <div className="ide-view" key={projectEpoch}>
+          {error?.root===config.root&&needsRemoteCheck(error.code)&&<GitNotice issue={error}
+            checking={busy==='gitCheckRemote'} disabled={locked||!!running||!!debug} onCheck={()=>apply('gitCheckRemote')}/>}
           {tab==='overview'&&ready&&<IdeOverview {...{active,device,apply,locked,go}} root={config.root} currentPackage={packageName}/>}
-          {tab==='history'&&ready&&<IdeHistory onJob={setJob} {...{active,selected,setSelected,locked,errorMessage,diagnose}}
+          {tab==='history'&&ready&&<IdeHistory onJob={setJob} {...{active,selected,setSelected,locked,running,errorMessage,diagnose}}
             handle={(action,row,name)=>apply(action,{id:row.id,root:row.root,module:row.module,variant:name})}/>}
           {['artifacts','signatures'].includes(tab)&&active&&ready&&<IdeLibrary key={tab+config.root} mode={tab} root={config.root}
-            {...{locked,running,errorMessage}} onPending={yes=>setBusy(yes?'library':'')}
+            {...{locked,running,errorMessage}} onJob={setJob} onPending={yes=>setBusy(yes?'library':'')}
             onSelect={({signingConfig,external,modulePath})=>{
               switchBatch(false);if(modulePath&&modulePath!==module?.path)changeVariant({path:modulePath});setSigning(signingConfig||'');setExternal(external||null);go('device');
             }}/>}
-          {error&&<p role="alert" className="ide-error">{error}</p>}
+          {typeof error==='string'&&error&&<p role="alert" className="ide-error">{error}</p>}
           {tab==='source'&&<IdeSource {...{text,edit,locations,snippet,locked,apply,analyze}} deviceId={online?deviceId:''} title={context.title}/>}
           {(tab==='device'||batch)&&
-            <IdeBuild isDark={dark} {...{module,variant,job,apply,locked,errorMessage,signing,setSigning,external,setExternal,storeInput,keyInput,batch,switchBatch,submitBatch,initialPlan,setPlan}}
+            <IdeBuild isDark={dark} git={!!config.git} {...{module,variant,job,apply,locked,errorMessage,signing,setSigning,external,setExternal,storeInput,keyInput,batch,switchBatch,submitBatch,initialPlan,setPlan}}
               root={config.root} refreshProject={project=>setConfig(previous=>({...previous,project}))}
-              hidden={tab!=='device'} onPending={pending=>setBusy(pending?'batch':'')} onReset={()=>setJob(null)} pick={changeVariant} project={config.project}
-              deviceId={online?deviceId:''} inspectError={value=>{edit(value);setTab('source');}}/>
+              hidden={!active||tab!=='device'} onPending={pending=>setBusy(pending?'batch':'')} onReset={()=>setJob(null)} pick={changeVariant} project={config.project}
+              deviceId={online?deviceId:''} diagnose={diagnose}/>
           }
           {tab==='device'&&!batch&&<>
             <section className="ide-device">
@@ -554,6 +717,14 @@ function DeskIdePanel({ context, active=true, theme, run, showToast, devices=[],
               verify={!batch&&config.project?.wrapper&&application&&variant?.packageName===application?plan=>apply('build',true,plan):undefined} {...{context,device,application,run,close,retest,showToast}} locked={locked||!!running}/>
           </>}
         </div>
+        {active&&config.git&&branches?.root===config.root&&<IdeBranchDialog key={config.root}
+          data={branches.data} error={branches.code} current={config.git.branch} busy={busy}
+          disabled={locked||!!running||!!debug} errorMessage={errorMessage}
+          onRefresh={remote=>apply('gitBranches',remote)} onSwitch={target=>apply('gitSwitch',target)}
+          onClose={()=>{
+            if(busy==='gitBranches')void invoke({action:'gitBranchesCancel',root:config.root}).catch(()=>{});
+            setBranches(null);
+          }}/>}
       </div>
     </div>
   </section>;
@@ -563,5 +734,7 @@ const initialContext={};
 export default function DeskIde({context=initialContext,...props}) {
   useLocale();
   const snapshots=useRef(null);
-  return <DeskIdePanel {...props} context={context} snapshots={snapshots}/>;
+  return <Appearance.Provider value={isDarkTheme(props.theme)}>
+    <DeskIdePanel {...props} context={context} snapshots={snapshots}/>
+  </Appearance.Provider>;
 }

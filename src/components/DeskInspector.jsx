@@ -13,7 +13,7 @@ async function preview({kind,id,line}) {
     return result.now.findings.map(item=>'L'+item.line+' · '+item.example).join('\n')||tr('暂无记录');
   }
   if(kind==='saved-log'){
-    const rows=await api.deskReadLogMatch({id,line});
+    const rows=await api.deskReadLogMatch({id,line:line??1});
     if(!rows.length)throw Error();
     return rows.map(item=>(item.line===line?'▶ ':'')+'L'+item.line+'  '+item.snippet).join('\n');
   }

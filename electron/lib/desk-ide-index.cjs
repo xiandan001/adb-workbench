@@ -10,7 +10,7 @@ const limit = 256 * 1024;
 function stackLocations(text) {
   if (typeof text !== 'string' || text.length > limit || !text.trim()) invalid();
   const found = new Map();
-  const pattern = /([\p{Letter}\p{Number}_$.-]{1,160}\.(?:kt|kts|java|js|jsx|ts|tsx|vue|dart|rs|c|cc|cpp|cs|h|hpp|py|go|swift|ets)):(\d{1,8})(?::(\d{1,6}))?\b/giu;
+  const pattern = /([\p{Letter}\p{Number}_$.-]{1,160}\.(?:kt|kts|java|aidl|xml|gradle|js|jsx|ts|tsx|vue|dart|rs|c|cc|cpp|cs|h|hpp|py|go|swift|ets)):(\d{1,8})(?::(\d{1,6}))?\b/giu;
   for (const match of text.matchAll(pattern)) {
     const [,file,line,column] = match;
     if (+line < 1 || file.startsWith('.')) continue;

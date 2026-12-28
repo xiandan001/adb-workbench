@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const host = require('./desk-ide-keystore.cjs');
-const { inspectFile, apkName } = require('./desk-ide-build-apk.cjs');
+const { inspectFile, apkName, apkFolder } = require('./desk-ide-build-apk.cjs');
 
 const refuse = code => { throw Object.assign(Error(code), {code}); };
 const field = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\x00-\x1f\x7f]/.test(value);
@@ -61,7 +61,7 @@ async function signExternal({root,studio,signal}, key, tools, input, output, exp
 
 // Create a separate, unique artifact. Never follow a project junction or
 // replace a Gradle-managed output, even if the same variant was just built.
-async function publishSigned({root,variant},base,signed,result={}) {
+async function publishSigned({root,variant},base,signed,result={},name) {
   try {
     let dir = path.resolve(base,'../../..');
     if (await fs.realpath(dir) !== dir) refuse('EXTERNAL_OUTPUT');
@@ -70,7 +70,15 @@ async function publishSigned({root,variant},base,signed,result={}) {
       await fs.mkdir(dir).catch(error => { if (error.code !== 'EEXIST') throw error; });
       if (await fs.realpath(dir) !== dir || !(await fs.lstat(dir)).isDirectory()) refuse('EXTERNAL_OUTPUT');
     }
-    const file = path.join(dir,apkName({variant},result,randomUUID()));
+    const id = randomUUID();
+    if (name !== undefined) {
+      const folder = apkFolder(id, variant, name);
+      if (!folder) refuse('EXTERNAL_OUTPUT');
+      dir = path.join(dir,folder);
+      await fs.mkdir(dir);
+      if (await fs.realpath(dir) !== dir || !(await fs.lstat(dir)).isDirectory()) refuse('EXTERNAL_OUTPUT');
+    }
+    const file = path.join(dir,name ?? apkName({variant},result,id));
     await fs.copyFile(signed,file,fs.constants.COPYFILE_EXCL);
     return path.relative(root,file);
   } catch { refuse('EXTERNAL_OUTPUT'); }
